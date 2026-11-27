@@ -27,6 +27,14 @@ A project has references; references have pages and sessions. A snapshot belongs
 
 Logical UUIDs and content hashes are proposed. URLs, selectors and display names are mutable, not primary identity. A knowledge revision tracks dependency validity without requiring complete history.
 
+Decided for identifiers:
+
+- A project identifier is a UUID version 7 (RFC 9562).
+- The core never generates identifiers. It obtains them through a port. No real generator is implemented yet.
+- `ProjectId` accepts only the canonical lowercase textual form of a UUID v7. Any other value is rejected, including uppercase forms and other UUID versions. Values are not normalized.
+
+The identifier format of entities other than projects remains undecided.
+
 ## Extensible knowledge envelope
 
 ```json
