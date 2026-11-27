@@ -1,0 +1,58 @@
+# Foundation contracts
+
+## MCP
+
+External transport is STDIO; the adapter forwards authorized operations through the local HTTP API. No prompts or decorative text on stdout. Protocol negotiation is independent of API versioning. Results should use supported structured output and compatible text fallback. Business failures must use the protocol's tool-error mechanism, not impersonate transport errors.
+
+| Proposed tool           | Operation                            |
+| ----------------------- | ------------------------------------ |
+| velltric_status         | Service capabilities                 |
+| velltric_project_create | Create project                       |
+| velltric_project_list   | List accessible projects             |
+| velltric_project_get    | Read project                         |
+| velltric_reference_add  | Register reference (not grant scope) |
+| velltric_session_open   | Open isolated browser session        |
+| velltric_session_close  | Close authorized session             |
+| velltric_navigate       | Navigate within granted scope        |
+| velltric_scan           | Start a capture/analysis job         |
+| velltric_job_get        | Read job status and result           |
+| velltric_job_cancel     | Request cancellation                 |
+| velltric_blueprint_get  | Read a bounded blueprint             |
+| velltric_evidence_get   | Retrieve selected sanitized evidence |
+
+Project and object IDs must be checked against granted scope. The scan request carries project, session, profile and target; unsupported capabilities must be rejected or disclosed, not silently reported as complete.
+
+## HTTP
+
+Proposed routes under `/api/v1`:
+
+| Method   | Route                    |
+| -------- | ------------------------ |
+| GET      | /health                  |
+| GET      | /service/status          |
+| GET/POST | /projects                |
+| GET      | /projects/:id            |
+| POST     | /projects/:id/references |
+| POST     | /projects/:id/sessions   |
+| DELETE   | /sessions/:id            |
+| POST     | /sessions/:id/navigate   |
+| POST     | /scans                   |
+| GET      | /jobs/:id                |
+| POST     | /jobs/:id/cancel         |
+| GET      | /projects/:id/blueprint  |
+| GET      | /evidence/:id            |
+| GET      | /events                  |
+
+All protected operations require authentication and authorization. Use bounded input/output sizes, pagination, request identifiers and sanitized errors. Long jobs return HTTP 202 with a job ID. SSE is proposed for notification, polling for recovery. The API must reject unauthorized browser origins and invalid Host values. Web UI startup must not leak the daemon credential. OpenAPI is proposed; its schema generation and version policy need review.
+
+## Jobs
+
+Suggested states: queued, planning, running, waiting, cancelling, cancelled, completed, partial, failed, interrupted. A possible finalizing phase requires explicit state-machine review. Report stage and percentage only when measurable; state recovery is independent of SSE delivery.
+
+## Blueprint
+
+Reference blueprints derive from observed knowledge; composite blueprints incorporate explicit selection and user requirements without rewriting original evidence. Include version, kind, project/reference identity, revision, pages/targets, state/viewport, relevant properties, coverage, limitations and provenance.
+
+Foundation covers a basic desktop observation with screenshot, sanitized DOM, CSS and basic extraction. Do not claim complete Quick Scan, full responsive coverage or hidden behavior. Later increments add components, design system, states, interactions, animations, accessibility, composition and advanced retrieval.
+
+Schema versions, producer versions and database migrations are independent. Consumers must be able to reject unsupported versions explicitly. JSON and Markdown are derived representations. Exact schemas, content limits, error mapping, permission enforcement and protocol compatibility require formal review.
