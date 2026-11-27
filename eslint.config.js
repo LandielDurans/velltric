@@ -20,4 +20,34 @@ export default defineConfig(
     files: ["**/*.js"],
     extends: [tseslint.configs.disableTypeChecked],
   },
+  {
+    // The core must stay independent of transports, infrastructure, UI
+    // frameworks and platform APIs (ADR-001, docs/development/ENGINEERING.md).
+    files: ["packages/core/src/**/*.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: [
+                "node:*",
+                "fastify",
+                "playwright",
+                "playwright-core",
+                "@playwright/*",
+                "better-sqlite3",
+                "@modelcontextprotocol/*",
+                "react",
+                "react-dom",
+                "ink",
+              ],
+              message:
+                "The core package must not depend on transports, infrastructure, UI frameworks or platform APIs.",
+            },
+          ],
+        },
+      ],
+    },
+  },
 );
