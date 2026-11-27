@@ -1,15 +1,27 @@
 import { WorkspaceValidationError } from "./workspace-validation-error.js";
 
 /**
- * Logical identity of a project.
+ * Textual form accepted for a project identifier: a UUID version 7 in the
+ * 8-4-4-4-12 layout of RFC 9562, with the version digit `7` and the RFC 9562
+ * variant, which makes the first digit of the fourth group `8`, `9`, `a` or
+ * `b`.
  *
- * The identity is assigned once, supplied from outside the domain, and never
- * derived from mutable attributes such as display names or URLs.
+ * Accepting lowercase only is a project rule. RFC 9562 allows any letter case.
+ */
+const canonicalUuidV7Pattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/**
+ * Logical identity of a project: a UUID version 7 (RFC 9562).
  *
- * Provisional: the identifier format is undecided (ADR-009 leaves the UUID
- * variant open). Until then the value is an opaque token that is stored and
- * compared exactly as given, and only blank values are rejected. Identifier
- * generation is intentionally not implemented here.
+ * Only the canonical lowercase textual form is accepted. Any other value is
+ * rejected, including uppercase forms and other UUID versions. Values are not
+ * normalized: an accepted value is kept and compared exactly as given.
+ *
+ * The identity is assigned once and never derived from mutable attributes
+ * such as display names or URLs. The core never generates identifiers: it
+ * obtains them through a port. Once accepted, the value is opaque: no
+ * timestamp and no ordering is read from it.
  */
 export class ProjectId {
   readonly #value: string;
@@ -19,10 +31,10 @@ export class ProjectId {
   }
 
   static from(value: string): ProjectId {
-    if (value.trim().length === 0) {
+    if (!canonicalUuidV7Pattern.test(value)) {
       throw new WorkspaceValidationError(
         "invalid_project_id",
-        "A project identifier must not be blank.",
+        "A project identifier must be a UUID version 7 in canonical lowercase form.",
       );
     }
 
