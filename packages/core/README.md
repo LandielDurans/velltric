@@ -24,7 +24,7 @@ Only the Workspace module exists today, with a domain layer and an application l
 
 ## Workspace: Project
 
-`Project` is the isolated unit of work. The implemented rules come from `docs/architecture/DOMAIN_MODEL.md` and ADR-009:
+`Project` is the isolated unit of work. The implemented rules are:
 
 - A project has a logical identity that is assigned once and supplied from outside the domain.
 - A project identifier is a UUID version 7 (RFC 9562). `ProjectId` accepts only the canonical lowercase textual form of a UUID v7. Any other value is rejected, including uppercase forms and other UUID versions. Values are not normalized.
