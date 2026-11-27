@@ -31,15 +31,15 @@ Logical UUIDs and content hashes are proposed. URLs, selectors and display names
 
 ```json
 {
-    "id": "example-knowledge-id",
-    "projectId": "example-project-id",
-    "subjectId": "example-component-id",
-    "kind": "visual.properties",
-    "schemaVersion": "1.0.0",
-    "producer": { "engine": "visual", "version": "0.1.0" },
-    "classification": "observed",
-    "evidenceIds": ["example-evidence-id"],
-    "payload": { "backgroundColor": "#2563EB", "borderRadiusPx": 8 }
+  "id": "example-knowledge-id",
+  "projectId": "example-project-id",
+  "subjectId": "example-component-id",
+  "kind": "visual.properties",
+  "schemaVersion": "1.0.0",
+  "producer": { "engine": "visual", "version": "0.1.0" },
+  "classification": "observed",
+  "evidenceIds": ["example-evidence-id"],
+  "payload": { "backgroundColor": "#2563EB", "borderRadiusPx": 8 }
 }
 ```
 
