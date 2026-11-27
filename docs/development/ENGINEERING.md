@@ -26,3 +26,38 @@ English identifiers, comments, errors, documentation, commit messages and collab
 ## Quality
 
 Unit, integration, contract, end-to-end, security and architectural checks. Use controlled reference fixtures, not unpredictable third-party pages. CI on Linux and Windows from Foundation. Native dependency installation, daemon lifecycle and MCP interoperability require actual testing. Do not claim a tested compatibility matrix until checks pass.
+
+## Toolchain
+
+Versions were checked against the official release information on 2026-11-27 and are pinned exactly.
+
+| Tool              | Version | Pinned in                                  | Notes                                                     |
+| ----------------- | ------- | ------------------------------------------ | --------------------------------------------------------- |
+| Node.js           | 26.13.1 | `.node-version`, `engines` in package.json | Node.js 26 "Lithium" has been Active LTS since 2026-10-28 |
+| pnpm              | 12.23.0 | `packageManager` in package.json           | Supports Node.js 26                                       |
+| TypeScript        | 6.0.3   | `catalog` in pnpm-workspace.yaml           | See below                                                 |
+| Vitest            | 5.1.2   | packages/core/package.json                 | Requires Node.js 22.12 or later and Vite 6.4 or later     |
+| ESLint            | 10.15.0 | package.json                               |                                                           |
+| typescript-eslint | 8.74.0  | package.json                               | Supports TypeScript `>=4.8.4 <6.1.0`                      |
+| Prettier          | 3.10.1  | package.json                               | Default options; reads `.editorconfig`                    |
+
+TypeScript 7.0 is the current release but ships without a programmatic API, and typescript-eslint does not support it. TypeScript 6.0 is therefore used for compilation, type checking and linting so that all three share one compiler. This choice is provisional and should be revisited when lint tooling supports TypeScript 7.
+
+Only Linux has been exercised locally. Windows is validated by CI only, and the CI matrix does not define the final operating-system support policy (ADR-013).
+
+## Development commands
+
+Install the pinned Node.js and pnpm versions, then run commands from the repository root.
+
+| Command                          | Purpose                                              |
+| -------------------------------- | ---------------------------------------------------- |
+| `pnpm install --frozen-lockfile` | Install dependencies exactly as locked               |
+| `pnpm run format`                | Format files with Prettier                           |
+| `pnpm run format:check`          | Verify formatting                                    |
+| `pnpm run lint`                  | Lint with ESLint                                     |
+| `pnpm run typecheck`             | Type-check every workspace package                   |
+| `pnpm run test`                  | Run unit tests                                       |
+| `pnpm run build`                 | Compile every workspace package to its `dist` folder |
+| `pnpm run check`                 | Run every check above, in the order CI runs them     |
+
+CI (`.github/workflows/ci.yml`) runs the same checks on Linux and Windows for pull requests and pushes to `main`.
