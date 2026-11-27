@@ -1,2 +1,6 @@
 packages:
   - packages/*
+
+# Single source for versions shared by more than one workspace package.
+catalog:
+  typescript: 6.0.3

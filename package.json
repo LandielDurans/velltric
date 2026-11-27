@@ -11,7 +11,18 @@
   },
   "scripts": {
     "build": "pnpm --recursive run build",
+    "check": "pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run build",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "eslint .",
     "test": "pnpm --recursive run test",
     "typecheck": "pnpm --recursive run typecheck"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.15.0",
+    "prettier": "3.10.1",
+    "typescript": "catalog:",
+    "typescript-eslint": "8.74.0"
   }
 }

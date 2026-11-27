@@ -1,0 +1,5 @@
+# Explicit so formatting checks do not depend on .gitignore contents.
+node_modules/
+dist/
+coverage/
+pnpm-lock.yaml
