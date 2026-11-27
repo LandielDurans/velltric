@@ -1,0 +1,54 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local Velltric data
+.velltric/
+velltric-data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Runtime and temporary files
+logs/
+*.log
+tmp/
+temp/
+.cache/
+
+# Testing
+playwright-report/
+test-results/
+
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# Operating systems
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Private project governance
+internal/
+control/
+AGENTS.local.md
+
+# Archives
+*.zip
