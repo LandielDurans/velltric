@@ -11,7 +11,7 @@ Use relational core and category-specific validated versioned JSON extensions. S
 Decided for identifiers:
 
 - A project identifier is a UUID version 7 (RFC 9562).
-- The core never generates identifiers. It obtains them through a port. No real generator is implemented yet.
+- The core never generates identifiers. It obtains them through a port. The generator is implemented outside the core (ADR-008).
 - `ProjectId` accepts only the canonical lowercase textual form of a UUID v7. Any other value is rejected, including uppercase forms and other UUID versions. Values are not normalized.
 
 The identifier format of entities other than projects remains undecided.
@@ -22,4 +22,4 @@ Balances integrity and evolution; schema and revision handling required.
 
 ## Outstanding work
 
-UUID variant, physical schema and category contracts pending.
+Identifier formats of entities other than projects, physical schema beyond projects, and category contracts pending.

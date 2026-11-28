@@ -20,7 +20,7 @@ flowchart TD
   I --> B[Browser runtime]
 ```
 
-## Logical modules (ADR-002, proposed)
+## Logical modules (ADR-002)
 
 | Module         | Owns                                                   |
 | -------------- | ------------------------------------------------------ |
