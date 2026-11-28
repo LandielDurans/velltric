@@ -1,0 +1,33 @@
+{
+  "name": "@velltric/infrastructure",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Velltric infrastructure adapters that implement the ports of @velltric/core.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --project tsconfig.json"
+  },
+  "dependencies": {
+    "@velltric/core": "workspace:*",
+    "better-sqlite3": "13.2.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "9.6.0",
+    "@types/node": "26.6.11",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
