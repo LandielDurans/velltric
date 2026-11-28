@@ -8,6 +8,14 @@ Structured knowledge and binary artifacts have different storage needs.
 
 Use SQLite and filesystem artifact store; adaptive retention and last-valid replacement. Keep sensitive session material separate.
 
+Decided for project persistence:
+
+- The SQLite driver is `better-sqlite3`, pinned to version 13.2.0.
+- Project identifiers are generated with `randomUUIDv7()` from `node:crypto`. No dependency is added for identifier generation.
+- The caller always supplies the database location: a file path or `:memory:`. No default data directory, environment variable, or configuration file is introduced.
+- Projects are stored in one `STRICT` table with the identifier as primary key and the display name as non-null text. The schema version is tracked with `PRAGMA user_version`. A database whose schema version is higher than the code supports is refused, never modified.
+- A stored row that is no longer a valid domain value is reported with a dedicated infrastructure error. It is never surfaced as `WorkspaceValidationError`, `ProjectNotFoundError` or `DuplicateProjectIdError`, and `list` never skips it silently.
+
 ## Consequences
 
 Flexible storage; cross-store consistency and cleanup require design.

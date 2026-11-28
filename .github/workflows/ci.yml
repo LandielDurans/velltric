@@ -46,6 +46,11 @@ jobs:
       - name: Check formatting
         run: pnpm run format:check
 
+      # Packages consume @velltric/core through its built entry point, so the
+      # build runs before linting, type checking and tests.
+      - name: Build
+        run: pnpm run build
+
       - name: Lint
         run: pnpm run lint
 
@@ -54,6 +59,3 @@ jobs:
 
       - name: Run unit tests
         run: pnpm run test
-
-      - name: Build
-        run: pnpm run build

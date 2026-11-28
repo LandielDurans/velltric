@@ -11,8 +11,7 @@ import type { ProjectId } from "../domain/project-id.js";
  * - Detecting a collision with a stored project is not the responsibility of
  *   the source: `ProjectStore.add` alone decides.
  *
- * Provisional: the port is synchronous, for the reason given in
- * `ProjectStore`.
+ * The port is synchronous, for the reason given in `ProjectStore`.
  */
 export interface ProjectIdSource {
   nextProjectId(): ProjectId;

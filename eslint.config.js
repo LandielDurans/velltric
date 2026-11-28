@@ -41,9 +41,29 @@ export default defineConfig(
                 "react",
                 "react-dom",
                 "ink",
+                "@velltric/infrastructure",
+                "@velltric/infrastructure/*",
               ],
               message:
                 "The core package must not depend on transports, infrastructure, UI frameworks or platform APIs.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    // Other packages reach the core only through its public entry point.
+    files: ["packages/infrastructure/src/**/*.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["@velltric/core/*", "**/core/src", "**/core/src/**"],
+              message:
+                "Import the core only through its public entry point, @velltric/core.",
             },
           ],
         },
