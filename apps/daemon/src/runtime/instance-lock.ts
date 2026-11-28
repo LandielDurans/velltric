@@ -40,7 +40,8 @@ export interface LockProbes {
 /** How long an instance may hold the lock before it writes its state. */
 export const startupGraceMilliseconds = 3000;
 const startupPollMilliseconds = 100;
-const maximumAttempts = 5;
+const maximumAttempts = 10;
+const retryPauseMilliseconds = 25;
 
 /**
  * Takes the single-instance lock of the data directory.
@@ -74,6 +75,7 @@ export async function acquireInstanceLock(
     }
 
     await takeOverStaleLock(dataDirectory, holder);
+    await probes.pause(retryPauseMilliseconds);
   }
 
   throw new DaemonAlreadyRunningError();
@@ -112,9 +114,21 @@ function uniquePath(dataDirectory: string, suffix: string): string {
   );
 }
 
-function hasCode(error: unknown, code: string): boolean {
-  return error instanceof Error && "code" in error && error.code === code;
+function hasCode(error: unknown, ...codes: string[]): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    codes.includes(error.code)
+  );
 }
+
+/**
+ * File system errors that mean "another start is changing the lock right
+ * now". Windows reports concurrent renames, links and deletions of the same
+ * names with these codes; the caller starts over instead of failing.
+ */
+const contentionCodes = ["ENOENT", "EEXIST", "EPERM", "EACCES", "EBUSY"];
 
 async function tryCreateLock(
   dataDirectory: string,
@@ -130,7 +144,9 @@ async function tryCreateLock(
     await link(temporary, lockPath(dataDirectory));
     return true;
   } catch (error) {
-    if (hasCode(error, "EEXIST")) {
+    // The temporary file was written, so a failing link means the lock name
+    // is taken or is being changed by another start.
+    if (hasCode(error, ...contentionCodes)) {
       return false;
     }
 
@@ -208,7 +224,7 @@ async function takeOverStaleLock(
   try {
     await rename(lockPath(dataDirectory), moved);
   } catch (error) {
-    if (isMissingFile(error)) {
+    if (hasCode(error, ...contentionCodes)) {
       return;
     }
 
@@ -230,10 +246,14 @@ async function takeOverStaleLock(
       return;
     }
 
+    // Put the other start's lock back. If that fails, the other start may
+    // lose its lock; it then gives up before publishing its state, because
+    // it checks that it still holds the lock. Either way the caller starts
+    // over.
     try {
       await link(moved, lockPath(dataDirectory));
     } catch (error) {
-      if (!hasCode(error, "EEXIST")) {
+      if (!hasCode(error, ...contentionCodes)) {
         throw error;
       }
     }
