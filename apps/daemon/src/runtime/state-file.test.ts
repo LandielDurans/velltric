@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type DaemonState,
   readDaemonState,
-  removeDaemonState,
+  removeDaemonStateOf,
   writeDaemonState,
 } from "./state-file.js";
 
@@ -92,11 +92,27 @@ describe("daemon state file", () => {
     expect(await readDaemonState(directory)).toBeUndefined();
   });
 
-  it("removes the state file, and tolerates a missing one", async () => {
+  it("is removed by its own instance, and tolerates a missing file", async () => {
     await writeDaemonState(directory, state);
 
-    await removeDaemonState(directory);
-    await removeDaemonState(directory);
+    await removeDaemonStateOf(directory, state.instanceId);
+    await removeDaemonStateOf(directory, state.instanceId);
+
+    expect(readdirSync(directory)).toStrictEqual([]);
+  });
+
+  it("is not removed by another instance", async () => {
+    await writeDaemonState(directory, state);
+
+    await removeDaemonStateOf(directory, "another-instance");
+
+    expect(await readDaemonState(directory)).toStrictEqual(state);
+  });
+
+  it("is removed by anyone when it is not a valid state", async () => {
+    writeFileSync(join(directory, "daemon.json"), "{");
+
+    await removeDaemonStateOf(directory, "another-instance");
 
     expect(readdirSync(directory)).toStrictEqual([]);
   });

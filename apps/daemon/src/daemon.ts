@@ -12,11 +12,13 @@ import { buildServer } from "./http/server.js";
 import { dataFiles } from "./runtime/data-directory.js";
 import {
   acquireInstanceLock,
+  DaemonAlreadyRunningError,
+  holdsInstanceLock,
   type LockProbes,
   type LockRecord,
   releaseInstanceLock,
 } from "./runtime/instance-lock.js";
-import { removeDaemonState, writeDaemonState } from "./runtime/state-file.js";
+import { removeDaemonStateOf, writeDaemonState } from "./runtime/state-file.js";
 
 export interface RunningDaemon {
   /** Address the server is bound to; always `127.0.0.1`. */
@@ -62,9 +64,21 @@ export async function startDaemon(
   const cleanups: (() => Promise<void> | void)[] = [
     () => releaseInstanceLock(dataDirectory, lock),
   ];
+  // Every step runs even if an earlier one fails; the first failure is
+  // reported afterwards.
   const cleanUp = async (): Promise<void> => {
+    const failures: unknown[] = [];
+
     for (const cleanup of cleanups.splice(0).reverse()) {
-      await cleanup();
+      try {
+        await cleanup();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+
+    if (failures.length > 0) {
+      throw failures[0];
     }
   };
 
@@ -95,7 +109,13 @@ export async function startDaemon(
     await server.listen({ host: "127.0.0.1", port: 0 });
     const address = server.server.address() as AddressInfo;
 
-    cleanups.push(() => removeDaemonState(dataDirectory));
+    // Another start may have taken the lock over while this one was opening
+    // the store and the server; publish the state only while holding it.
+    if (!(await holdsInstanceLock(dataDirectory, lock))) {
+      throw new DaemonAlreadyRunningError();
+    }
+
+    cleanups.push(() => removeDaemonStateOf(dataDirectory, lock.instanceId));
     await writeDaemonState(dataDirectory, {
       schemaVersion: 1,
       instanceId: lock.instanceId,
@@ -113,7 +133,11 @@ export async function startDaemon(
       stop: cleanUp,
     };
   } catch (error) {
-    await cleanUp();
+    try {
+      await cleanUp();
+    } catch {
+      // The start failure is the error worth reporting.
+    }
     throw error;
   }
 }

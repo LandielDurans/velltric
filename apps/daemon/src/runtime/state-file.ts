@@ -72,8 +72,32 @@ export async function readDaemonState(
   return parsed.success ? parsed.data : undefined;
 }
 
-export async function removeDaemonState(dataDirectory: string): Promise<void> {
-  await rm(join(dataDirectory, dataFiles.state), { force: true });
+/**
+ * Removes `daemon.json` if it records the given instance, or if it is not a
+ * valid state. A state written by another instance is left alone.
+ */
+export async function removeDaemonStateOf(
+  dataDirectory: string,
+  instanceId: string,
+): Promise<void> {
+  const path = join(dataDirectory, dataFiles.state);
+  let text: string;
+
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if (isMissingFile(error)) {
+      return;
+    }
+
+    throw error;
+  }
+
+  const parsed = daemonStateSchema.safeParse(parseJson(text));
+
+  if (!parsed.success || parsed.data.instanceId === instanceId) {
+    await rm(path, { force: true });
+  }
 }
 
 export function parseJson(text: string): unknown {

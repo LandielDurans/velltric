@@ -1,4 +1,5 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { link, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { z } from "zod";
@@ -9,7 +10,7 @@ import {
   isMissingFile,
   parseJson,
   readDaemonState,
-  removeDaemonState,
+  removeDaemonStateOf,
 } from "./state-file.js";
 
 const lockSchema = z.strictObject({
@@ -37,38 +38,57 @@ export interface LockProbes {
 }
 
 /** How long an instance may hold the lock before it writes its state. */
-const startupGraceMilliseconds = 3000;
+export const startupGraceMilliseconds = 3000;
 const startupPollMilliseconds = 100;
+const maximumAttempts = 5;
 
 /**
  * Takes the single-instance lock of the data directory.
  *
- * The lock is created exclusively. An existing lock is stale when its process
- * is not alive, or when it is alive but its state file is missing (after a
- * startup grace period) or its health check does not answer with the
- * recorded instance. A stale lock and state are removed and the lock is taken.
- * Otherwise `DaemonAlreadyRunningError` is thrown.
+ * The lock is created atomically with its content (a temporary file linked to
+ * `daemon.lock`), so no reader sees an empty lock. An existing lock is stale
+ * when its process is not alive, or when it is alive but its state file is
+ * missing after a startup grace period, or its health check does not answer
+ * with the recorded instance. A stale lock is taken over by renaming it away
+ * and checking that the renamed file is still the lock judged stale, so two
+ * starts racing over the same stale lock cannot both win.
  */
 export async function acquireInstanceLock(
   dataDirectory: string,
   record: LockRecord,
   probes: LockProbes,
 ): Promise<void> {
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
+  for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {
     if (await tryCreateLock(dataDirectory, record)) {
       return;
     }
 
-    if (!(await isStale(dataDirectory, probes))) {
+    const holder = await readLock(dataDirectory);
+
+    if (holder === "missing") {
+      continue;
+    }
+
+    if (!(await isStale(dataDirectory, holder, probes))) {
       throw new DaemonAlreadyRunningError();
     }
 
-    await removeDaemonState(dataDirectory);
-    await rm(lockPath(dataDirectory), { force: true });
+    await takeOverStaleLock(dataDirectory, holder);
   }
 
-  // Another process took the lock between the removal and our second attempt.
   throw new DaemonAlreadyRunningError();
+}
+
+/** Whether `daemon.lock` still records this instance. */
+export async function holdsInstanceLock(
+  dataDirectory: string,
+  record: LockRecord,
+): Promise<boolean> {
+  const current = await readLock(dataDirectory);
+
+  return (
+    typeof current === "object" && current.instanceId === record.instanceId
+  );
 }
 
 /** Removes the lock if it still belongs to this instance. */
@@ -76,9 +96,7 @@ export async function releaseInstanceLock(
   dataDirectory: string,
   record: LockRecord,
 ): Promise<void> {
-  const current = await readLock(dataDirectory);
-
-  if (current?.instanceId === record.instanceId) {
+  if (await holdsInstanceLock(dataDirectory, record)) {
     await rm(lockPath(dataDirectory), { force: true });
   }
 }
@@ -87,37 +105,58 @@ function lockPath(dataDirectory: string): string {
   return join(dataDirectory, dataFiles.lock);
 }
 
+function uniquePath(dataDirectory: string, suffix: string): string {
+  return join(
+    dataDirectory,
+    `.${dataFiles.lock}.${randomBytes(6).toString("hex")}.${suffix}`,
+  );
+}
+
+function hasCode(error: unknown, code: string): boolean {
+  return error instanceof Error && "code" in error && error.code === code;
+}
+
 async function tryCreateLock(
   dataDirectory: string,
   record: LockRecord,
 ): Promise<boolean> {
+  const temporary = uniquePath(dataDirectory, "tmp");
+
   try {
-    await writeFile(lockPath(dataDirectory), JSON.stringify(record), {
+    await writeFile(temporary, JSON.stringify(record), {
       flag: "wx",
       mode: 0o600,
     });
+    await link(temporary, lockPath(dataDirectory));
     return true;
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+    if (hasCode(error, "EEXIST")) {
       return false;
     }
 
     throw error;
+  } finally {
+    await rm(temporary, { force: true });
   }
 }
 
+/**
+ * Reads the lock. Returns `"missing"` when there is none and `"invalid"` when
+ * it exists but does not hold a valid record.
+ */
 async function readLock(
   dataDirectory: string,
-): Promise<LockRecord | undefined> {
+  path = lockPath(dataDirectory),
+): Promise<LockRecord | "missing" | "invalid"> {
   try {
     const parsed = lockSchema.safeParse(
-      parseJson(await readFile(lockPath(dataDirectory), "utf8")),
+      parseJson(await readFile(path, "utf8")),
     );
 
-    return parsed.success ? parsed.data : undefined;
+    return parsed.success ? parsed.data : "invalid";
   } catch (error) {
     if (isMissingFile(error)) {
-      return undefined;
+      return "missing";
     }
 
     throw error;
@@ -126,15 +165,14 @@ async function readLock(
 
 async function isStale(
   dataDirectory: string,
+  holder: LockRecord | "invalid",
   probes: LockProbes,
 ): Promise<boolean> {
-  const lock = await readLock(dataDirectory);
-
-  if (lock === undefined || !probes.isProcessAlive(lock.pid)) {
+  if (holder === "invalid" || !probes.isProcessAlive(holder.pid)) {
     return true;
   }
 
-  // The owner may still be starting: it writes its state once it listens.
+  // The holder may still be starting: it writes its state once it listens.
   for (
     let waited = 0;
     waited <= startupGraceMilliseconds;
@@ -142,14 +180,11 @@ async function isStale(
   ) {
     const state = await readDaemonState(dataDirectory);
 
-    if (state !== undefined) {
-      return !(
-        state.instanceId === lock.instanceId &&
-        (await probes.answersHealth(state))
-      );
+    if (state?.instanceId === holder.instanceId) {
+      return !(await probes.answersHealth(state));
     }
 
-    if (!probes.isProcessAlive(lock.pid)) {
+    if (!probes.isProcessAlive(holder.pid)) {
       return true;
     }
 
@@ -157,4 +192,52 @@ async function isStale(
   }
 
   return true;
+}
+
+/**
+ * Moves the stale lock out of the way atomically. If the moved file is not
+ * the lock that was judged stale, another start replaced it in the meantime:
+ * it is put back and the caller starts over.
+ */
+async function takeOverStaleLock(
+  dataDirectory: string,
+  stale: LockRecord | "invalid",
+): Promise<void> {
+  const moved = uniquePath(dataDirectory, "stale");
+
+  try {
+    await rename(lockPath(dataDirectory), moved);
+  } catch (error) {
+    if (isMissingFile(error)) {
+      return;
+    }
+
+    throw error;
+  }
+
+  try {
+    const content = await readLock(dataDirectory, moved);
+    const isJudgedLock =
+      stale === "invalid"
+        ? content === "invalid"
+        : typeof content === "object" &&
+          content.instanceId === stale.instanceId;
+
+    if (isJudgedLock) {
+      if (stale !== "invalid") {
+        await removeDaemonStateOf(dataDirectory, stale.instanceId);
+      }
+      return;
+    }
+
+    try {
+      await link(moved, lockPath(dataDirectory));
+    } catch (error) {
+      if (!hasCode(error, "EEXIST")) {
+        throw error;
+      }
+    }
+  } finally {
+    await rm(moved, { force: true });
+  }
 }
