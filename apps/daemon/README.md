@@ -31,7 +31,7 @@ The first rule that applies wins:
 3. On Linux, `$XDG_DATA_HOME/velltric`, or `~/.local/share/velltric` when `XDG_DATA_HOME` is unset or not absolute.
 4. On Windows, `%LOCALAPPDATA%\Velltric`.
 
-Relative values of the option or the variable are resolved against the current directory. Other platforms are refused.
+Relative values of the option or the variable are resolved against the current directory. Other platforms are refused, even with an explicit directory. On Windows without `LOCALAPPDATA`, an explicit directory is required.
 
 | File          | Content                                         |
 | ------------- | ----------------------------------------------- |
@@ -59,7 +59,9 @@ Clients read `port` and `token` from it. The token changes at every start.
 
 ## Single instance
 
-The daemon creates `daemon.lock` exclusively. When the lock already exists, it is stale if its process is not alive, or if the process is alive but `daemon.json` does not appear within a short startup grace period, or its health check does not answer with the recorded `instanceId` (which also covers a reused process identifier). A stale lock and state are removed and the start continues; otherwise the daemon exits with code 3.
+The daemon writes its lock record to a temporary file and hard-links it to `daemon.lock`, which fails if the lock exists; a reader never sees an empty lock. When the lock already exists, it is stale if its process is not alive, or if the process is alive but `daemon.json` does not appear within a startup grace period of 3 seconds, or its health check does not answer with the recorded `instanceId` (which also covers a reused process identifier). Otherwise the daemon exits with code 3.
+
+A stale lock is taken over by renaming it to a unique name and checking that the renamed file is still the lock judged stale; if another start replaced it in the meantime, it is put back. Before writing `daemon.json`, the daemon checks again that the lock is still its own. Each instance removes `daemon.json` and `daemon.lock` only when they record its own `instanceId`. Together, these rules let exactly one of several simultaneous starts run.
 
 ## HTTP API
 
@@ -78,18 +80,21 @@ Request bodies must be JSON objects with exactly the listed fields, at most 16 K
 
 Every failure answers `{ "error": { "code": string, "message": string, "details"?: unknown } }`.
 
-| Status | Code                                         | When                                                                                                |
-| ------ | -------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| 400    | `invalid_request`                            | Malformed JSON or a body that does not match the schema (`details.issues` lists paths and messages) |
-| 400    | `invalid_project_name`, `invalid_project_id` | A value rejected by the domain                                                                      |
-| 401    | `unauthorized`                               | Missing or wrong bearer token; the response carries `WWW-Authenticate: Bearer`                      |
-| 403    | `forbidden`                                  | Unexpected `Host` header, or any `Origin` header                                                    |
-| 404    | `project_not_found`                          | No project with that identifier                                                                     |
-| 404    | `not_found`                                  | Unknown route                                                                                       |
-| 409    | `project_already_exists`                     | The identifier is already stored                                                                    |
-| 413    | `payload_too_large`                          | Body over 16 KiB                                                                                    |
-| 415    | `unsupported_media_type`                     | Body that is not JSON                                                                               |
-| 500    | `internal_error`                             | Anything else, including corrupted stored data; the message is constant                             |
+| Status | Code                                         | When                                                                                                                                           |
+| ------ | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | `invalid_request`                            | Malformed JSON, a malformed URL or request, or a body that does not match the schema (`details.issues` lists paths and messages, never values) |
+| 400    | `invalid_project_name`, `invalid_project_id` | A value rejected by the domain                                                                                                                 |
+| 401    | `unauthorized`                               | Missing or wrong bearer token; the response carries `WWW-Authenticate: Bearer`                                                                 |
+| 403    | `forbidden`                                  | Unexpected `Host` header, or any `Origin` header                                                                                               |
+| 404    | `project_not_found`                          | No project with that identifier                                                                                                                |
+| 404    | `not_found`                                  | Unknown route                                                                                                                                  |
+| 409    | `project_already_exists`                     | The identifier is already stored                                                                                                               |
+| 431    | `headers_too_large`                          | Request headers over the server limit                                                                                                          |
+| 413    | `payload_too_large`                          | Body over 16 KiB                                                                                                                               |
+| 415    | `unsupported_media_type`                     | Body that is not JSON                                                                                                                          |
+| 500    | `internal_error`                             | Anything else, including corrupted stored data; the message is constant                                                                        |
+
+Failures that Fastify detects before routing, such as a malformed URL, go through the same `Host` and `Origin` checks and the same body. Requests that cannot be parsed at all are answered on the socket with the same body and the connection is closed. A response that fails its own schema is a server fault (`500`).
 
 Messages never contain the token, file paths, stored values or stack traces.
 
@@ -105,9 +110,11 @@ Messages never contain the token, file paths, stored values or stack traces.
 
 - Routes are tested with Fastify `inject`, covering every row of the error table.
 - Data directory resolution, the state file and the lock are tested with injected platform values and probes.
+- The daemon is started in-process to check that it binds `127.0.0.1` only and that stopping it removes the state and lock files, on both systems.
+- Ten rounds of three simultaneous in-process starts over a stale lock must each end with exactly one running instance that owns both files. A deterministic test replaces the lock between the stale judgement and the takeover.
 - Process tests start the built entry point in a temporary directory:
   - On both systems: the API with its token, refusal of a second instance, and takeover after the first daemon is killed.
-  - On Linux only: file modes and graceful `SIGINT` shutdown, because Windows cannot deliver `SIGINT` to a child process.
+  - On Linux only: file modes and graceful shutdown on `SIGINT` and `SIGTERM`, because Windows cannot deliver these signals to a child process.
 
 ## Limitations
 
@@ -116,4 +123,7 @@ Messages never contain the token, file paths, stored values or stack traces.
 - The use cases perform no authorization beyond the shared token: anyone who can read `daemon.json` has full access.
 - `velltric.db` is created with the default mode; on Linux it is protected by the directory mode when the daemon created the directory.
 - No structured logging, request identifiers or diagnostics endpoint.
-- Graceful shutdown is verified on Linux only.
+- Shutdown through a signal is verified on Linux only; on Windows, the in-process stop path is tested instead.
+- The lock needs hard links in the data directory. File systems without them (FAT, exFAT, some network drives) make the start fail.
+- Two safeguards have no test that fails without them: the ownership check right before `daemon.json` is written, and running the remaining cleanup steps after one fails.
+- Three or more starts racing at exactly the wrong moments can still, in theory, leave two instances; tests and a 15-round process probe found none.
