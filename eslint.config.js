@@ -43,6 +43,8 @@ export default defineConfig(
                 "ink",
                 "@velltric/infrastructure",
                 "@velltric/infrastructure/*",
+                "@velltric/daemon",
+                "@velltric/daemon/*",
               ],
               message:
                 "The core package must not depend on transports, infrastructure, UI frameworks or platform APIs.",
@@ -64,6 +66,34 @@ export default defineConfig(
               group: ["@velltric/core/*", "**/core/src", "**/core/src/**"],
               message:
                 "Import the core only through its public entry point, @velltric/core.",
+            },
+            {
+              group: ["@velltric/daemon", "@velltric/daemon/*"],
+              message: "Packages must not depend on the daemon application.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    // The daemon is the composition root: it uses packages only through their
+    // public entry points.
+    files: ["apps/daemon/src/**/*.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: [
+                "@velltric/core/*",
+                "@velltric/infrastructure/*",
+                "**/packages/*/src",
+                "**/packages/*/src/**",
+              ],
+              message:
+                "Import packages only through their public entry points.",
             },
           ],
         },

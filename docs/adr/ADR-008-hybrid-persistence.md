@@ -16,6 +16,11 @@ Decided for project persistence:
 - Projects are stored in one `STRICT` table with the identifier as primary key and the display name as non-null text. The schema version is tracked with `PRAGMA user_version`. A database whose schema version is higher than the code supports is refused, never modified.
 - A stored row that is no longer a valid domain value is reported with a dedicated infrastructure error. It is never surfaced as `WorkspaceValidationError`, `ProjectNotFoundError` or `DuplicateProjectIdError`, and `list` never skips it silently.
 
+Decided for the data directory:
+
+- Resolution, first match wins: the `--data-dir` option; the `VELLTRIC_DATA_DIR` environment variable; on Linux `$XDG_DATA_HOME/velltric`, or `~/.local/share/velltric` when `XDG_DATA_HOME` is unset or not absolute; on Windows `%LOCALAPPDATA%\Velltric`. Relative explicit values resolve against the current directory. Other platforms are refused.
+- Fixed file names inside it: `velltric.db` (project store), `daemon.json` (daemon state), `daemon.lock` (instance lock).
+
 ## Consequences
 
 Flexible storage; cross-store consistency and cleanup require design.
