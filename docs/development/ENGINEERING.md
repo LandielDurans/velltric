@@ -39,7 +39,9 @@ Versions were checked against the official release information on 2026-11-27 and
 | Vitest                | 5.1.2   | each package's package.json                | Requires Node.js 22.12 or later and Vite 6.4 or later     |
 | better-sqlite3        | 13.2.0  | packages/infrastructure/package.json       | SQLite driver; see below                                  |
 | @types/better-sqlite3 | 9.6.0   | packages/infrastructure/package.json       | Type definitions for the driver, which ships none         |
-| @types/node           | 26.6.11 | packages/infrastructure/package.json       | Node.js typings for the infrastructure package only       |
+| @types/node           | 26.6.11 | packages/infrastructure, apps/daemon       | Node.js typings outside the core only                     |
+| fastify               | 5.12.8  | apps/daemon/package.json                   | HTTP server; stable 5.x line supports Node.js 20 to 26    |
+| zod                   | 4.6.7   | apps/daemon/package.json                   | Validation of request, response and state file shapes     |
 | ESLint                | 10.15.0 | package.json                               |                                                           |
 | typescript-eslint     | 8.74.0  | package.json                               | Supports TypeScript `>=4.8.4 <6.1.0`                      |
 | Prettier              | 3.10.1  | package.json                               | Default options; reads `.editorconfig`                    |
