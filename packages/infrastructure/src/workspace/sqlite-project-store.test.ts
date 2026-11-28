@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -194,6 +200,27 @@ describe("SqliteProjectStore", () => {
         .run(firstId, Buffer.from("binary name")),
     ).toThrow();
   });
+
+  it.runIf(process.platform === "linux")(
+    "closes the connection of a refused database on Linux",
+    () => {
+      const location = databasePath();
+      const raw = openRaw(location);
+      raw.pragma("user_version = 2");
+      raw.close();
+
+      thrownBy(() => track(SqliteProjectStore.open(location)));
+
+      const openFiles = readdirSync("/proc/self/fd").map((descriptor) => {
+        try {
+          return readlinkSync(join("/proc/self/fd", descriptor));
+        } catch {
+          return "";
+        }
+      });
+      expect(openFiles).not.toContain(location);
+    },
+  );
 
   it("does not leave the database file open after refusing it", () => {
     const location = databasePath();
