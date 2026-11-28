@@ -1,0 +1,27 @@
+{
+  "name": "@velltric/daemon",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Velltric local daemon: the composition root that serves the core use cases over an authenticated loopback HTTP API.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --project tsconfig.json"
+  },
+  "dependencies": {
+    "@velltric/core": "workspace:*",
+    "@velltric/infrastructure": "workspace:*",
+    "fastify": "5.12.8",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "typescript": "catalog:",
+    "vitest": "5.1.2"
+  }
+}
