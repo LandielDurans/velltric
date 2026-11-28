@@ -60,6 +60,21 @@ afterEach(async () => {
   });
 });
 
+function describeFailure(reason: unknown): string {
+  if (reason instanceof DaemonAlreadyRunningError) {
+    return "already running";
+  }
+
+  if (reason instanceof Error) {
+    const details = Object.entries(reason)
+      .map(([key, value]) => `${key}=${String(value)}`)
+      .join(" ");
+    return `${reason.name}: ${reason.message} [${details}] ${reason.stack ?? ""}`;
+  }
+
+  return String(reason);
+}
+
 function start(dataDirectory: string): Promise<RunningDaemon> {
   return startDaemon({
     dataDirectory,
@@ -93,9 +108,11 @@ describe("concurrent starts over a stale lock", () => {
       const losers = results.filter((result) => result.status === "rejected");
 
       expect(winners).toHaveLength(1);
-      for (const loser of losers) {
-        expect(loser.reason).toBeInstanceOf(DaemonAlreadyRunningError);
-      }
+      // Describe unexpected failures fully, so a platform-specific error
+      // names its system call and paths in the test report.
+      expect(
+        losers.map((loser) => describeFailure(loser.reason)),
+      ).toStrictEqual(losers.map(() => "already running"));
 
       const [winner] = running;
       const lock = JSON.parse(
