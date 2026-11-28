@@ -58,6 +58,18 @@ describe("daemon state file", () => {
   });
 
   it.runIf(process.platform === "linux")(
+    "replaces the file instead of rewriting it in place",
+    async () => {
+      await writeDaemonState(directory, state);
+      const before = statSync(join(directory, "daemon.json")).ino;
+
+      await writeDaemonState(directory, { ...state, port: 43211 });
+
+      expect(statSync(join(directory, "daemon.json")).ino).not.toBe(before);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "is readable by its owner only on Linux",
     async () => {
       await writeDaemonState(directory, state);
