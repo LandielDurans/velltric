@@ -56,6 +56,24 @@ export function describeProjectStoreContract(
       ]);
     });
 
+    it("finds each project by its own identifier among several", () => {
+      const store = createStore();
+      store.add(project(firstId, "Checkout redesign"));
+      store.add(project(secondId, "Storefront"));
+      store.add(project(thirdId, "Billing"));
+
+      for (const [id, name] of [
+        [secondId, "Storefront"],
+        [firstId, "Checkout redesign"],
+        [thirdId, "Billing"],
+      ] as const) {
+        const found = store.findById(ProjectId.from(id));
+
+        expect(found?.id.value).toBe(id);
+        expect(found?.name.value).toBe(name);
+      }
+    });
+
     it("returns undefined for an identifier that is not stored", () => {
       const store = createStore();
       store.add(project(firstId, "Checkout redesign"));
@@ -111,7 +129,7 @@ export function describeProjectStoreContract(
     });
 
     it("lists nothing when no project is stored", () => {
-      expect(createStore().list()).toHaveLength(0);
+      expect(createStore().list()).toStrictEqual([]);
     });
 
     it("lists every stored project exactly once, whatever the order", () => {

@@ -63,14 +63,27 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  try {
-    for (const handle of openHandles.splice(0)) {
+  const failures: unknown[] = [];
+
+  for (const handle of openHandles.splice(0)) {
+    try {
       handle.close();
+    } catch (error) {
+      failures.push(error);
     }
-  } finally {
-    if (directory !== undefined) {
-      rmSync(directory, { recursive: true, force: true });
-    }
+  }
+
+  if (directory !== undefined) {
+    rmSync(directory, {
+      recursive: true,
+      force: true,
+      maxRetries: 3,
+      retryDelay: 100,
+    });
+  }
+
+  if (failures.length > 0) {
+    throw new AggregateError(failures, "A test handle could not be closed.");
   }
 });
 
@@ -85,17 +98,14 @@ describeProjectStoreContract("SQLite file", () => {
 describe("SqliteProjectStore", () => {
   it("keeps projects after the database is closed and opened again", () => {
     const location = databasePath();
-    const first = SqliteProjectStore.open(location);
-    try {
-      first.add(
-        Project.create({
-          id: ProjectId.from(firstId),
-          name: ProjectName.from("Checkout redesign"),
-        }),
-      );
-    } finally {
-      first.close();
-    }
+    const first = openStore(location);
+    first.add(
+      Project.create({
+        id: ProjectId.from(firstId),
+        name: ProjectName.from("Checkout redesign"),
+      }),
+    );
+    first.close();
 
     const reopened = openStore(location);
 
@@ -121,7 +131,7 @@ describe("SqliteProjectStore", () => {
 
   it("refuses a newer schema version and leaves the database unmodified", () => {
     const location = databasePath();
-    const raw = new Database(location);
+    const raw = openRaw(location);
     raw.exec("CREATE TABLE projects (id TEXT, name TEXT, extra TEXT)");
     raw.pragma("user_version = 2");
     raw.close();
@@ -136,7 +146,7 @@ describe("SqliteProjectStore", () => {
 
   it("refuses a foreign database with schema version 0 and leaves it unmodified", () => {
     const location = databasePath();
-    const raw = new Database(location);
+    const raw = openRaw(location);
     raw.exec("CREATE TABLE notes (body TEXT)");
     raw.prepare("INSERT INTO notes (body) VALUES (?)").run("unrelated data");
     raw.close();
@@ -187,11 +197,11 @@ describe("SqliteProjectStore", () => {
 
   it("does not leave the database file open after refusing it", () => {
     const location = databasePath();
-    const raw = new Database(location);
+    const raw = openRaw(location);
     raw.pragma("user_version = 2");
     raw.close();
 
-    thrownBy(() => SqliteProjectStore.open(location));
+    thrownBy(() => track(SqliteProjectStore.open(location)));
 
     // On Windows, removing a file that is still open fails.
     rmSync(location);
@@ -225,8 +235,8 @@ describe("SqliteProjectStore", () => {
       rows: readonly [string, string][],
     ): SqliteProjectStore {
       const location = databasePath();
-      SqliteProjectStore.open(location).close();
-      const raw = new Database(location);
+      openStore(location).close();
+      const raw = openRaw(location);
       const insert = raw.prepare(
         "INSERT INTO projects (id, name) VALUES (?, ?)",
       );
@@ -273,7 +283,7 @@ describe("SqliteProjectStore", () => {
   });
 
   it("cannot be used after it is closed", () => {
-    const store = SqliteProjectStore.open(":memory:");
+    const store = openStore(":memory:");
 
     store.close();
 
