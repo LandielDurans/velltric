@@ -53,13 +53,21 @@ export class SqliteProjectStore implements ProjectStore {
    * - An empty database receives the schema and `PRAGMA user_version = 1` in
    *   one transaction.
    * - A database with schema version 1 is used as it is.
-   * - A database with a higher schema version, or with no schema version but
-   *   other objects, is refused with `IncompatibleProjectDatabaseError` and
-   *   left unmodified.
+   * - A database with a higher schema version is refused with
+   *   `IncompatibleProjectDatabaseError` (`newer_schema_version`).
+   * - A database with any other schema version, with schema version 0 but
+   *   other objects, or with an application identifier, is refused with
+   *   `IncompatibleProjectDatabaseError` (`not_a_project_database`).
+   * - A refused database is left unmodified.
    *
-   * The connection is closed again whenever opening fails.
+   * A blank location is rejected before anything is opened. The connection is
+   * closed again whenever opening fails.
    */
   static open(location: string): SqliteProjectStore {
+    if (location.trim().length === 0) {
+      throw new TypeError("A database location is required.");
+    }
+
     const database = new Database(location);
 
     try {
@@ -114,7 +122,7 @@ function prepareSchema(database: Database.Database): void {
     return;
   }
 
-  if (typeof version !== "number" || version > schemaVersion) {
+  if (typeof version === "number" && version > schemaVersion) {
     throw new IncompatibleProjectDatabaseError("newer_schema_version");
   }
 
@@ -122,8 +130,9 @@ function prepareSchema(database: Database.Database): void {
     .prepare("SELECT count(*) FROM sqlite_schema")
     .pluck()
     .get();
+  const applicationId = database.pragma("application_id", { simple: true });
 
-  if (objects !== 0) {
+  if (version !== 0 || objects !== 0 || applicationId !== 0) {
     throw new IncompatibleProjectDatabaseError("not_a_project_database");
   }
 

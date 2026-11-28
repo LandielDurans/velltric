@@ -3,8 +3,9 @@
  *
  * - `newer_schema_version`: the database was written by a newer schema
  *   version than this code supports.
- * - `not_a_project_database`: the database has no schema version but already
- *   holds other objects, so it does not belong to this store.
+ * - `not_a_project_database`: the database does not belong to this store. It
+ *   has an unexpected schema version, an application identifier, or no schema
+ *   version but other objects.
  */
 export type IncompatibleProjectDatabaseReason =
   "newer_schema_version" | "not_a_project_database";

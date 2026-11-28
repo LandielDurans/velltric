@@ -149,6 +149,42 @@ describe("SqliteProjectStore", () => {
     expect(fileDigest(location)).toBe(before);
   });
 
+  it.each([
+    ["a negative schema version", "user_version = -3"],
+    ["an application identifier", "application_id = 1234"],
+  ])(
+    "refuses an empty database with %s and leaves it unmodified",
+    (_description, pragma) => {
+      const location = databasePath();
+      const raw = openRaw(location);
+      raw.pragma(pragma);
+      raw.close();
+      const before = fileDigest(location);
+
+      const error = thrownBy(() => track(SqliteProjectStore.open(location)));
+
+      expect(error).toBeInstanceOf(IncompatibleProjectDatabaseError);
+      expect(error).toHaveProperty("reason", "not_a_project_database");
+      expect(fileDigest(location)).toBe(before);
+    },
+  );
+
+  it.each(["", "  "])("rejects the blank location %j", (location) => {
+    expect(() => track(SqliteProjectStore.open(location))).toThrow(TypeError);
+  });
+
+  it("stores the display name in a STRICT text column", () => {
+    const location = databasePath();
+    openStore(location).close();
+    const raw = openRaw(location);
+
+    expect(() =>
+      raw
+        .prepare("INSERT INTO projects (id, name) VALUES (?, ?)")
+        .run(firstId, Buffer.from("binary name")),
+    ).toThrow();
+  });
+
   it("does not leave the database file open after refusing it", () => {
     const location = databasePath();
     const raw = new Database(location);
