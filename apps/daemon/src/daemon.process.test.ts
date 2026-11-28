@@ -140,9 +140,9 @@ describe("daemon process", () => {
     expect(await exitOf(second)).toBe(3);
   }, 30_000);
 
-  it.runIf(process.platform === "linux")(
-    "creates private files and removes them on SIGINT",
-    async () => {
+  it.runIf(process.platform === "linux").each(["SIGINT", "SIGTERM"] as const)(
+    "creates private files and removes them on %s",
+    async (signal) => {
       const dataDirectory = join(root, "data");
       const daemon = startDaemonProcess(dataDirectory);
       await waitForState(dataDirectory);
@@ -152,7 +152,7 @@ describe("daemon process", () => {
         0o600,
       );
 
-      daemon.kill("SIGINT");
+      daemon.kill(signal);
 
       expect(await exitOf(daemon)).toBe(0);
       expect(existsSync(join(dataDirectory, "daemon.json"))).toBe(false);
