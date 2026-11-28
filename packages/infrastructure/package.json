@@ -28,6 +28,6 @@
     "@types/better-sqlite3": "9.6.0",
     "@types/node": "26.6.11",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "5.1.2"
   }
 }

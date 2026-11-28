@@ -4,4 +4,3 @@ packages:
 # Single source for versions shared by more than one workspace package.
 catalog:
   typescript: 6.0.3
-  vitest: 5.1.2

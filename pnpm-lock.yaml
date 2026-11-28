@@ -186,9 +186,6 @@ catalogs:
     typescript:
       specifier: 6.0.3
       version: 6.0.3
-    vitest:
-      specifier: 5.1.2
-      version: 5.1.2
 
 importers:
 
@@ -216,7 +213,7 @@ importers:
         specifier: 'catalog:'
         version: 6.0.3
       vitest:
-        specifier: 'catalog:'
+        specifier: 5.1.2
         version: 5.1.2(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11))
 
   packages/infrastructure:
@@ -238,7 +235,7 @@ importers:
         specifier: 'catalog:'
         version: 6.0.3
       vitest:
-        specifier: 'catalog:'
+        specifier: 5.1.2
         version: 5.1.2(@types/node@26.6.11)(vite@8.4.0(@types/node@26.6.11))
 
 packages:

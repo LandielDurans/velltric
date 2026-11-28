@@ -36,7 +36,7 @@ Versions were checked against the official release information on 2026-11-27 and
 | Node.js               | 26.13.1 | `.node-version`, `engines` in package.json | Node.js 26 "Lithium" has been Active LTS since 2026-10-28 |
 | pnpm                  | 12.23.0 | `packageManager` in package.json           | Supports Node.js 26                                       |
 | TypeScript            | 6.0.3   | `catalog` in pnpm-workspace.yaml           | See below                                                 |
-| Vitest                | 5.1.2   | `catalog` in pnpm-workspace.yaml           | Requires Node.js 22.12 or later and Vite 6.4 or later     |
+| Vitest                | 5.1.2   | each package's package.json                | Requires Node.js 22.12 or later and Vite 6.4 or later     |
 | better-sqlite3        | 13.2.0  | packages/infrastructure/package.json       | SQLite driver; see below                                  |
 | @types/better-sqlite3 | 9.6.0   | packages/infrastructure/package.json       | Type definitions for the driver, which ships none         |
 | @types/node           | 26.6.11 | packages/infrastructure/package.json       | Node.js typings for the infrastructure package only       |
