@@ -8,6 +8,8 @@ import {
   SqliteProjectStore,
   StoredProjectIntegrityError,
 } from "@velltric/infrastructure";
+import { connect } from "node:net";
+
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -207,6 +209,98 @@ describe("projects", () => {
 
     expect(response.json()).toStrictEqual({ projects: [] });
   });
+});
+
+describe("failures detected before routing", () => {
+  it("refuses a malformed URL from a foreign Host with 403", async () => {
+    const response = await serverWith().inject({
+      url: "/api/v1/projects/%E0%A4%A",
+      headers: { host: "evil.example", origin: "http://evil.example" },
+    });
+
+    expect(response.statusCode).toBe(403);
+    expect(errorOf(response.body).code).toBe("forbidden");
+  });
+
+  it("answers a malformed URL with the single error body and no echo", async () => {
+    const response = await serverWith().inject({
+      url: "/api/v1/projects/%E0%A4%A",
+      headers: authorized,
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toStrictEqual({
+      error: { code: "invalid_request", message: "The request is not valid." },
+    });
+  });
+
+  it("refuses every request while the bound port is unknown", async () => {
+    const store = SqliteProjectStore.open(":memory:");
+    openHandles.push(store);
+    const server = buildServer({
+      projectStore: store,
+      projectIdSource: idsInOrder(firstId),
+      token,
+      instanceId: "instance-under-test",
+      version: "0.0.0-test",
+      boundPort: () => undefined,
+    });
+    openHandles.push(server);
+
+    const response = await server.inject({
+      url: "/api/v1/health",
+      headers: { host },
+    });
+
+    expect(response.statusCode).toBe(403);
+  });
+
+  it.each([
+    [
+      "an unparseable request",
+      "NOT HTTP\r\n\r\n",
+      400,
+      "Bad Request",
+      "invalid_request",
+    ],
+    [
+      "oversized headers",
+      `GET /api/v1/health HTTP/1.1\r\nHost: x\r\nX-Big: ${"a".repeat(20_000)}\r\n\r\n`,
+      431,
+      "Request Header Fields Too Large",
+      "headers_too_large",
+    ],
+  ])(
+    "answers %s on the socket with the single error body",
+    async (_description, request, status, reason, code) => {
+      const server = serverWith();
+      await server.listen({ host: "127.0.0.1", port: 0 });
+      const address = server.server.address();
+      const boundTo =
+        typeof address === "object" && address !== null ? address.port : 0;
+
+      const raw = await new Promise<string>((resolve, reject) => {
+        const socket = connect(boundTo, "127.0.0.1", () => {
+          socket.write(request);
+        });
+        let received = "";
+        socket.setEncoding("utf8");
+        socket.on("data", (chunk: string) => {
+          received += chunk;
+        });
+        socket.on("end", () => {
+          resolve(received);
+        });
+        socket.on("error", reject);
+      });
+
+      const [head = "", body = ""] = raw.split("\r\n\r\n");
+      expect(head.split("\r\n")[0]).toBe(
+        `HTTP/1.1 ${String(status)} ${reason}`,
+      );
+      expect(errorOf(body).code).toBe(code);
+    },
+  );
 });
 
 describe("error mapping", () => {

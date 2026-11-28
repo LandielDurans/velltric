@@ -7,6 +7,19 @@ import { z } from "zod";
 
 import type { ErrorBody } from "./wire-schemas.js";
 
+/**
+ * Builds the 400 failure for a request body that does not match its schema.
+ * Only paths and messages are reported, never the submitted values.
+ */
+export function invalidRequest(error: z.ZodError): HttpError {
+  return new HttpError(400, "invalid_request", "The request is not valid.", {
+    issues: error.issues.map((issue) => ({
+      path: issue.path.map(String),
+      message: issue.message,
+    })),
+  });
+}
+
 /** A failure that is already mapped to an HTTP status and error code. */
 export class HttpError extends Error {
   readonly statusCode: number;
@@ -35,20 +48,12 @@ export interface MappedError {
 /**
  * Maps any failure to a status and the single error body. Messages are
  * constant or come from domain errors, whose messages never include input
- * values; nothing else from the failure reaches the client.
+ * values; nothing else from the failure reaches the client. A schema failure
+ * that is not wrapped by `invalidRequest` is a server fault (500).
  */
 export function mapError(error: unknown): MappedError {
   if (error instanceof HttpError) {
     return mapped(error.statusCode, error.code, error.message, error.details);
-  }
-
-  if (error instanceof z.ZodError) {
-    return mapped(400, "invalid_request", "The request is not valid.", {
-      issues: error.issues.map((issue) => ({
-        path: issue.path.map(String),
-        message: issue.message,
-      })),
-    });
   }
 
   if (error instanceof WorkspaceValidationError) {
@@ -79,6 +84,14 @@ export function mapError(error: unknown): MappedError {
 
   if (statusCode === 400) {
     return mapped(400, "invalid_request", "The request is not valid.");
+  }
+
+  if (statusCode === 431) {
+    return mapped(
+      431,
+      "headers_too_large",
+      "The request headers are too large.",
+    );
   }
 
   return mapped(500, "internal_error", "An internal error occurred.");

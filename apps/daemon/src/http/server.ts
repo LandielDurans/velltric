@@ -9,9 +9,12 @@ import {
   type ProjectIdSource,
   type ProjectStore,
 } from "@velltric/core";
+import type { IncomingHttpHeaders } from "node:http";
+import type { Socket } from "node:net";
+
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 
-import { HttpError, mapError } from "./http-errors.js";
+import { HttpError, invalidRequest, mapError } from "./http-errors.js";
 import {
   createProjectRequest,
   healthBody,
@@ -39,7 +42,38 @@ export const bodyLimit = 16 * 1024;
  * 127.0.0.1.
  */
 export function buildServer(dependencies: ServerDependencies): FastifyInstance {
-  const server = Fastify({ logger: false, bodyLimit });
+  const isAllowed = (headers: IncomingHttpHeaders): boolean => {
+    const port = dependencies.boundPort();
+    const allowedHosts =
+      port === undefined
+        ? []
+        : [`127.0.0.1:${String(port)}`, `localhost:${String(port)}`];
+
+    return (
+      headers.host !== undefined &&
+      allowedHosts.includes(headers.host) &&
+      headers.origin === undefined
+    );
+  };
+
+  const server = Fastify({
+    logger: false,
+    bodyLimit,
+    // Failures Fastify detects before routing, such as a malformed URL, get
+    // the same Host and Origin checks and the same error body.
+    frameworkErrors: (error, request, reply) => {
+      void sendError(
+        reply,
+        isAllowed(request.headers)
+          ? error
+          : new HttpError(403, "forbidden", "The request is not allowed."),
+      );
+    },
+    // Requests that cannot be parsed at all are answered on the socket.
+    clientErrorHandler: (error, socket) => {
+      writeClientError(socket, error);
+    },
+  });
   const expectedToken = Buffer.from(dependencies.token, "utf8");
 
   // Only JSON bodies are accepted; anything else is answered with 415.
@@ -55,18 +89,7 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
 
   // Host and Origin checks run first, for every route including health.
   server.addHook("onRequest", (request, _reply, done) => {
-    const port = dependencies.boundPort();
-    const host = request.headers.host;
-    const allowedHosts =
-      port === undefined
-        ? []
-        : [`127.0.0.1:${String(port)}`, `localhost:${String(port)}`];
-
-    if (
-      host === undefined ||
-      !allowedHosts.includes(host) ||
-      request.headers.origin !== undefined
-    ) {
+    if (!isAllowed(request.headers)) {
       done(new HttpError(403, "forbidden", "The request is not allowed."));
       return;
     }
@@ -102,7 +125,13 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
     });
 
     projects.post("/api/v1/projects", (request, reply) => {
-      const input = createProjectRequest.parse(request.body);
+      const parsed = createProjectRequest.safeParse(request.body);
+
+      if (!parsed.success) {
+        throw invalidRequest(parsed.error);
+      }
+
+      const input = parsed.data;
       const project = createProject(
         dependencies.projectIdSource,
         dependencies.projectStore,
@@ -147,6 +176,30 @@ function sendError(reply: FastifyReply, error: unknown): FastifyReply {
   const { statusCode, body } = mapError(error);
 
   return reply.code(statusCode).type("application/json").send(body);
+}
+
+function writeClientError(socket: Socket, error: Error): void {
+  if (!socket.writable) {
+    socket.destroy();
+    return;
+  }
+
+  const { statusCode, body } = mapError(
+    "code" in error && error.code === "HPE_HEADER_OVERFLOW"
+      ? Object.assign(new Error("headers"), { statusCode: 431 })
+      : Object.assign(new Error("bad request"), { statusCode: 400 }),
+  );
+  const payload = JSON.stringify(body);
+  const reason =
+    statusCode === 431 ? "Request Header Fields Too Large" : "Bad Request";
+
+  socket.end(
+    `HTTP/1.1 ${String(statusCode)} ${reason}\r\n` +
+      "Content-Type: application/json; charset=utf-8\r\n" +
+      `Content-Length: ${String(Buffer.byteLength(payload))}\r\n` +
+      "Connection: close\r\n\r\n" +
+      payload,
+  );
 }
 
 function hasValidToken(
