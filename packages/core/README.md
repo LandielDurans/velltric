@@ -72,21 +72,21 @@ The Workspace module owns the ports its use cases need. They are expressed only 
 ### Known limitations
 
 - The use cases perform no authorization. They are not exposed through any transport and must not be until authorization exists.
-- No adapter implements the ports. Their only implementations are in-memory test doubles that live in the test files and are not part of the build output.
-- No real identifier generator is implemented.
+- The ports are implemented in `@velltric/infrastructure`: `SqliteProjectStore` and `RandomUuidV7ProjectIdSource`. The core does not depend on that package.
+- Nothing wires the use cases to those implementations yet.
+- Ports and use cases are synchronous (ADR-008).
 - Listing is unbounded: it returns every stored project.
 
 ## Provisional choices
 
 These are internal modeling choices made to keep the slice usable. They are not public contracts and may change when the related decisions are taken.
 
-| Choice                                                                                                           | Pending decision                     |
-| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| Ports and use cases are synchronous, because their only implementations are in-memory test doubles               | Persistence adapter design (ADR-008) |
-| Use cases are plain functions that receive their ports as arguments                                              | Composition root design              |
-| `createProject` takes the display name as text, while `getProject` takes a `ProjectId`                           | Public contracts (ADR-016)           |
-| `WorkspaceValidationError` codes and the `ProjectNotFoundError` and `DuplicateProjectIdError` types are internal | Public error mapping (ADR-016)       |
-| Package name `@velltric/core`, private and unpublished                                                           | Package publishing names (ADR-015)   |
-| Module-first folder layout                                                                                       | Detailed dependency graph (ADR-002)  |
+| Choice                                                                                                           | Pending decision                    |
+| ---------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| Use cases are plain functions that receive their ports as arguments                                              | Composition root design             |
+| `createProject` takes the display name as text, while `getProject` takes a `ProjectId`                           | Public contracts (ADR-016)          |
+| `WorkspaceValidationError` codes and the `ProjectNotFoundError` and `DuplicateProjectIdError` types are internal | Public error mapping (ADR-016)      |
+| Package name `@velltric/core`, private and unpublished                                                           | Package publishing names (ADR-015)  |
+| Module-first folder layout                                                                                       | Detailed dependency graph (ADR-002) |
 
-Not implemented: identifier generation, persistence, authorization, use cases for renaming, deleting or archiving projects, references, authorized scope, sessions, configuration and any public API representation.
+Not implemented in this package: identifier generation, persistence, authorization, use cases for renaming, deleting or archiving projects, references, authorized scope, sessions, configuration and any public API representation.
