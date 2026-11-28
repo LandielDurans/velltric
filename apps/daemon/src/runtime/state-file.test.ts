@@ -1,0 +1,91 @@
+import {
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import {
+  type DaemonState,
+  readDaemonState,
+  removeDaemonState,
+  writeDaemonState,
+} from "./state-file.js";
+
+const state: DaemonState = {
+  schemaVersion: 1,
+  instanceId: "01890000-0000-7000-8000-000000000001",
+  pid: 4321,
+  port: 43210,
+  token: "test-token-value",
+  startedAt: "2026-11-28T12:00:00.000Z",
+  version: "0.0.0",
+};
+
+let directory: string;
+
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "velltric-daemon-state-"));
+});
+
+afterEach(() => {
+  rmSync(directory, {
+    recursive: true,
+    force: true,
+    maxRetries: 3,
+    retryDelay: 100,
+  });
+});
+
+describe("daemon state file", () => {
+  it("writes the state and reads it back", async () => {
+    await writeDaemonState(directory, state);
+
+    expect(await readDaemonState(directory)).toStrictEqual(state);
+  });
+
+  it("leaves no temporary file behind", async () => {
+    await writeDaemonState(directory, state);
+    await writeDaemonState(directory, { ...state, port: 43211 });
+
+    expect(readdirSync(directory)).toStrictEqual(["daemon.json"]);
+    expect((await readDaemonState(directory))?.port).toBe(43211);
+  });
+
+  it.runIf(process.platform === "linux")(
+    "is readable by its owner only on Linux",
+    async () => {
+      await writeDaemonState(directory, state);
+
+      expect(statSync(join(directory, "daemon.json")).mode & 0o777).toBe(0o600);
+    },
+  );
+
+  it("reads a missing file as no state", async () => {
+    expect(await readDaemonState(directory)).toBeUndefined();
+  });
+
+  it.each([
+    ["truncated JSON", '{"schemaVersion": 1, "pid"'],
+    ["another schema version", JSON.stringify({ ...state, schemaVersion: 2 })],
+    ["an unexpected field", JSON.stringify({ ...state, extra: true })],
+  ])("reads %s as no state", async (_description, content) => {
+    writeFileSync(join(directory, "daemon.json"), content);
+
+    expect(await readDaemonState(directory)).toBeUndefined();
+  });
+
+  it("removes the state file, and tolerates a missing one", async () => {
+    await writeDaemonState(directory, state);
+
+    await removeDaemonState(directory);
+    await removeDaemonState(directory);
+
+    expect(readdirSync(directory)).toStrictEqual([]);
+  });
+});
