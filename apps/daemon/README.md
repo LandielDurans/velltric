@@ -61,7 +61,7 @@ Clients read `port` and `token` from it. The token changes at every start.
 
 The daemon writes its lock record to a temporary file and hard-links it to `daemon.lock`, which fails if the lock exists; a reader never sees an empty lock. When the lock already exists, it is stale if its process is not alive, or if the process is alive but `daemon.json` does not appear within a startup grace period of 3 seconds, or its health check does not answer with the recorded `instanceId` (which also covers a reused process identifier). Otherwise the daemon exits with code 3.
 
-A stale lock is taken over by renaming it to a unique name and checking that the renamed file is still the lock judged stale; if another start replaced it in the meantime, it is put back. Before writing `daemon.json`, the daemon checks again that the lock is still its own. Each instance removes `daemon.json` and `daemon.lock` only when they record its own `instanceId`. Together, these rules let exactly one of several simultaneous starts run.
+A stale lock is taken over by renaming it to a unique name and checking that the renamed file is still the lock judged stale; if another start replaced it in the meantime, it is put back. Before writing `daemon.json`, the daemon checks again that the lock is still its own. Each instance removes `daemon.json` and `daemon.lock` only when they record its own `instanceId`. Together, these rules let exactly one of several simultaneous starts run. On Windows, concurrent renames, links and deletions of the lock names can fail with `ENOENT`, `EEXIST`, `EPERM`, `EACCES` or `EBUSY`; these are treated as contention, and the start tries again after a short pause, up to ten times.
 
 ## HTTP API
 
