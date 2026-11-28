@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  DataDirectoryUnavailableError,
   type DataDirectoryInputs,
   resolveDataDirectory,
   UnsupportedPlatformError,
@@ -102,15 +103,30 @@ describe("resolveDataDirectory", () => {
     ).toBe(join(localAppData, "Velltric"));
   });
 
-  it("refuses Windows without LOCALAPPDATA", () => {
+  it("asks for an explicit directory on Windows without LOCALAPPDATA", () => {
     expect(() => resolveDataDirectory(inputs({ platform: "win32" }))).toThrow(
-      UnsupportedPlatformError,
+      DataDirectoryUnavailableError,
     );
   });
 
-  it("refuses other platforms when no explicit directory is given", () => {
-    expect(() => resolveDataDirectory(inputs({ platform: "darwin" }))).toThrow(
-      UnsupportedPlatformError,
-    );
+  it("accepts an explicit directory on Windows without LOCALAPPDATA", () => {
+    expect(
+      resolveDataDirectory(
+        inputs({ platform: "win32", option: resolve("/explicit") }),
+      ),
+    ).toBe(resolve("/explicit"));
+  });
+
+  it.each([
+    ["without an explicit directory", {}],
+    ["with --data-dir", { option: resolve("/explicit") }],
+    [
+      "with VELLTRIC_DATA_DIR",
+      { environment: { VELLTRIC_DATA_DIR: resolve("/explicit") } },
+    ],
+  ])("refuses other platforms %s", (_description, overrides) => {
+    expect(() =>
+      resolveDataDirectory(inputs({ platform: "darwin", ...overrides })),
+    ).toThrow(UnsupportedPlatformError);
   });
 });

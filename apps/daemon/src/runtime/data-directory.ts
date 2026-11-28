@@ -16,11 +16,21 @@ export interface DataDirectoryInputs {
   readonly currentDirectory: string;
 }
 
-/** Raised when no data directory can be resolved on this platform. */
+/** Raised on a platform other than Linux and Windows (ADR-013). */
 export class UnsupportedPlatformError extends Error {
   constructor() {
     super("The daemon supports Linux and Windows only.");
     this.name = "UnsupportedPlatformError";
+  }
+}
+
+/** Raised on Windows when no data directory is given and LOCALAPPDATA is unset. */
+export class DataDirectoryUnavailableError extends Error {
+  constructor() {
+    super(
+      "LOCALAPPDATA is not set; give a data directory with --data-dir or VELLTRIC_DATA_DIR.",
+    );
+    this.name = "DataDirectoryUnavailableError";
   }
 }
 
@@ -34,9 +44,14 @@ export class UnsupportedPlatformError extends Error {
  * 4. On Windows, `%LOCALAPPDATA%\Velltric`.
  *
  * Relative values of the option or the variable are resolved against the
- * current directory. Other platforms are refused.
+ * current directory. Other platforms are refused, even with an explicit
+ * directory.
  */
 export function resolveDataDirectory(inputs: DataDirectoryInputs): string {
+  if (inputs.platform !== "linux" && inputs.platform !== "win32") {
+    throw new UnsupportedPlatformError();
+  }
+
   const explicit =
     nonEmpty(inputs.option) ??
     nonEmpty(inputs.environment["VELLTRIC_DATA_DIR"]);
@@ -53,15 +68,13 @@ export function resolveDataDirectory(inputs: DataDirectoryInputs): string {
       : join(inputs.homeDirectory, ".local", "share", "velltric");
   }
 
-  if (inputs.platform === "win32") {
-    const localAppData = nonEmpty(inputs.environment["LOCALAPPDATA"]);
+  const localAppData = nonEmpty(inputs.environment["LOCALAPPDATA"]);
 
-    if (localAppData !== undefined) {
-      return join(localAppData, "Velltric");
-    }
+  if (localAppData === undefined) {
+    throw new DataDirectoryUnavailableError();
   }
 
-  throw new UnsupportedPlatformError();
+  return join(localAppData, "Velltric");
 }
 
 function nonEmpty(value: string | undefined): string | undefined {
