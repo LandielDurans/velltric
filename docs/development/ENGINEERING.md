@@ -17,7 +17,7 @@ Use pnpm workspaces. Create a package or folder when a feature requires it, not 
 
 ## Technology baseline
 
-TypeScript strict, Node.js LTS, pnpm, Fastify, official TypeScript MCP SDK, Playwright/Chromium, SQLite, Zod, Commander.js, Pino and Vitest. React/Ink for TUI and React/Vite for Web UI. `better-sqlite3` is the SQLite driver (ADR-008): its prebuilt binaries load on Node.js 26 on Linux and Windows without install scripts. Specific Node.js 26 LTS and SDK major version compatibility must be confirmed against official supported releases and both operating systems before pinning. Later candidates (Sharp, axe-core, CSS parsers, Transformers.js, ONNX, sqlite-vec, Pixelmatch) are not Foundation dependencies unless explicitly needed.
+TypeScript strict, Node.js LTS, pnpm, Fastify, official TypeScript MCP SDK, Playwright/Chromium, SQLite, Zod, Commander.js, Pino and Vitest. React/Ink for TUI and React/Vite for Web UI. `better-sqlite3` is the SQLite driver (ADR-008); it ships prebuilt binaries for Linux and Windows and needs no install script. Specific Node.js 26 LTS and SDK major version compatibility must be confirmed against official supported releases and both operating systems before pinning. Later candidates (Sharp, axe-core, CSS parsers, Transformers.js, ONNX, sqlite-vec, Pixelmatch) are not Foundation dependencies unless explicitly needed.
 
 ## Conventions (proposed)
 
@@ -46,7 +46,7 @@ Versions were checked against the official release information on 2026-11-27 and
 
 TypeScript 7.0 is the current release but ships without a programmatic API, and typescript-eslint does not support it. TypeScript 6.0 is therefore used for compilation, type checking and linting so that all three share one compiler. This choice is provisional and should be revisited when lint tooling supports TypeScript 7.
 
-`better-sqlite3` ships prebuilt binaries for Linux and Windows on x64 and arm64 inside its package and has no install script, so pnpm 12 has no build script to approve. It depends on `node-addon-api`. `node:sqlite` was considered and not chosen: it is a release candidate in Node.js 26, its error codes are not documented, and its main class was renamed in this release line. `@velltric/core` stays free of Node.js typings; only `packages/infrastructure` uses them.
+`better-sqlite3` ships prebuilt binaries for Linux and Windows on x64 and arm64 inside its package and has no install script, so pnpm 12 has no build script to approve. It depends on `node-addon-api`. `node:sqlite` was considered and not chosen: the [Node.js 26 documentation](https://nodejs.org/docs/latest-v26.x/api/sqlite.html) marks it as a release candidate, documents no error codes for constraint violations, and lists `DatabaseSync` as a deprecated alias of the renamed `Database` class. `@velltric/core` stays free of Node.js typings; only `packages/infrastructure` uses them.
 
 Only Linux has been exercised locally. Windows is validated by CI only, and the CI matrix does not define the final operating-system support policy (ADR-013).
 

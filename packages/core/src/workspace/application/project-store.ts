@@ -16,9 +16,9 @@ import type { ProjectId } from "../domain/project-id.js";
  *   an implementation reports a failure of its own, such as unreadable
  *   storage, is not defined yet.
  *
- * Both project ports are synchronous (ADR-008). The persistence adapter uses a
- * synchronous SQLite driver, so nothing has to wait and a failure has a single
- * channel, the thrown error.
+ * Both project ports are synchronous. The SQLite driver chosen in ADR-008 is
+ * synchronous, so nothing has to wait and a failure has a single channel, the
+ * thrown error.
  */
 export interface ProjectStore {
   /**

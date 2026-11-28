@@ -35,7 +35,8 @@ Opening a database:
 - An empty database receives the table and `PRAGMA user_version = 1` in one transaction.
 - A database at schema version 1 is used as it is.
 - A database at a higher schema version is refused with `IncompatibleProjectDatabaseError` (`newer_schema_version`).
-- A database at schema version 0 that already holds other objects is refused with `IncompatibleProjectDatabaseError` (`not_a_project_database`).
+- A database at schema version 0 that already holds other objects, at a negative schema version, or with an application identifier is refused with `IncompatibleProjectDatabaseError` (`not_a_project_database`).
+- A blank location is rejected before anything is opened.
 - A refused database is left unmodified, and the connection is closed before the error is thrown.
 
 Behavior:
@@ -50,7 +51,7 @@ Behavior:
 
 `project-store-contract.test-support.ts` turns the observable statements of the `ProjectStore` contract into a test suite. It runs against an in-memory database and a file database. Other tests cover reopening a file database, the schema version checks, corrupted rows and the identifier source.
 
-File databases live in a temporary directory per test. Every handle is closed after each test, before the directory is removed.
+File databases live in a temporary directory per test. Every connection and store a test opens, including opens expected to fail, is registered and closed in `afterEach`, before the directory is removed.
 
 ## Provisional choices
 
@@ -66,4 +67,5 @@ File databases live in a temporary directory per test. Every handle is closed af
 - Nothing wires the use cases to these implementations: there is no composition root yet.
 - No test fails if the schema bootstrap is moved out of its transaction. Atomicity rests on the code structure and on a test showing that SQLite rolls back the schema and its version together.
 - The store is not designed for several processes writing the same file at once.
+- A foreign database that already has schema version 1 and a `projects` table is not detected: the store uses it as its own.
 - Only Linux has been exercised locally. Windows is validated by CI.

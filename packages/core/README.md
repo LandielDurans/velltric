@@ -20,7 +20,7 @@ src/
     application/        use cases and the ports they need
 ```
 
-Only the Workspace module exists today, with a domain layer and an application layer. The application layer defines the ports it needs; no adapter implements them yet.
+Only the Workspace module exists today, with a domain layer and an application layer. The application layer defines the ports it needs; `@velltric/infrastructure` implements them.
 
 ## Workspace: Project
 
@@ -74,7 +74,7 @@ The Workspace module owns the ports its use cases need. They are expressed only 
 - The use cases perform no authorization. They are not exposed through any transport and must not be until authorization exists.
 - The ports are implemented in `@velltric/infrastructure`: `SqliteProjectStore` and `RandomUuidV7ProjectIdSource`. The core does not depend on that package.
 - Nothing wires the use cases to those implementations yet.
-- Ports and use cases are synchronous (ADR-008).
+- Ports and use cases are synchronous, because the SQLite driver chosen in ADR-008 is synchronous.
 - Listing is unbounded: it returns every stored project.
 
 ## Provisional choices
