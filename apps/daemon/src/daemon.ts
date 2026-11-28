@@ -19,6 +19,8 @@ import {
 import { removeDaemonState, writeDaemonState } from "./runtime/state-file.js";
 
 export interface RunningDaemon {
+  /** Address the server is bound to; always `127.0.0.1`. */
+  readonly address: string;
   readonly port: number;
   readonly instanceId: string;
   /** Closes the server and the store, then removes the state and lock files. */
@@ -104,7 +106,12 @@ export async function startDaemon(
       version: options.version,
     });
 
-    return { port: address.port, instanceId: lock.instanceId, stop: cleanUp };
+    return {
+      address: address.address,
+      port: address.port,
+      instanceId: lock.instanceId,
+      stop: cleanUp,
+    };
   } catch (error) {
     await cleanUp();
     throw error;
