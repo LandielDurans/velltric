@@ -1,0 +1,109 @@
+import {
+  DuplicateProjectIdError,
+  ProjectNotFoundError,
+  WorkspaceValidationError,
+} from "@velltric/core";
+import { z } from "zod";
+
+import type { ErrorBody } from "./wire-schemas.js";
+
+/** A failure that is already mapped to an HTTP status and error code. */
+export class HttpError extends Error {
+  readonly statusCode: number;
+  readonly code: string;
+  readonly details: unknown;
+
+  constructor(
+    statusCode: number,
+    code: string,
+    message: string,
+    details?: unknown,
+  ) {
+    super(message);
+    this.name = "HttpError";
+    this.statusCode = statusCode;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export interface MappedError {
+  readonly statusCode: number;
+  readonly body: ErrorBody;
+}
+
+/**
+ * Maps any failure to a status and the single error body. Messages are
+ * constant or come from domain errors, whose messages never include input
+ * values; nothing else from the failure reaches the client.
+ */
+export function mapError(error: unknown): MappedError {
+  if (error instanceof HttpError) {
+    return mapped(error.statusCode, error.code, error.message, error.details);
+  }
+
+  if (error instanceof z.ZodError) {
+    return mapped(400, "invalid_request", "The request is not valid.", {
+      issues: error.issues.map((issue) => ({
+        path: issue.path.map(String),
+        message: issue.message,
+      })),
+    });
+  }
+
+  if (error instanceof WorkspaceValidationError) {
+    return mapped(400, error.code, error.message);
+  }
+
+  if (error instanceof ProjectNotFoundError) {
+    return mapped(404, "project_not_found", "The project does not exist.");
+  }
+
+  if (error instanceof DuplicateProjectIdError) {
+    return mapped(409, "project_already_exists", "The project already exists.");
+  }
+
+  const statusCode = frameworkStatus(error);
+
+  if (statusCode === 413) {
+    return mapped(413, "payload_too_large", "The request body is too large.");
+  }
+
+  if (statusCode === 415) {
+    return mapped(
+      415,
+      "unsupported_media_type",
+      "The request body must be JSON.",
+    );
+  }
+
+  if (statusCode === 400) {
+    return mapped(400, "invalid_request", "The request is not valid.");
+  }
+
+  return mapped(500, "internal_error", "An internal error occurred.");
+}
+
+function mapped(
+  statusCode: number,
+  code: string,
+  message: string,
+  details?: unknown,
+): MappedError {
+  return {
+    statusCode,
+    body: {
+      error:
+        details === undefined ? { code, message } : { code, message, details },
+    },
+  };
+}
+
+// Fastify reports body parsing failures as errors carrying a statusCode.
+function frameworkStatus(error: unknown): number | undefined {
+  return error instanceof Error &&
+    "statusCode" in error &&
+    typeof error.statusCode === "number"
+    ? error.statusCode
+    : undefined;
+}
