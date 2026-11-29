@@ -3,7 +3,7 @@ import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { type DaemonState, daemonStateSchema } from "@velltric/contracts";
-import { dataFiles } from "./data-directory.js";
+import { dataFiles } from "@velltric/client/node";
 
 export type { DaemonState };
 
