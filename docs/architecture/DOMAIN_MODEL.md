@@ -25,12 +25,12 @@ A project has references; references have pages and sessions. A snapshot belongs
 
 ## Identity and revisions
 
-Logical UUIDs and content hashes are proposed. URLs, selectors and display names are mutable, not primary identity. A knowledge revision tracks dependency validity without requiring complete history.
+Project identifiers are UUID version 7 (see below). Logical identifiers of other entities and content hashes are proposed. URLs, selectors and display names are mutable, not primary identity. A knowledge revision tracks dependency validity without requiring complete history.
 
 Decided for identifiers:
 
 - A project identifier is a UUID version 7 (RFC 9562).
-- The core never generates identifiers. It obtains them through a port. No real generator is implemented yet.
+- The core never generates identifiers. It obtains them through a port. The generator is implemented outside the core (ADR-008).
 - `ProjectId` accepts only the canonical lowercase textual form of a UUID v7. Any other value is rejected, including uppercase forms and other UUID versions. Values are not normalized.
 
 The identifier format of entities other than projects remains undecided.
@@ -40,7 +40,7 @@ The identifier format of entities other than projects remains undecided.
 ```json
 {
   "id": "example-knowledge-id",
-  "projectId": "example-project-id",
+  "projectId": "0192f1c4-7d3a-7b2e-8c41-5f6a7b8c9d0e",
   "subjectId": "example-component-id",
   "kind": "visual.properties",
   "schemaVersion": "1.0.0",

@@ -45,6 +45,8 @@ Proposed routes under `/api/v1`:
 
 All protected operations require authentication and authorization. Use bounded input/output sizes, pagination, request identifiers and sanitized errors. Long jobs return HTTP 202 with a job ID. SSE is proposed for notification, polling for recovery. The API must reject unauthorized browser origins and invalid Host values. Web UI startup must not leak the daemon credential. OpenAPI is proposed; its schema generation and version policy need review.
 
+Implemented: `GET /health`, `GET/POST /projects` and `GET /projects/:id`, all under `/api/v1`. Their exact request, response and error shapes are documented in `apps/daemon/README.md`.
+
 ## Jobs
 
 Suggested states: queued, planning, running, waiting, cancelling, cancelled, completed, partial, failed, interrupted. A possible finalizing phase requires explicit state-machine review. Report stage and percentage only when measurable; state recovery is independent of SSE delivery.
