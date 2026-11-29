@@ -57,3 +57,16 @@ export class StoredReferenceIntegrityError extends Error {
     this.name = "StoredReferenceIntegrityError";
   }
 }
+
+/**
+ * Raised when a stored scope grant row is not a valid domain value, or its
+ * origin or path prefix is not in normalized form. It is never one of the
+ * Workspace failures. Its message never includes the stored values; the
+ * domain failure, when there is one, is kept as `cause`.
+ */
+export class StoredScopeGrantIntegrityError extends Error {
+  constructor(options?: { readonly cause?: unknown }) {
+    super("A stored scope grant is not a valid domain value.", options);
+    this.name = "StoredScopeGrantIntegrityError";
+  }
+}
