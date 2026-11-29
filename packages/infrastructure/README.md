@@ -19,6 +19,9 @@ The dependency points one way only:
 | `RandomUuidV7ReferenceIdSource`                                                                  | `ReferenceIdSource`  | The same, through `ReferenceId.from`                                                                   |
 | `SqliteScopeGrantStore` (type)                                                                   | `ScopeGrantStore`    | `SqliteWorkspaceDatabase.scopeGrants`                                                                  |
 | `RandomUuidV7ScopeGrantIdSource`                                                                 | `ScopeGrantIdSource` | The same, through `ScopeGrantId.from`                                                                  |
+| `PlaywrightBrowser`                                                                              | `Browser`            | Playwright's headless Chromium, one process per session, behind a `NetworkGuard`                       |
+| `NetworkGuard`                                                                                   |                      | The forward proxy that applies a session's `ScopeGate` to every connection                             |
+| `RandomUuidV7SessionIdSource`                                                                    | `SessionIdSource`    | `randomUUIDv7()`, through `SessionId.from`                                                             |
 | `NodeDnsHostResolver`                                                                            | `HostResolver`       | `dns.lookup` of Node.js (the system resolver, hosts file included), five-second timeout; never rejects |
 | `WhatwgUrlParser`                                                                                | `UrlParser`          | The WHATWG `URL` class of Node.js; never contacts the URL                                              |
 | `IncompatibleProjectDatabaseError`                                                               |                      | A database was refused when opening it                                                                 |
@@ -85,6 +88,35 @@ Opening a database runs in one immediate transaction:
 - **Statements** are prepared once, and values are always bound, never written into SQL.
 - **Error messages** never include the database location or stored values.
 
+## Browser sessions
+
+`playwright-core` 1.65.1 is the only browser dependency. It does not download a browser: install Playwright's headless Chromium for that version once, from the repository root, with:
+
+```sh
+pnpm --filter @velltric/infrastructure exec playwright-core install chromium --only-shell
+```
+
+It goes to Playwright's per-user location (`~/.cache/ms-playwright` on Linux, `%LOCALAPPDATA%\ms-playwright` on Windows). Without it, opening a session fails with `BrowserUnavailableError`, whose message gives this command. The daemon never downloads anything.
+
+`PlaywrightBrowser.open` starts, for each session:
+
+- a `NetworkGuard` on `127.0.0.1`, port chosen by the system;
+- a headless Chromium process with its sandbox enabled and a temporary profile that Playwright deletes on close, its proxy set to the guard with loopback not exempted, QUIC disabled and WebRTC kept to the proxy;
+- one browser context with service workers blocked, downloads refused and no permission granted, and one tab; any other page is closed as it opens;
+- a request check on every request of the page, its frames and its workers: a request that `gate.covers` refuses is aborted and counted;
+- a redirect check: every response is held (Chrome DevTools Protocol `Fetch`, response stage) until a redirect's `Location` is checked with `gate.covers`; one outside the scope is refused before the browser follows it, even inside TLS;
+- a WebSocket check: a WebSocket that `gate.covers` refuses is closed before it connects; an allowed one connects from the browser, through the guard.
+
+`NetworkGuard`:
+
+- decides plain HTTP requests on their full URL (`gate.checkUrl`) and tunnels (`CONNECT`, used for HTTPS and WebSocket) on their host and port (`gate.checkConnection`);
+- connects only to the addresses of the decision, tried in order, and never resolves a name; the browser resolves nothing either, since all its traffic goes to the guard;
+- answers a refusal with `403` and the `x-velltric-blocked` header carrying the reason, counts it, and records refused tunnels by host and port; answers `502` with the `x-velltric-unreachable` header when no checked address can be reached; removes both headers from upstream answers, so on plain HTTP they can only come from the guard;
+- opens one upstream connection per plain request and closes it with the answer;
+- refuses plain-request upgrades and closes every connection when the session ends.
+
+A navigation waits for the `load` event, 30 seconds at most. The adapter reports as blocked a main document refused by the request, redirect or WebSocket check, a guard `403` on plain HTTP, or a refused tunnel to the document's own host and port; as failed a guard `502`, a timeout or another network failure; and otherwise the final URL, the status and the redirect chain.
+
 ## Tests
 
 - **Contract suites.** `project-store-contract.test-support.ts`, `reference-store-contract.test-support.ts` and `scope-grant-store-contract.test-support.ts` turn the observable statements of the three store contracts into test suites. They run against an in-memory database and a file database.
@@ -97,7 +129,9 @@ Opening a database runs in one immediate transaction:
   - the refusal rules;
   - corrupted rows;
   - the role and private-network checks of the database.
-- **Adapter tests:** the URL parser, the three identifier sources and the host resolver (`localhost` through the system resolver; failures and timeouts through an injected lookup).
+- **Adapter tests:** the URL parser, the identifier sources and the host resolver (`localhost` through the system resolver; failures and timeouts through an injected lookup).
+- **Network guard:** raw HTTP and `CONNECT` clients against a site on `127.0.0.1`: allowed and refused requests and tunnels, a name that exists only in the gate's answer (the guard never resolves it), address fallback, unreachable addresses and closing.
+- **Browser:** Playwright's Chromium behind `SessionManager`, an in-memory database and a site on `127.0.0.1`, covering subresources, `fetch` and WebSocket outside the scope, redirects to another origin, outside the prefix and to the metadata address, a redirect within the scope, a name pinned to its checked address, a resolution that turns to an always-denied address, revocation, a timeout and two projects kept apart. With a scripted gate, each barrier is tested on its own: the request check with the network allowing everything, the guard on loopback with Playwright's own loopback forcing turned off, redirects of a `fetch`, a frame, a worker and the page held as inside TLS, WebSockets outside the prefix and to a refused origin, a popup closed before it can act, an unreachable address reported as a failure, and refusal headers sent by a site ignored. These tests need the browser installed.
 - **Clean-up.** File databases live in a temporary directory per test. Every connection a test opens, including opens expected to fail, is registered and closed in `afterEach`, before the directory is removed.
 
 ## Provisional choices
@@ -115,4 +149,7 @@ Opening a database runs in one immediate transaction:
 - The database is not designed for several processes writing the same file at once.
 - A foreign database at schema version 3 with tables of the same names is not detected: it is used as its own. At versions 1 and 2, only the exact Velltric schema is upgraded.
 - The host resolver cannot cancel a slow system lookup; after the timeout its answer is ignored.
+- Redirect hops of shared workers are not held: they run outside the tab's DevTools session. Their first request is still checked.
+- A tunnel or connection already open stays open after its grant is revoked, until the browser closes it or the session ends.
+- The Chromium sandbox must be available. On Linux distributions that restrict unprivileged user namespaces, Chromium may refuse to start; the session then fails to open instead of running without the sandbox.
 - Only Linux has been exercised locally. Windows is validated by CI.
