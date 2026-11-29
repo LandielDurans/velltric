@@ -373,8 +373,8 @@ const urlFunctions = new Set(["url", "src", "image-set", "-webkit-image-set"]);
 /**
  * Properties and descriptors whose own strings are text and can never become
  * a URL: no other value can refer to them. Strings anywhere else, inside a
- * function, in a custom property or in `initial-value`, may be substituted
- * into `image-set()` and are sanitized as URLs.
+ * function, in a custom property, `initial-value` or `result`, may be
+ * substituted into `image-set()` and are sanitized as URLs.
  */
 const textStringProperties = new Set([
   "content",
@@ -402,13 +402,23 @@ const textStringProperties = new Set([
   "syntax",
 ]);
 
+/** Declarations whose value may be a block of its own, like `--x: {…}`. */
+const blockValued = (property: string) =>
+  property.startsWith("--") ||
+  property === "initial-value" ||
+  property === "result";
+
 /**
  * A string outside a URL function that may still become a URL: sanitized as
- * one, but written as it was when that changes nothing but its spacing.
+ * one, but written as it was when that changes nothing but its spacing. An
+ * unterminated one that sanitizing would change is dropped.
  */
-function cssStringAsUrl(raw: string, value: string): string {
+function cssStringAsUrl(raw: string, value: string, closed: boolean): string {
   const clean = sanitizeUrl(value);
-  return clean === redactSecrets(normalizeUrl(value)) ? raw : cssString(clean);
+  if (clean === redactSecrets(normalizeUrl(value))) {
+    return raw;
+  }
+  return closed ? cssString(clean) : '""';
 }
 
 /**
@@ -416,10 +426,12 @@ function cssStringAsUrl(raw: string, value: string): string {
  * way browsers do (CSS Syntax Level 3): line breaks and form feeds are
  * normalized first; comments, strings and escapes are recognized in the same
  * pass; names are decoded and compared in ASCII lowercase. Comments become a
- * space. The targets of `url(...)` and `src(...)`, the strings of
- * `image-set()` and the target of `@import` are sanitized like page URLs; so
- * is every other string a page could turn into a URL, which is any string
- * but those of selectors and of text properties like `content`. Secrets are
+ * space. Brackets, parentheses and braces are matched as CSS matches them:
+ * a closer ends only the block it closes. The targets of `url(...)` and
+ * `src(...)`, the strings of `image-set()` and the target of `@import` are
+ * sanitized like page URLs; so is every other string a page could turn into
+ * a URL, which is any string but those directly in the value of a text
+ * property like `content` and those of attribute selectors. Secrets are
  * redacted in the result. Linear in its input.
  */
 export function sanitizeCss(text: string): string {
@@ -428,18 +440,45 @@ export function sanitizeCss(text: string): string {
     .replaceAll(String.fromCharCode(0), "�");
   const length = css.length;
   const output: string[] = [];
-  // The functions the scanner is inside, innermost last; "" for a plain (.
-  const functions: string[] = [];
+  // What the scanner is inside, innermost last: a function's name ("" for a
+  // plain parenthesis), "[", "{" for a block of rules or declarations, or
+  // "{v" for a block inside a value. Blocks of rules and declarations only
+  // ever enclose the statement being read; above it are parentheses and
+  // brackets, or a value's blocks, inside which every string is sanitized.
+  const open: string[] = [];
+  let parentheses = 0;
+  let valueBlocks = 0;
   let importPending = false;
-  // The property or descriptor whose value the scanner is in, lowercase; ""
-  // in a selector or an at-rule prelude.
-  let declaration = "";
-  // Block depth, and the depth of the custom property or `initial-value`
-  // whose value the scanner is in (-1 outside one): its value may hold
-  // blocks and names of its own, and it ends only at its own ";" or "}".
-  let depth = 0;
-  let customDepth = -1;
+  // The statement being read (a declaration, a rule's prelude or an at-rule)
+  // at `level`, the number of blocks around it: whether it has begun, the
+  // property it declares, lowercase ("" if none), and its strings whose
+  // fate depends on how it ends, written sanitized until then.
+  let level = 0;
+  let begun = false;
+  let property = "";
+  const pending: {
+    index: number;
+    raw: string;
+    direct: boolean;
+    inBrackets: boolean;
+  }[] = [];
   let position = 0;
+
+  /**
+   * Ends the statement. A string stays as written only directly in the value
+   * of a text property, or, in a prelude, inside an attribute selector.
+   */
+  const endStatement = (prelude: boolean) => {
+    const text = textStringProperties.has(property);
+    for (const string of pending) {
+      if (prelude ? string.inBrackets : text && string.direct) {
+        output[string.index] = string.raw;
+      }
+    }
+    pending.length = 0;
+    begun = false;
+    property = "";
+  };
 
   /** Whether an escape starts at `at`: a backslash not before a newline. */
   const escapeAt = (at: number) =>
@@ -535,8 +574,14 @@ export function sanitizeCss(text: string): string {
   };
 
   const inUrlFunction = () => {
-    const current = functions.at(-1);
+    const current = open.at(-1);
     return current !== undefined && urlFunctions.has(current);
+  };
+
+  /** Opens a function or a parenthesis. */
+  const openParenthesis = (name: string) => {
+    open.push(name);
+    parentheses += 1;
   };
 
   while (position < length) {
@@ -550,21 +595,28 @@ export function sanitizeCss(text: string): string {
       continue;
     }
 
+    const first = !begun && !isCssSpace(code);
+    if (!isCssSpace(code)) {
+      begun = true;
+    }
+
     if (character === '"' || character === "'") {
       const [value, next, closed] = readString(position);
       if (inUrlFunction() || importPending) {
         // An unterminated target is dropped; browsers ignore it too.
         output.push(closed ? cssString(sanitizeUrl(value)) : '""');
         importPending = false;
-      } else if (
-        functions.length > 0 ||
-        (declaration !== "" && !textStringProperties.has(declaration))
-      ) {
-        output.push(
-          closed ? cssStringAsUrl(css.slice(position, next), value) : '""',
-        );
       } else {
-        output.push(css.slice(position, next));
+        const raw = css.slice(position, next);
+        if (valueBlocks === 0) {
+          pending.push({
+            index: output.length,
+            raw,
+            direct: open.length === level,
+            inBrackets: open.length > level && parentheses === 0,
+          });
+        }
+        output.push(cssStringAsUrl(raw, value, closed));
       }
       position = next;
       continue;
@@ -585,15 +637,8 @@ export function sanitizeCss(text: string): string {
       const lower = asciiLower(name);
 
       if (css.charAt(next) !== "(") {
-        if (
-          customDepth === -1 &&
-          functions.length === 0 &&
-          nextSignificant(next) === ":"
-        ) {
-          declaration = lower;
-          if (lower.startsWith("--") || lower === "initial-value") {
-            customDepth = depth;
-          }
+        if (first && open.length === level && nextSignificant(next) === ":") {
+          property = lower;
         }
         output.push(css.slice(position, next));
         position = next;
@@ -608,7 +653,7 @@ export function sanitizeCss(text: string): string {
         const quote = css.charAt(cursor);
         if (quote === '"' || quote === "'") {
           // A function with a string argument: the string is handled above.
-          functions.push(lower);
+          openParenthesis(lower);
           output.push(`${lower}(`);
           position = next + 1;
           continue;
@@ -641,39 +686,58 @@ export function sanitizeCss(text: string): string {
         continue;
       }
 
-      functions.push(lower);
+      openParenthesis(lower);
       output.push(css.slice(position, next + 1));
       position = next + 1;
       continue;
     }
 
+    const top = open.at(-1);
     if (character === "(") {
-      functions.push("");
+      openParenthesis("");
+    } else if (character === "[") {
+      open.push("[");
     } else if (character === ")") {
-      functions.pop();
+      if (top !== undefined && top !== "[" && !top.startsWith("{")) {
+        open.pop();
+        parentheses -= 1;
+      }
+    } else if (character === "]") {
+      if (top === "[") {
+        open.pop();
+      }
     } else if (character === "{") {
       importPending = false;
-      depth += 1;
-      if (customDepth === -1) {
-        declaration = "";
+      if (open.length === level && !blockValued(property)) {
+        // A rule's block: what came before it was its prelude.
+        endStatement(true);
+        open.push("{");
+        level = open.length;
+      } else {
+        open.push("{v");
+        valueBlocks += 1;
       }
-    } else if (character === "}" || character === ";") {
+    } else if (character === "}") {
       importPending = false;
-      depth -= character === "}" ? 1 : 0;
-      if (
-        depth < customDepth ||
-        (character === ";" && depth === customDepth && functions.length === 0)
-      ) {
-        customDepth = -1;
+      if (top === "{v") {
+        open.pop();
+        valueBlocks -= 1;
+      } else if (top === "{") {
+        endStatement(false);
+        open.pop();
+        level = open.length;
       }
-      if (customDepth === -1) {
-        declaration = "";
+    } else if (character === ";") {
+      importPending = false;
+      if (open.length === level) {
+        endStatement(false);
       }
     }
     output.push(character);
     position += 1;
   }
 
+  endStatement(false);
   return redactSecrets(output.join(""));
 }
 

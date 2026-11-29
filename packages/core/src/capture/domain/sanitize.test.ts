@@ -204,6 +204,75 @@ describe("sanitizeCss against inputs that once got past it", () => {
       "an escaped custom property",
       'a{\\2d\\2du:"http://e.example/a?secret=1"}',
     ],
+    [
+      "an @function result after a semicolon in if()",
+      '@function --f(){result:if(media(print):url(data:,a);else:url(data:,b)) 2x, "http://e.example/a?secret=1" 1x}',
+    ],
+    [
+      "a semicolon inside brackets",
+      ':root{--u:[;]"http://e.example/a?secret=1"}',
+    ],
+    [
+      "a custom property after stray closing braces",
+      '}}{} :root{--u:if(media(print):url(data:,a);else:url(data:,b)) 2x, "http://e.example/a?secret=1" 1x}',
+    ],
+    [
+      "a custom property after a stray brace in a style attribute",
+      '};--u:if(media(print):url(data:,a);else:url(data:,b)) 2x, "http://e.example/a?secret=1" 1x;b:c',
+    ],
+    [
+      "a custom property after braces inside parentheses",
+      ':root{--a:(}});--u:if(media(print):url(data:,a);else:url(data:,b)) 2x, "http://e.example/a?secret=1" 1x}',
+    ],
+    [
+      "a block as an @function result",
+      '@function --f(){result:{"http://e.example/a?secret=1"}}',
+    ],
+    [
+      "a block in a custom property after stray braces",
+      '}}{} :root{--u:{"http://e.example/a?secret=1"}}',
+    ],
+    [
+      "a string after a closed parenthesis holding a brace",
+      ':root{--u:(})"http://e.example/a?secret=1"}',
+    ],
+    [
+      "an @function parameter default",
+      '@function --f(--a: "http://e.example/a?secret=1"){result:var(--a)}',
+    ],
+    [
+      "a string directly in a prelude",
+      'background:"http://e.example/a?secret=1"{}',
+    ],
+    [
+      "a parenthesis closed inside brackets",
+      'a{--u:[);content:"http://e.example/a?secret=1"]}',
+    ],
+    [
+      "a bracket closed inside parentheses",
+      'a{--u:(];content:"http://e.example/a?secret=1")}',
+    ],
+    [
+      "a block in an @function result",
+      '@function --f(){result:{content:"http://e.example/a?secret=1"}}',
+    ],
+    [
+      "a semicolon in brackets before a name",
+      ':root{--u:[;content:"http://e.example/a?secret=1"]}',
+    ],
+    [
+      "a property name inside a value",
+      'a{--u:x content:"http://e.example/a?secret=1"}',
+    ],
+    ["a block in brackets in a prelude", '[{"http://e.example/a?secret=1"}]{}'],
+    [
+      "a block inside a function",
+      'a{b:if(x:{content:"http://e.example/a?secret=1"})}',
+    ],
+    [
+      "a block inside parentheses",
+      'a{--u:({content:"http://e.example/a?secret=1"})}',
+    ],
   ])(
     "removes the query string of a string that %s could make a URL",
     (_description, input) => {
@@ -222,6 +291,33 @@ describe("sanitizeCss against inputs that once got past it", () => {
     expect(sanitizeCss(input)).toBe(input);
   });
 
+  it("keeps an unterminated string that sanitizing leaves alone, and drops one it would change", () => {
+    expect(sanitizeCss('5" screen (new)')).toBe('5" screen (new)');
+    expect(sanitizeCss('--u:"http://e.example/a?secret=1')).toBe('--u:""');
+  });
+
+  it("keeps a text property's strings around a semicolon in brackets", () => {
+    expect(sanitizeCss('a{content:"Why?" [;] "a?b"}')).toBe(
+      'a{content:"Why?" [;] "a?b"}',
+    );
+  });
+
+  it("keeps a text property's strings at the end of a style attribute", () => {
+    expect(sanitizeCss('color:red;content:"Why? #1"')).toBe(
+      'color:red;content:"Why? #1"',
+    );
+  });
+
+  it("keeps a text property's strings after braces and semicolons nested in other values", () => {
+    expect(
+      sanitizeCss(
+        'a{--a:(});--b:[;]{c:d};content:"y?2"}}b[title="x?1"]{content:"z?3"}',
+      ),
+    ).toBe(
+      'a{--a:(});--b:[;]{c:d};content:"y?2"}}b[title="x?1"]{content:"z?3"}',
+    );
+  });
+
   it("ends a custom property at its own semicolon or block end, not at one in its blocks", () => {
     expect(
       sanitizeCss(':root{--u:{a:b;"x?1"};content:"y?2"}p{content:"z?3"}'),
@@ -232,8 +328,12 @@ describe("sanitizeCss against inputs that once got past it", () => {
   });
 
   it("does not rebuild a comment by removing another: what follows stays a string", () => {
-    // To CSS, "*/background…--x:" is one string token; no URL is read from it.
-    expect(sanitizeCss(`//**/*"*/${leak};--x:"`)).toBe(`/ *"*/${leak};--x:"`);
+    // To CSS, "*/background…--x:" is one string token: no URL function is
+    // read from it, and as a string outside a text property it is cut like a
+    // URL.
+    expect(sanitizeCss(`//**/*"*/${leak};--x:"`)).toBe(
+      `/ *"*/background-image:url(http://e.example/leak"`,
+    );
   });
 });
 
