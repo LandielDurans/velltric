@@ -26,7 +26,7 @@ Then register this command in the host, with absolute paths:
 }
 ```
 
-Add `"--data-dir", "<path>"` to `args`, or set `VELLTRIC_DATA_DIR`, to use another data directory; the rules are the same as for the daemon and the CLI.
+To use another data directory, add `"--data-dir", "<path>"` to `args`. The rules are the same as for the daemon and the CLI. Hosts built on the official MCP SDK pass only a few environment variables to the adapter (on Linux: `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER`), so `VELLTRIC_DATA_DIR` or `XDG_DATA_HOME` set in your shell do not reach it; put them in the entry's `"env"` block if you use them.
 
 The adapter reads `daemon.json` again at every tool call, so the daemon can restart (with a new port and token) without restarting the adapter.
 
@@ -45,20 +45,21 @@ Each result carries the API body as `structuredContent`, validated by the output
 
 Every business failure is a tool error (`isError: true`), never a protocol error, so the model can read it:
 
-| Failure                                      | Text                                                                                |
-| -------------------------------------------- | ----------------------------------------------------------------------------------- |
-| The API answered an error                    | `<message> (<code>)`, for example `The project does not exist. (project_not_found)` |
-| No daemon is running                         | The data directory and how to start the daemon                                      |
-| The recorded daemon is unreachable           | The same hint                                                                       |
-| The API answered outside the contract        | A constant message                                                                  |
-| Anything else                                | `The tool failed unexpectedly.`                                                     |
-| Arguments that do not match the input schema | The SDK's validation message; the daemon is not called                              |
+| Failure                                                 | Text                                                                                |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| The API answered an error                               | `<message> (<code>)`, for example `The project does not exist. (project_not_found)` |
+| No daemon is running                                    | The data directory and how to start the daemon                                      |
+| The recorded daemon is unreachable                      | The same hint                                                                       |
+| The API answered outside the contract                   | A constant message                                                                  |
+| Unsupported platform, or Windows without `LOCALAPPDATA` | The same message as the CLI                                                         |
+| Anything else                                           | `The tool failed unexpectedly.`                                                     |
+| Arguments that do not match the input schema            | The SDK's validation message; the daemon is not called                              |
 
 The token never appears in a result or an error.
 
 ## Output streams
 
-stdout carries only MCP messages. The adapter writes one start line to stderr, and a short line if a protocol error occurs.
+stdout carries only MCP messages. The adapter writes one start line to stderr, and a short line if a protocol error occurs; it then exits with code 1 once the connection ends.
 
 ## Tests
 
