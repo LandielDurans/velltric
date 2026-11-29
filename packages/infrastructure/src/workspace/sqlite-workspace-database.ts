@@ -41,13 +41,15 @@ export class SqliteWorkspaceDatabase {
 
     try {
       database.pragma("foreign_keys = ON");
-      database
+
+      // The stores prepare their statements inside the same transaction, so a
+      // schema they cannot use rolls the preparation back as well.
+      return database
         .transaction(() => {
           prepareSchema(database);
+          return new SqliteWorkspaceDatabase(database);
         })
         .immediate();
-
-      return new SqliteWorkspaceDatabase(database);
     } catch (error) {
       database.close();
       throw error;

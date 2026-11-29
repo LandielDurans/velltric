@@ -180,6 +180,51 @@ describe("SqliteWorkspaceDatabase", () => {
     expect(check.pragma("user_version", { simple: true })).toBe(2);
   });
 
+  it.each([
+    ["only an unrelated table", ["CREATE TABLE notes (body TEXT)"], ""],
+    [
+      "a projects table with other columns",
+      ["CREATE TABLE projects (id TEXT PRIMARY KEY, title TEXT)"],
+      "",
+    ],
+    [
+      "the version 1 table and another object",
+      [
+        "CREATE TABLE projects (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL) STRICT",
+        "CREATE TABLE notes (body TEXT)",
+      ],
+      "",
+    ],
+    [
+      "the version 1 table and an application identifier",
+      [
+        "CREATE TABLE projects (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL) STRICT",
+      ],
+      "application_id = 1234",
+    ],
+  ])(
+    "refuses a version 1 database with %s and leaves it unmodified",
+    (_description, statements, pragma) => {
+      const location = databasePath();
+      const raw = new Database(location);
+      for (const statement of statements) {
+        raw.exec(statement);
+      }
+      if (pragma !== "") {
+        raw.pragma(pragma);
+      }
+      raw.pragma("user_version = 1");
+      raw.close();
+      const before = fileDigest(location);
+
+      const error = thrownBy(() => openDatabase(location));
+
+      expect(error).toBeInstanceOf(IncompatibleProjectDatabaseError);
+      expect(error).toHaveProperty("reason", "not_a_project_database");
+      expect(fileDigest(location)).toBe(before);
+    },
+  );
+
   it("opens a version 2 database without modifying it", () => {
     const location = databasePath();
     openDatabase(location).close();
