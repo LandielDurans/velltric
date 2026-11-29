@@ -7,7 +7,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import { connect, type Socket } from "node:net";
-import type { Duplex } from "node:stream";
+import { type Duplex, pipeline } from "node:stream";
 
 import type {
   ScopeDecision,
@@ -32,6 +32,16 @@ const hopHeaders = new Set([
   "connection",
   "keep-alive",
 ]);
+
+/** What an open upstream connection was allowed for, and where it goes. */
+type OpenConnection =
+  | { readonly kind: "request"; readonly url: string; readonly address: string }
+  | {
+      readonly kind: "tunnel";
+      readonly host: string;
+      readonly port: number;
+      readonly address: string;
+    };
 
 /** A refused tunnel, recorded so the browser adapter can explain a failure. */
 export interface TunnelRefusal {
@@ -63,6 +73,9 @@ export class NetworkGuard {
   readonly #connectTimeout: number;
   readonly #sockets = new Set<Duplex>();
   readonly #tunnelRefusals: TunnelRefusal[] = [];
+  readonly #connections = new Map<Socket, OpenConnection>();
+  /** Increased by every revalidation, to catch connections it raced with. */
+  #epoch = 0;
   #refusals = 0;
   #lastRefusal: ScopeDenialReason | undefined;
 
@@ -128,6 +141,27 @@ export class NetworkGuard {
     return this.#tunnelRefusals;
   }
 
+  /** How many upstream connections are open. */
+  get openConnections(): number {
+    return this.#connections.size;
+  }
+
+  /**
+   * Decides every open upstream connection again and closes those the gate
+   * no longer allows, or whose address the new decision does not include.
+   * The browser side of a closed tunnel or request is closed with it.
+   */
+  async revalidate(): Promise<void> {
+    this.#epoch += 1;
+    await Promise.all(
+      [...this.#connections].map(async ([socket, connection]) => {
+        if (!(await this.#holds(connection))) {
+          socket.destroy();
+        }
+      }),
+    );
+  }
+
   /** Stops accepting and ends every open connection. */
   async close(): Promise<void> {
     for (const socket of this.#sockets) {
@@ -138,6 +172,34 @@ export class NetworkGuard {
         resolve();
       });
     });
+  }
+
+  /** Whether the scope, as it is now, still allows an open connection. */
+  async #holds(connection: OpenConnection): Promise<boolean> {
+    const decision =
+      connection.kind === "request"
+        ? await this.#gate.checkUrl(connection.url)
+        : await this.#gate.checkConnection(connection.host, connection.port);
+
+    return decision.allowed && decision.addresses.includes(connection.address);
+  }
+
+  /**
+   * Whether a connection decided at revalidation `since` still holds after
+   * the revalidations that ran while it was being decided or opened; those
+   * could not see it yet.
+   */
+  async #holdsSince(
+    connection: OpenConnection,
+    since: number,
+  ): Promise<boolean> {
+    for (let seen = since; seen !== this.#epoch;) {
+      seen = this.#epoch;
+      if (!(await this.#holds(connection))) {
+        return false;
+      }
+    }
+    return true;
   }
 
   #track(socket: Duplex): void {
@@ -167,6 +229,7 @@ export class NetworkGuard {
       return;
     }
 
+    const epoch = this.#epoch;
     const decision =
       target.protocol === "http:"
         ? await this.#gate.checkUrl(target.href)
@@ -180,12 +243,30 @@ export class NetworkGuard {
       return;
     }
 
-    let upstream: Socket;
+    let opened: { socket: Socket; connection: OpenConnection };
     try {
-      upstream = await this.#open(decision.addresses, portOf(target, 80));
+      opened = await this.#open(
+        decision.addresses,
+        portOf(target, 80),
+        (address) => ({
+          kind: "request",
+          url: target.href,
+          address,
+        }),
+      );
     } catch {
       response
         .writeHead(502, { [unreachableHeader]: "1", connection: "close" })
+        .end();
+      return;
+    }
+    const upstream = opened.socket;
+
+    if (!(await this.#holdsSince(opened.connection, epoch))) {
+      upstream.destroy();
+      const reason = this.#refuse(denied);
+      response
+        .writeHead(403, { [blockedHeader]: reason, connection: "close" })
         .end();
       return;
     }
@@ -206,7 +287,13 @@ export class NetworkGuard {
           answer.statusCode ?? 502,
           withoutGuardHeaders(withoutHopHeaders(answer.headers)),
         );
-        answer.pipe(response);
+        // A cut upstream, such as one closed by a revalidation, ends the
+        // browser's side too instead of leaving it waiting.
+        pipeline(answer, response, (error) => {
+          if (error) {
+            response.destroy();
+          }
+        });
       },
     );
     forwarded.on("error", () => {
@@ -230,6 +317,7 @@ export class NetworkGuard {
     });
 
     const target = parseAuthority(request.url ?? "");
+    const epoch = this.#epoch;
     const decision =
       target === undefined
         ? ({ allowed: false, reason: "invalid_url" } as const)
@@ -249,9 +337,14 @@ export class NetworkGuard {
       return;
     }
 
-    let upstream: Socket;
+    let opened: { socket: Socket; connection: OpenConnection };
     try {
-      upstream = await this.#open(decision.addresses, target.port);
+      opened = await this.#open(decision.addresses, target.port, (address) => ({
+        kind: "tunnel",
+        host: target.host,
+        port: target.port,
+        address,
+      }));
     } catch {
       client.end(
         `HTTP/1.1 502 Bad Gateway\r\n${unreachableHeader}: 1\r\nConnection: close\r\n\r\n`,
@@ -259,10 +352,25 @@ export class NetworkGuard {
       return;
     }
 
+    const upstream = opened.socket;
+
     // The browser may have given up while the decision or the connection was
     // pending.
     if (client.destroyed) {
       upstream.destroy();
+      return;
+    }
+
+    if (!(await this.#holdsSince(opened.connection, epoch))) {
+      upstream.destroy();
+      const reason = this.#refuse(denied);
+      this.#tunnelRefusals.push({
+        authority: `${target.host}:${String(target.port)}`,
+        reason,
+      });
+      client.end(
+        `HTTP/1.1 403 Forbidden\r\n${blockedHeader}: ${reason}\r\nConnection: close\r\n\r\n`,
+      );
       return;
     }
 
@@ -277,12 +385,21 @@ export class NetworkGuard {
   }
 
   /** Connects to the first of `addresses` that answers, in order. */
-  async #open(addresses: readonly string[], port: number): Promise<Socket> {
+  async #open(
+    addresses: readonly string[],
+    port: number,
+    describe: (address: string) => OpenConnection,
+  ): Promise<{ socket: Socket; connection: OpenConnection }> {
     for (const address of addresses) {
       try {
         const socket = await this.#connectTo(address, port);
         this.#track(socket);
-        return socket;
+        const connection = describe(address);
+        this.#connections.set(socket, connection);
+        socket.once("close", () => {
+          this.#connections.delete(socket);
+        });
+        return { socket, connection };
       } catch {
         // Try the next checked address.
       }
@@ -311,6 +428,8 @@ export class NetworkGuard {
     });
   }
 }
+
+const denied: ScopeDecision = { allowed: false, reason: "no_matching_grant" };
 
 function portOf(url: URL, fallback: number): number {
   return url.port === "" ? fallback : Number(url.port);

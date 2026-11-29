@@ -145,6 +145,12 @@ class FakeBrowser implements Browser {
         this.calls.push(`clear ${String(index)}`);
         return Promise.resolve();
       },
+      revalidate: () => {
+        this.calls.push(`revalidate ${String(index)}`);
+        return index === 0
+          ? Promise.reject(new Error("browser gone"))
+          : Promise.resolve();
+      },
       close: () => {
         this.calls.push(`close ${String(index)}`);
         return Promise.resolve();
@@ -328,6 +334,37 @@ describe("SessionManager sessions", () => {
     await manager.expireIdle();
     expect(manager.list(a)).toHaveLength(0);
     expect(idle.id.equals(busy.id)).toBe(false);
+  });
+
+  it("revalidates the open sessions of one project only, even if one fails", async () => {
+    const { manager, browser } = setup();
+    await manager.open(a);
+    await manager.open(b);
+    await manager.open(a);
+
+    await manager.revalidate(a);
+
+    expect(
+      browser.calls.filter((call) => call.startsWith("revalidate")),
+    ).toStrictEqual(["revalidate 0", "revalidate 2"]);
+  });
+
+  it("revalidates without waiting for a navigation in progress", async () => {
+    const { manager, grants, browser } = setup(publicDns);
+    grants.add(projectA, "https://app.example");
+    const session = await manager.open(a);
+    let release = (): void => undefined;
+    browser.hold = new Promise((resolve) => {
+      release = resolve;
+    });
+    const navigation = manager.navigate(session.id, "https://app.example/");
+
+    await manager.revalidate(a);
+    expect(browser.calls).toContain("revalidate 0");
+    expect(browser.calls).not.toContain("navigate 0 end");
+
+    release();
+    await navigation;
   });
 
   it("closes every session at once", async () => {

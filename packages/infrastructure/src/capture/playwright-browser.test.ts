@@ -14,6 +14,7 @@ import {
   grantScope,
   revokeScopeGrant,
 } from "@velltric/core";
+import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -73,6 +74,9 @@ const noisy = (other: string) => `<!doctype html><title>t</title>
 const sharedWorker = `<!doctype html><title>t</title>
 <script>fetch("/app/shared-" + typeof SharedWorker).catch(() => {});</script>`;
 
+const longSocket = (origin: string) => `<!doctype html><title>t</title>
+<script>window.socket = new WebSocket("${origin.replace("http", "ws")}/app/live");</script>`;
+
 const popup = `<!doctype html><title>t</title>
 <script>window.open("/app/popup-content");</script>`;
 
@@ -88,9 +92,11 @@ async function site(other = "http://127.0.0.1:9"): Promise<{
   origin: string;
   hits: string[];
   upgrades: string[];
+  liveClosed: string[];
 }> {
   const hits: string[] = [];
   const upgrades: string[] = [];
+  const liveClosed: string[] = [];
   let origin = "";
   const server: Server = createServer((request, response) => {
     const path = (request.url ?? "").split("?")[0] ?? "";
@@ -134,6 +140,7 @@ async function site(other = "http://127.0.0.1:9"): Promise<{
       "/app/popup": popup,
       "/app/noisy": noisy(other),
       "/app/shared": sharedWorker,
+      "/app/long-socket": longSocket(origin),
       "/app/popup-content": popupContent,
     };
     response.writeHead(200, { "content-type": "text/html" });
@@ -141,7 +148,38 @@ async function site(other = "http://127.0.0.1:9"): Promise<{
   });
   server.on("upgrade", (request, socket) => {
     upgrades.push(request.url ?? "");
-    socket.destroy();
+    if (request.url !== "/app/live") {
+      socket.destroy();
+      return;
+    }
+    // Accept the WebSocket and keep it open until either side closes it.
+    const accept = createHash("sha1")
+      .update(
+        `${String(request.headers["sec-websocket-key"])}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`,
+      )
+      .digest("base64");
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    socket.on("error", () => socket.destroy());
+    // The WebSocket ends with a close frame (opcode 8) from the browser, or
+    // with the connection itself ending; upgraded sockets stay half open, so
+    // the latter shows as "end".
+    let ended = false;
+    const end = () => {
+      if (!ended) {
+        ended = true;
+        liveClosed.push(request.url ?? "");
+      }
+      socket.destroy();
+    };
+    socket.on("data", (chunk: Buffer) => {
+      if (((chunk[0] ?? 0) & 0x0f) === 8) {
+        end();
+      }
+    });
+    socket.once("end", end);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   closers.push(async () => {
@@ -152,7 +190,7 @@ async function site(other = "http://127.0.0.1:9"): Promise<{
   const port =
     typeof address === "object" && address !== null ? address.port : 0;
   origin = `http://127.0.0.1:${String(port)}`;
-  return { origin, hits, upgrades };
+  return { origin, hits, upgrades, liveClosed };
 }
 
 /** A port on 127.0.0.1 where nothing listens. */
@@ -552,6 +590,38 @@ describe("PlaywrightBrowser, each barrier on its own", () => {
     expect(outcome).toMatchObject({ kind: "failed" });
   }, 60_000);
 
+  it("closes an open WebSocket once its origin is no longer allowed", async () => {
+    const target = await site();
+    const authority = new URL(target.origin).host;
+    let allowed = true;
+    const session = await browserWith({
+      network: () => true,
+      covered: inApp,
+      tunnels: (requested) => allowed && requested === authority,
+    });
+
+    await session.navigate(`${target.origin}/app/long-socket`);
+    for (
+      let wait = 0;
+      wait < 50 && !target.upgrades.includes("/app/live");
+      wait += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(target.upgrades).toContain("/app/live");
+    await session.revalidate();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(target.liveClosed).toStrictEqual([]);
+
+    allowed = false;
+    await session.revalidate();
+    for (let wait = 0; wait < 40 && target.liveClosed.length === 0; wait += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+
+    expect(target.liveClosed).toStrictEqual(["/app/live"]);
+  }, 60_000);
+
   it("offers pages no shared workers", async () => {
     const target = await site();
     const session = await browserWith({
@@ -569,6 +639,38 @@ describe("PlaywrightBrowser, each barrier on its own", () => {
     }
 
     expect(target.hits).toContain("/app/shared-undefined");
+  }, 60_000);
+
+  it("clears the page when a revoked prefix still has a WebSocket open", async () => {
+    const target = await site();
+    const authority = new URL(target.origin).host;
+    let covered = inApp;
+    const session = await browserWith({
+      network: () => true,
+      covered: (url) => covered(url),
+      tunnels: (requested) => requested === authority,
+    });
+
+    await session.navigate(`${target.origin}/app/long-socket`);
+    for (
+      let wait = 0;
+      wait < 50 && !target.upgrades.includes("/app/live");
+      wait += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(target.upgrades).toContain("/app/live");
+
+    // The origin and the page stay allowed, so the guard keeps the tunnel;
+    // only the path of the WebSocket was revoked.
+    covered = (url) =>
+      inApp(url) && !new URL(url).pathname.startsWith("/app/live");
+    await session.revalidate();
+    for (let wait = 0; wait < 40 && target.liveClosed.length === 0; wait += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+
+    expect(target.liveClosed).toStrictEqual(["/app/live"]);
   }, 60_000);
 });
 

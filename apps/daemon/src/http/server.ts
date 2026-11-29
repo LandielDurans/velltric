@@ -314,12 +314,16 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
 
     projects.delete<{ Params: { id: string; grantId: string } }>(
       "/api/v1/projects/:id/scope/grants/:grantId",
-      (request, reply) => {
+      async (request, reply) => {
         requireAdmin(request.headers.authorization);
+        const projectId = ProjectId.from(request.params.id);
         revokeScopeGrant(scopePorts, {
-          projectId: ProjectId.from(request.params.id),
+          projectId,
           grantId: ScopeGrantId.from(request.params.grantId),
         });
+        // Connections the open sessions already hold must follow the
+        // narrower scope at once.
+        await dependencies.sessionManager.revalidate(projectId);
 
         return reply.code(204).send();
       },

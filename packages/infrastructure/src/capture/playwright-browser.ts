@@ -51,6 +51,13 @@ interface Counters {
   aborted: number;
 }
 
+/** What the tab has open now, to check again when the scope shrinks. */
+interface InFlight {
+  readonly requests: Set<Request>;
+  /** URLs of the open WebSockets, written with `http` or `https`. */
+  readonly sockets: Set<string>;
+}
+
 /**
  * `Browser` on Playwright's Chromium, with its sandbox. Each session gets its
  * own headless Chromium process with a temporary profile, sending all
@@ -120,9 +127,20 @@ export class PlaywrightBrowser implements Browser {
         await route.abort("blockedbyclient");
       });
 
+      const inFlight: InFlight = { requests: new Set(), sockets: new Set() };
+      context.on("request", (request) => inFlight.requests.add(request));
+      const settle = (request: Request) => inFlight.requests.delete(request);
+      context.on("requestfinished", settle);
+      context.on("requestfailed", settle);
+
       await context.routeWebSocket(/.*/, async (socket) => {
-        if (gate.covers(socket.url().replace(/^ws/, "http"))) {
+        const url = socket.url().replace(/^ws/, "http");
+        if (gate.covers(url)) {
           socket.connectToServer();
+          inFlight.sockets.add(url);
+          socket.onClose(() => {
+            inFlight.sockets.delete(url);
+          });
           return;
         }
         counters.aborted += 1;
@@ -137,13 +155,15 @@ export class PlaywrightBrowser implements Browser {
       });
       await holdRedirects(await context.newCDPSession(page), gate, counters);
 
-      return new PlaywrightSession(
+      return new PlaywrightSession({
         page,
         guard,
+        gate,
         counters,
-        this.#navigationTimeout,
+        inFlight,
+        timeout: this.#navigationTimeout,
         stop,
-      );
+      });
     } catch (error) {
       await stop();
       throw error;
@@ -199,22 +219,28 @@ async function holdRedirects(
 class PlaywrightSession implements BrowserSession {
   readonly #page: Page;
   readonly #guard: NetworkGuard;
+  readonly #gate: ScopeGate;
   readonly #counters: Counters;
+  readonly #inFlight: InFlight;
   readonly #timeout: number;
   readonly #stop: () => Promise<void>;
 
-  constructor(
-    page: Page,
-    guard: NetworkGuard,
-    counters: Counters,
-    timeout: number,
-    stop: () => Promise<void>,
-  ) {
-    this.#page = page;
-    this.#guard = guard;
-    this.#counters = counters;
-    this.#timeout = timeout;
-    this.#stop = stop;
+  constructor(parts: {
+    readonly page: Page;
+    readonly guard: NetworkGuard;
+    readonly gate: ScopeGate;
+    readonly counters: Counters;
+    readonly inFlight: InFlight;
+    readonly timeout: number;
+    readonly stop: () => Promise<void>;
+  }) {
+    this.#page = parts.page;
+    this.#guard = parts.guard;
+    this.#gate = parts.gate;
+    this.#counters = parts.counters;
+    this.#inFlight = parts.inFlight;
+    this.#timeout = parts.timeout;
+    this.#stop = parts.stop;
   }
 
   async navigate(url: string): Promise<NavigationOutcome> {
@@ -330,6 +356,27 @@ class PlaywrightSession implements BrowserSession {
       redirects,
       blockedRequests: blocked(),
     };
+  }
+
+  /**
+   * Closes the connections the guard holds that the scope no longer allows,
+   * then clears the page when the page itself, a request still in flight or
+   * an open WebSocket is no longer covered: the guard sees only origins
+   * inside TLS, so a revoked path prefix is enforced here.
+   */
+  async revalidate(): Promise<void> {
+    await this.#guard.revalidate();
+
+    const page = this.#page.url();
+    const open = [
+      ...(page.startsWith("http") ? [page] : []),
+      ...[...this.#inFlight.requests].map((request) => request.url()),
+      ...this.#inFlight.sockets,
+    ];
+
+    if (open.some((url) => !this.#gate.covers(url))) {
+      await this.clear();
+    }
   }
 
   async clear(): Promise<void> {

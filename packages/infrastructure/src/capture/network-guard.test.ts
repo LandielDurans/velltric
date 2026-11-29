@@ -295,6 +295,190 @@ describe("NetworkGuard, tunnels", () => {
   });
 });
 
+describe("NetworkGuard, revalidation", () => {
+  /** A gate whose answer for tunnels can change between calls. */
+  function changingGate(): ScopeGate & { answer: ScopeDecision } {
+    const gate = {
+      answer: allow(["127.0.0.1"]),
+      checkUrl: () => Promise.resolve(gate.answer),
+      checkConnection: () => Promise.resolve(gate.answer),
+      covers: () => true,
+    };
+    return gate;
+  }
+
+  async function openTunnel() {
+    const target = await site();
+    const gate = changingGate();
+    const guard = await NetworkGuard.start(gate, { connectTimeout: 3_000 });
+    closers.push(() => guard.close());
+    const { head, socket } = await tunnel(
+      guard,
+      `app.invalid:${String(target.port)}`,
+    );
+    expect(head.startsWith("HTTP/1.1 200")).toBe(true);
+    const closed = new Promise<boolean>((resolve) => {
+      socket.once("close", () => {
+        resolve(true);
+      });
+      setTimeout(() => {
+        resolve(false);
+      }, 1_000);
+    });
+    return { guard, gate, closed };
+  }
+
+  it("keeps a connection the scope still allows at the same address", async () => {
+    const { guard, closed } = await openTunnel();
+
+    await guard.revalidate();
+
+    expect(await closed).toBe(false);
+    expect(guard.openConnections).toBe(1);
+  });
+
+  it("closes a connection the scope no longer allows", async () => {
+    const { guard, gate, closed } = await openTunnel();
+    gate.answer = deny;
+
+    await guard.revalidate();
+
+    expect(await closed).toBe(true);
+    expect(guard.openConnections).toBe(0);
+  });
+
+  it("closes a connection whose address the new decision does not include", async () => {
+    const { guard, gate, closed } = await openTunnel();
+    gate.answer = allow(["127.0.0.2"]);
+
+    await guard.revalidate();
+
+    expect(await closed).toBe(true);
+  });
+});
+
+describe("NetworkGuard, revalidation races and cut answers", () => {
+  /** A gate that answers after `delay` milliseconds with its current answer. */
+  function slowGate(delay: number): ScopeGate & { answer: ScopeDecision } {
+    // Each decision is the answer at the time it was asked for, delivered
+    // `delay` milliseconds later, as a resolution in progress would be.
+    const later = (): Promise<ScopeDecision> => {
+      const answer = gate.answer;
+      return new Promise((resolve) =>
+        setTimeout(() => {
+          resolve(answer);
+        }, delay),
+      );
+    };
+    const gate = {
+      answer: allow(["127.0.0.1"]),
+      checkUrl: later,
+      checkConnection: later,
+      covers: () => true,
+    };
+    return gate;
+  }
+
+  it("refuses a tunnel whose decision was pending when the scope shrank", async () => {
+    const target = await site();
+    const gate = slowGate(200);
+    const guard = await NetworkGuard.start(gate, { connectTimeout: 3_000 });
+    closers.push(() => guard.close());
+
+    const opening = tunnel(guard, `app.invalid:${String(target.port)}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The first decision is already under way and still allows; the scope
+    // shrinks before the tunnel is established.
+    setTimeout(() => {
+      gate.answer = deny;
+      void guard.revalidate();
+    }, 100);
+    const { head } = await opening;
+
+    expect(head.startsWith("HTTP/1.1 403")).toBe(true);
+    // The upstream socket it had opened is destroyed and leaves the count.
+    for (let wait = 0; wait < 20 && guard.openConnections > 0; wait += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(guard.openConnections).toBe(0);
+  });
+
+  it("refuses a plain request whose decision was pending when the scope shrank", async () => {
+    const target = await site();
+    const gate = slowGate(200);
+    const guard = await NetworkGuard.start(gate, { connectTimeout: 3_000 });
+    closers.push(() => guard.close());
+
+    const answer = viaGuard(
+      guard,
+      `http://app.invalid:${String(target.port)}/`,
+    );
+    setTimeout(() => {
+      gate.answer = deny;
+      void guard.revalidate();
+    }, 100);
+
+    expect((await answer).status).toBe(403);
+    expect(target.hits).toStrictEqual([]);
+  });
+
+  it("ends the browser's side of an answer cut by a revalidation", async () => {
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/plain" });
+      response.write("first part");
+      // Never ends on its own.
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    closers.push(
+      () => new Promise((resolve) => server.close(resolve)),
+      () => {
+        server.closeAllConnections();
+      },
+    );
+    const address = server.address();
+    const port =
+      typeof address === "object" && address !== null ? address.port : 0;
+    const gate = slowGate(0);
+    const guard = await NetworkGuard.start(gate, { connectTimeout: 3_000 });
+    closers.push(() => guard.close());
+
+    const ended = new Promise<string>((resolve) => {
+      const sent = request(
+        {
+          host: "127.0.0.1",
+          port: guard.port,
+          path: `http://app.invalid:${String(port)}/stream`,
+          headers: { host: `app.invalid:${String(port)}` },
+        },
+        (response) => {
+          response.once("data", () => {
+            gate.answer = deny;
+            void guard.revalidate();
+          });
+          response.on("error", () => {
+            resolve("error");
+          });
+          response.once("close", () => {
+            resolve("closed");
+          });
+          response.resume();
+        },
+      );
+      sent.on("error", () => {
+        resolve("error");
+      });
+      sent.end();
+      setTimeout(() => {
+        resolve("still open");
+      }, 2_000);
+    });
+
+    expect(await ended).not.toBe("still open");
+  });
+});
+
 describe("parseAuthority", () => {
   it.each([
     ["app.example:443", { host: "app.example", port: 443 }],

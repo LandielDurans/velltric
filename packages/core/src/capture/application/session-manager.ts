@@ -64,8 +64,8 @@ const denied: ScopeDecision = { allowed: false, reason: "no_matching_grant" };
  * and `closeAll` ends them when the daemon stops.
  *
  * - A session belongs to one project and enforces that project's current
- *   grants on every connection and request; a revoked grant takes effect on
- *   the next one.
+ *   grants on every connection and request. A revoked grant takes effect on
+ *   the next connection, and `revalidate` applies it to those already open.
  * - Calls on one session run one at a time.
  * - At most `sessionLimit` sessions are open; `expireIdle` closes those unused
  *   for `sessionIdleTimeout`.
@@ -177,6 +177,22 @@ export class SessionManager {
         blockedRequests: outcome.blockedRequests,
       };
     });
+  }
+
+  /**
+   * Makes the open sessions of a project apply its current scope to the
+   * connections they already hold: those it no longer allows are closed. Call
+   * it after a grant is revoked. Failures of one browser do not stop the
+   * others.
+   */
+  async revalidate(projectId: ProjectId): Promise<void> {
+    const sessions = [...this.#sessions.values()].filter((entry) =>
+      entry.projectId.equals(projectId),
+    );
+
+    await Promise.allSettled(
+      sessions.map((entry) => entry.browserSession.revalidate()),
+    );
   }
 
   /** Closes the sessions unused for `sessionIdleTimeout` and not busy. */

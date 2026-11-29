@@ -73,6 +73,7 @@ const browserScript: {
   outcome: (url: string) => NavigationOutcome;
   unavailable: boolean;
   calls: string[];
+  onRevalidate: () => Promise<void>;
 } = {
   outcome: (url) => ({
     kind: "loaded",
@@ -83,6 +84,7 @@ const browserScript: {
   }),
   unavailable: false,
   calls: [],
+  onRevalidate: () => Promise.resolve(),
 };
 
 afterEach(() => {
@@ -95,6 +97,7 @@ afterEach(() => {
   });
   browserScript.unavailable = false;
   browserScript.calls = [];
+  browserScript.onRevalidate = () => Promise.resolve();
 });
 
 const scriptedBrowser: Browser = {
@@ -110,6 +113,10 @@ const scriptedBrowser: Browser = {
         return Promise.resolve(browserScript.outcome(url));
       },
       clear: () => Promise.resolve(),
+      revalidate: async () => {
+        await browserScript.onRevalidate();
+        browserScript.calls.push("revalidate");
+      },
       close: () => {
         browserScript.calls.push("close");
         return Promise.resolve();
@@ -1243,6 +1250,40 @@ describe("sessions", () => {
 
     expect(response.statusCode).toBe(503);
     expect(errorOf(response.body).code).toBe("browser_unavailable");
+  });
+
+  it("makes the project's open sessions revalidate their connections when a grant is revoked", async () => {
+    const { server, projectId } = await withGrantedProject();
+    await open(server, projectId);
+    const grantId = (
+      await server.inject({
+        url: `/api/v1/projects/${projectId}/scope/grants`,
+        headers: authorized,
+      })
+    ).json<{ grants: { id: string }[] }>().grants[0]?.id;
+
+    // The sessions must see the grant already gone, and the route must wait
+    // for them before answering.
+    let grantsSeen: number | undefined;
+    browserScript.onRevalidate = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      grantsSeen = (
+        await server.inject({
+          url: `/api/v1/projects/${projectId}/scope/grants`,
+          headers: authorized,
+        })
+      ).json<{ grants: unknown[] }>().grants.length;
+    };
+
+    const revoked = await server.inject({
+      method: "DELETE",
+      url: `/api/v1/projects/${projectId}/scope/grants/${grantId ?? ""}`,
+      headers: asAdmin,
+    });
+
+    expect(revoked.statusCode).toBe(204);
+    expect(grantsSeen).toBe(0);
+    expect(browserScript.calls).toStrictEqual(["revalidate"]);
   });
 
   it("answers 409 beyond the session limit", async () => {

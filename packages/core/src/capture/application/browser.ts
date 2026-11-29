@@ -60,6 +60,12 @@ export interface BrowserSession {
   navigate(url: string): Promise<NavigationOutcome>;
   /** Replaces the page with an empty one. */
   clear(): Promise<void>;
+  /**
+   * Decides every open connection again with the gate and closes those it no
+   * longer allows, or that go to an address the new decision did not check.
+   * Called when the scope shrinks; it never waits for a navigation.
+   */
+  revalidate(): Promise<void>;
   /** Stops the browser and deletes its temporary profile. */
   close(): Promise<void>;
 }
