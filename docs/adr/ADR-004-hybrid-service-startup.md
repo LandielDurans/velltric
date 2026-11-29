@@ -10,7 +10,7 @@ Start daemon manually or on demand; independent of client lifetime; no auto-star
 
 Decided for the local daemon:
 
-- One daemon runs per data directory. It takes `daemon.lock` with an exclusive create holding its `pid` and `instanceId`. An existing lock is stale when its process is not alive, or when it is alive but `daemon.json` is missing or its health check does not answer with the recorded `instanceId`. A stale lock and state are removed and the start continues; otherwise the daemon exits with code 3.
+- One daemon runs per data directory. It takes `daemon.lock` with an exclusive create holding its `pid` and `instanceId`. An existing lock is stale when its process is not alive, or when it is alive but `daemon.json` is still missing after a startup grace period of 3 seconds, or its health check does not answer with the recorded `instanceId`. A stale lock and state are removed and the start continues; otherwise the daemon exits with code 3.
 - On `SIGINT` and `SIGTERM` (and `SIGBREAK` on Windows), the daemon closes the HTTP server and the project store, removes `daemon.json` and `daemon.lock`, and exits with code 0. A start that fails after creating the lock removes what it created.
 - The daemon is started manually with `node apps/daemon/dist/main.js [--data-dir <path>]`. A `velltric` command and on-demand start by clients are not decided yet.
 
