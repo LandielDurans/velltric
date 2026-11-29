@@ -94,6 +94,17 @@ export function mapError(error: unknown): MappedError {
     );
   }
 
+  // Fastify rejects a route parameter longer than its limit before routing.
+  if (statusCode === 414) {
+    return mapped(414, "uri_too_long", "The request URI is too long.");
+  }
+
+  // Any other client error the framework reports keeps its status: a client
+  // mistake must never be answered as a server fault.
+  if (statusCode !== undefined && statusCode >= 400 && statusCode < 500) {
+    return mapped(statusCode, "invalid_request", "The request is not valid.");
+  }
+
   return mapped(500, "internal_error", "An internal error occurred.");
 }
 
@@ -112,7 +123,8 @@ function mapped(
   };
 }
 
-// Fastify reports body parsing failures as errors carrying a statusCode.
+// Fastify reports body parsing, URL and routing failures as errors carrying a
+// statusCode.
 function frameworkStatus(error: unknown): number | undefined {
   return error instanceof Error &&
     "statusCode" in error &&
