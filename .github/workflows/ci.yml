@@ -55,6 +55,13 @@ jobs:
       - name: Install the Playwright browser
         run: pnpm --filter @velltric/infrastructure exec playwright-core install chromium --only-shell
 
+      # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor,
+      # and Chromium's sandbox needs them. This changes only this disposable
+      # runner; Velltric always requires the sandbox.
+      - name: Allow the Chromium sandbox
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Check formatting
         run: pnpm run format:check
 

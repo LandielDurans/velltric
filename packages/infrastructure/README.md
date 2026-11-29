@@ -152,5 +152,5 @@ A navigation waits for the `load` event, 30 seconds at most. The adapter reports
 - A foreign database at schema version 3 with tables of the same names is not detected: it is used as its own. At versions 1 and 2, only the exact Velltric schema is upgraded.
 - The host resolver cannot cancel a slow system lookup; after the timeout its answer is ignored.
 - Revocation applies to open sessions only when the daemon revokes through its route, which every client uses. A connection is also closed when the host's new resolution no longer includes its address, so a host whose DNS rotates among addresses may lose a connection the scope still allows when another grant of the project is revoked.
-- The Chromium sandbox must be available. On Linux distributions that restrict unprivileged user namespaces, sessions cannot open until Chromium is allowed to use them.
+- The Chromium sandbox must be available. On Linux distributions that restrict unprivileged user namespaces through AppArmor, such as Ubuntu 23.10 and later, sessions cannot open until Chromium may use them: install an AppArmor profile that allows it for Playwright's Chromium, or set `kernel.apparmor_restrict_unprivileged_userns=0` (which is what CI does on its disposable runner).
 - Only Linux has been exercised locally. Windows is validated by CI.
