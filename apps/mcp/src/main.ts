@@ -63,6 +63,7 @@ serveStdio(
       process.stderr.write(
         "Velltric MCP adapter: a protocol error occurred.\n",
       );
+      process.exitCode = 1;
     },
   },
 );

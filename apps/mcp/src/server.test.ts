@@ -5,7 +5,11 @@ import {
 } from "@modelcontextprotocol/client";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { DaemonUnreachableError, VelltricClient } from "@velltric/client";
-import { DaemonNotRunningError } from "@velltric/client/node";
+import {
+  DaemonNotRunningError,
+  DataDirectoryUnavailableError,
+  UnsupportedPlatformError,
+} from "@velltric/client/node";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { type ConnectToDaemon, createVelltricMcpServer } from "./server.js";
@@ -125,9 +129,39 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
       expect(
         byName.get("velltric_project_get")?.inputSchema.required,
       ).toStrictEqual(["id"]);
-      for (const tool of tools) {
-        expect(tool.outputSchema).toBeDefined();
+      const outputs = Object.fromEntries(
+        tools.map((tool) => [
+          tool.name,
+          {
+            required: tool.outputSchema?.["required"],
+            additionalProperties: tool.outputSchema?.["additionalProperties"],
+          },
+        ]),
+      );
+      expect(outputs).toStrictEqual({
+        velltric_status: {
+          required: ["status", "instanceId", "version"],
+          additionalProperties: false,
+        },
+        velltric_project_create: {
+          required: ["id", "name"],
+          additionalProperties: false,
+        },
+        velltric_project_list: {
+          required: ["projects"],
+          additionalProperties: false,
+        },
+        velltric_project_get: {
+          required: ["id", "name"],
+          additionalProperties: false,
+        },
+      });
+      for (const name of ["velltric_project_create", "velltric_project_get"]) {
+        expect(byName.get(name)?.inputSchema["additionalProperties"]).toBe(
+          false,
+        );
       }
+      expect(client.getServerCapabilities()?.tools?.listChanged).not.toBe(true);
       expect(byName.get("velltric_project_create")?.annotations).toMatchObject({
         readOnlyHint: false,
         destructiveHint: false,
@@ -241,6 +275,16 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         'The Velltric daemon recorded in the data directory is not reachable; it may have stopped. Start it with: velltric-daemon --data-dir "/data"',
       ],
       [
+        "an unsupported platform",
+        () => Promise.reject(new UnsupportedPlatformError()),
+        "The daemon supports Linux and Windows only.",
+      ],
+      [
+        "a missing LOCALAPPDATA on Windows",
+        () => Promise.reject(new DataDirectoryUnavailableError()),
+        "LOCALAPPDATA is not set; give a data directory with --data-dir or VELLTRIC_DATA_DIR.",
+      ],
+      [
         "a failure outside the client",
         () => Promise.reject(new Error(`boom with ${token}`)),
         "The tool failed unexpectedly.",
@@ -260,6 +304,22 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         expect(JSON.stringify(result)).not.toContain(token);
       },
     );
+
+    it("rejects unknown arguments before calling the daemon", async () => {
+      const calls: string[] = [];
+      const client = await connect(
+        era,
+        scripted(() => json(201, project), calls),
+      );
+
+      const result = await client.callTool({
+        name: "velltric_project_create",
+        arguments: { name: "Demo", extra: 1 },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(calls).toStrictEqual([]);
+    });
 
     it("rejects invalid arguments before calling the daemon", async () => {
       const calls: string[] = [];

@@ -3,7 +3,11 @@ import {
   InvalidResponseError,
   VelltricApiError,
 } from "@velltric/client";
-import { DaemonNotRunningError } from "@velltric/client/node";
+import {
+  DaemonNotRunningError,
+  DataDirectoryUnavailableError,
+  UnsupportedPlatformError,
+} from "@velltric/client/node";
 
 /** Result of a tool call, in the shape the MCP SDK expects. */
 export interface ToolResult {
@@ -56,7 +60,11 @@ function describe(
     return `${error.message} (${error.code})`;
   }
 
-  if (error instanceof InvalidResponseError) {
+  if (
+    error instanceof InvalidResponseError ||
+    error instanceof UnsupportedPlatformError ||
+    error instanceof DataDirectoryUnavailableError
+  ) {
     return error.message;
   }
 

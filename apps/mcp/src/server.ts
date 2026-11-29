@@ -28,7 +28,11 @@ export interface VelltricMcpServerOptions {
 export function createVelltricMcpServer(
   options: VelltricMcpServerOptions,
 ): McpServer {
-  const server = new McpServer({ name: "velltric", version: options.version });
+  // The tool list never changes, so the server does not announce changes.
+  const server = new McpServer(
+    { name: "velltric", version: options.version },
+    { capabilities: { tools: { listChanged: false } } },
+  );
 
   const call = async (
     operation: (client: VelltricClient) => Promise<Record<string, unknown>>,
@@ -61,7 +65,7 @@ export function createVelltricMcpServer(
       title: "Create a Velltric project",
       description:
         "Create a Velltric project with a display name. Each call creates a new project, even with a name that already exists.",
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         name: z
           .string()
           .describe(
@@ -94,7 +98,7 @@ export function createVelltricMcpServer(
     {
       title: "Get a Velltric project",
       description: "Read one Velltric project by its identifier.",
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         id: z
           .string()
           .describe("Project identifier: a lowercase UUID version 7"),
