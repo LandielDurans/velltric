@@ -344,6 +344,9 @@ describe("velltric command against a real daemon", () => {
         "open",
         projectId,
       );
+      // Shows the daemon's error, such as a missing browser, if it fails.
+      expect(opened.stderr).toBe("");
+      expect(opened.code).toBe(0);
       const sessionId = (JSON.parse(opened.stdout) as { id: string }).id;
       const inside = await velltric(
         dataDirectory,
