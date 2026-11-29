@@ -1,0 +1,35 @@
+{
+  "name": "@velltric/client",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Velltric HTTP client: a browser-compatible entry point and a Node.js entry point for local daemon discovery.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node/index.d.ts",
+      "default": "./dist/node/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --project tsconfig.json"
+  },
+  "dependencies": {
+    "@velltric/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "typescript": "catalog:",
+    "vitest": "5.1.2"
+  }
+}

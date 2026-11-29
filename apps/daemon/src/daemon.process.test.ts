@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { daemonStateSchema, type DaemonState } from "./runtime/state-file.js";
+import { type DaemonState, daemonStateSchema } from "@velltric/contracts";
 
 // The process tests run the built entry point; `pnpm run check` builds first.
 const entryPoint = fileURLToPath(new URL("../dist/main.js", import.meta.url));

@@ -12,3 +12,53 @@ export { ProjectNotFoundError } from "./application/project-not-found-error.js";
 export { createProject } from "./application/create-project.js";
 export { getProject } from "./application/get-project.js";
 export { listProjects } from "./application/list-projects.js";
+export { Reference } from "./domain/reference.js";
+export { ReferenceId } from "./domain/reference-id.js";
+export {
+  type ReferenceRole,
+  referenceRoleFrom,
+} from "./domain/reference-role.js";
+export {
+  maximumReferenceUrlLength,
+  ReferenceUrl,
+  type UrlParts,
+} from "./domain/reference-url.js";
+export type { ReferenceIdSource } from "./application/reference-id-source.js";
+export type { ReferenceStore } from "./application/reference-store.js";
+export type { UrlParser } from "./application/url-parser.js";
+export {
+  DuplicateReferenceIdError,
+  PrimaryReferenceExistsError,
+} from "./application/reference-errors.js";
+export {
+  addReference,
+  type AddReferencePorts,
+} from "./application/add-reference.js";
+export { listReferences } from "./application/list-references.js";
+export {
+  classifyAddress,
+  classifyHost,
+  type DestinationClass,
+} from "./domain/destination-class.js";
+export { ScopeGrant } from "./domain/scope-grant.js";
+export { ScopeGrantId } from "./domain/scope-grant-id.js";
+export { ScopeOrigin } from "./domain/scope-origin.js";
+export { ScopePathPrefix } from "./domain/scope-path-prefix.js";
+export type { HostResolver } from "./application/host-resolver.js";
+export type { ScopeGrantIdSource } from "./application/scope-grant-id-source.js";
+export type { ScopeGrantStore } from "./application/scope-grant-store.js";
+export {
+  ScopeGrantExistsError,
+  ScopeGrantNotFoundError,
+  type ScopeGrantRefusal,
+  ScopeGrantRefusedError,
+} from "./application/scope-errors.js";
+export { grantScope, type GrantScopePorts } from "./application/grant-scope.js";
+export { revokeScopeGrant } from "./application/revoke-scope-grant.js";
+export { listScopeGrants } from "./application/list-scope-grants.js";
+export {
+  checkScope,
+  type CheckScopePorts,
+  type ScopeDecision,
+  type ScopeDecisionReason,
+} from "./application/check-scope.js";

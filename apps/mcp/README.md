@@ -1,0 +1,84 @@
+# @velltric/mcp
+
+The Velltric MCP adapter. An MCP host (an IDE or a coding agent) starts it as a local process; it serves one connection over STDIO and exposes the daemon's project operations as tools. It talks to the daemon only through `@velltric/client`, contains no business rules, and never starts the daemon.
+
+It uses the official MCP TypeScript SDK, version 2 (`@modelcontextprotocol/server`), which serves both the 2025 protocol revisions (`initialize`) and the 2026-07-28 revision.
+
+## Register it in an MCP host
+
+Build the workspace and start the daemon first:
+
+```sh
+pnpm run build
+node apps/daemon/dist/main.js
+```
+
+Then register this command in the host, with absolute paths:
+
+```json
+{
+  "mcpServers": {
+    "velltric": {
+      "command": "node",
+      "args": ["/path/to/velltric/apps/mcp/dist/main.js"]
+    }
+  }
+}
+```
+
+To use another data directory, add `"--data-dir", "<path>"` to `args`. The rules are the same as for the daemon and the CLI. Hosts built on the official MCP SDK pass only a few environment variables to the adapter (on Linux: `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER`), so `VELLTRIC_DATA_DIR` or `XDG_DATA_HOME` set in your shell do not reach it; put them in the entry's `"env"` block if you use them.
+
+The adapter reads `daemon.json` again at every tool call, so the daemon can restart (with a new port and token) without restarting the adapter.
+
+## Tools
+
+| Tool                      | Input                                                                                             | Structured result                 | Annotations                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------------- | --------------------------------- | ---------------------------------------------- |
+| `velltric_status`         | none                                                                                              | `{ status, instanceId, version }` | read-only                                      |
+| `velltric_project_create` | `{ name: string }`                                                                                | `{ id, name }`                    | not read-only, not destructive, not idempotent |
+| `velltric_project_list`   | none                                                                                              | `{ projects: [{ id, name }] }`    | read-only                                      |
+| `velltric_project_get`    | `{ id: string }`                                                                                  | `{ id, name }`                    | read-only                                      |
+| `velltric_reference_add`  | `{ projectId: string, url: string, role?: "primary" \| "complementary" }` (default complementary) | `{ id, projectId, role, url }`    | not read-only, not destructive, not idempotent |
+| `velltric_reference_list` | `{ projectId: string }`                                                                           | `{ references }`                  | read-only                                      |
+| `velltric_scope_list`     | `{ projectId: string }`                                                                           | `{ grants }`                      | read-only                                      |
+| `velltric_scope_check`    | `{ projectId: string, url: string }`                                                              | `{ allowed, reason, addresses? }` | read-only                                      |
+
+Each result carries the API body as `structuredContent`, validated by the output schema from `@velltric/contracts`, and the same JSON as a text block. MCP requires an object schema, so `velltric_scope_check` declares the decision as one object in which `addresses` is present only when navigation is allowed.
+
+No tool grants or revokes scope. The adapter connects with the ordinary token, which the daemon refuses for scope changes, and ESLint forbids it to use `connectToLocalDaemonAsAdmin` or to name `daemon-admin.json`. The ESLint rule matches names, so it guards against mistakes, not against code written to evade it. The scope tools tell the model that only the person can grant scope, with `velltric scope grant`.
+
+## Errors
+
+Every business failure is a tool error (`isError: true`), never a protocol error, so the model can read it:
+
+| Failure                                                 | Text                                                                                |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| The API answered an error                               | `<message> (<code>)`, for example `The project does not exist. (project_not_found)` |
+| No daemon is running                                    | The data directory and how to start the daemon                                      |
+| The recorded daemon is unreachable                      | The same hint                                                                       |
+| The API answered outside the contract                   | A constant message                                                                  |
+| Unsupported platform, or Windows without `LOCALAPPDATA` | The same message as the CLI                                                         |
+| Anything else                                           | `The tool failed unexpectedly.`                                                     |
+| Arguments that do not match the input schema            | The SDK's validation message; the daemon is not called                              |
+
+The token never appears in a result or an error.
+
+## Output streams
+
+stdout carries only MCP messages. The adapter writes one start line to stderr, and a short line if a protocol error occurs; it then exits with code 1 once the connection ends.
+
+## Tests
+
+- **In memory:** the official client is connected to the server in both protocol eras. Covered: the tool list, schemas and annotations, the absence of any tool that grants or revokes scope, every success, every failure and argument validation.
+- **Process tests:** the built daemon and the built adapter run over STDIO. Covered:
+  - every tool against the real API;
+  - a daemon restart between two calls;
+  - a missing daemon;
+  - a raw JSON-RPC exchange showing that stdout carries only protocol messages.
+
+## Limitations
+
+- Only the project, reference and read-only scope tools exist; sessions, navigation, scans, jobs, blueprints and evidence come later. A registered reference grants no scope.
+- No resources, prompts, sampling or elicitation; no HTTP or remote MCP.
+- The start hint assumes the workspace layout (`apps/daemon/dist/main.js` next to `apps/mcp`).
+- The packages are not published; the `velltric-mcp` binary is declared for a future installation.

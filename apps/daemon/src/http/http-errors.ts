@@ -1,11 +1,16 @@
 import {
   DuplicateProjectIdError,
+  DuplicateReferenceIdError,
+  PrimaryReferenceExistsError,
   ProjectNotFoundError,
+  ScopeGrantExistsError,
+  ScopeGrantNotFoundError,
+  ScopeGrantRefusedError,
   WorkspaceValidationError,
 } from "@velltric/core";
 import { z } from "zod";
 
-import type { ErrorBody } from "./wire-schemas.js";
+import type { ErrorBody } from "@velltric/contracts";
 
 /**
  * Builds the 400 failure for a request body that does not match its schema.
@@ -68,6 +73,43 @@ export function mapError(error: unknown): MappedError {
     return mapped(409, "project_already_exists", "The project already exists.");
   }
 
+  if (error instanceof PrimaryReferenceExistsError) {
+    return mapped(
+      409,
+      "primary_reference_exists",
+      "The project already has a primary reference.",
+    );
+  }
+
+  if (error instanceof DuplicateReferenceIdError) {
+    return mapped(
+      409,
+      "reference_already_exists",
+      "The reference already exists.",
+    );
+  }
+
+  // The destination policy refused a grant; the reason is the error code.
+  if (error instanceof ScopeGrantRefusedError) {
+    return mapped(400, error.reason, error.message);
+  }
+
+  if (error instanceof ScopeGrantExistsError) {
+    return mapped(
+      409,
+      "scope_grant_exists",
+      "The project already has a grant for this origin and path prefix.",
+    );
+  }
+
+  if (error instanceof ScopeGrantNotFoundError) {
+    return mapped(
+      404,
+      "scope_grant_not_found",
+      "The scope grant does not exist.",
+    );
+  }
+
   const statusCode = frameworkStatus(error);
 
   if (statusCode === 413) {
@@ -94,6 +136,17 @@ export function mapError(error: unknown): MappedError {
     );
   }
 
+  // Fastify rejects a route parameter longer than its limit before routing.
+  if (statusCode === 414) {
+    return mapped(414, "uri_too_long", "The request URI is too long.");
+  }
+
+  // Any other client error the framework reports keeps its status: a client
+  // mistake must never be answered as a server fault.
+  if (statusCode !== undefined && statusCode >= 400 && statusCode < 500) {
+    return mapped(statusCode, "invalid_request", "The request is not valid.");
+  }
+
   return mapped(500, "internal_error", "An internal error occurred.");
 }
 
@@ -112,7 +165,8 @@ function mapped(
   };
 }
 
-// Fastify reports body parsing failures as errors carrying a statusCode.
+// Fastify reports body parsing, URL and routing failures as errors carrying a
+// statusCode.
 function frameworkStatus(error: unknown): number | undefined {
   return error instanceof Error &&
     "statusCode" in error &&

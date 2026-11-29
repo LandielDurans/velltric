@@ -1,0 +1,390 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { VelltricApiError } from "@velltric/client";
+import {
+  connectToLocalDaemon,
+  connectToLocalDaemonAsAdmin,
+} from "@velltric/client/node";
+import { daemonAdminStateSchema, daemonStateSchema } from "@velltric/contracts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+// Both entry points are built before tests by `pnpm run check`.
+const cliEntry = fileURLToPath(new URL("../dist/main.js", import.meta.url));
+const daemonEntry = fileURLToPath(
+  new URL("../../daemon/dist/main.js", import.meta.url),
+);
+
+let root: string;
+const daemons: ChildProcess[] = [];
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "velltric-cli-process-"));
+});
+
+afterEach(async () => {
+  for (const daemon of daemons.splice(0)) {
+    if (daemon.exitCode === null && daemon.signalCode === null) {
+      const exited = new Promise((resolve) => daemon.once("exit", resolve));
+      daemon.kill();
+      await exited;
+    }
+  }
+
+  rmSync(root, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 200,
+  });
+});
+
+interface CliResult {
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+function velltric(
+  dataDirectory: string,
+  ...args: string[]
+): Promise<CliResult> {
+  return new Promise((resolve) => {
+    const child = spawn(
+      process.execPath,
+      [cliEntry, "--data-dir", dataDirectory, ...args],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout
+      .setEncoding("utf8")
+      .on("data", (chunk: string) => (stdout += chunk));
+    child.stderr
+      .setEncoding("utf8")
+      .on("data", (chunk: string) => (stderr += chunk));
+    child.once("exit", (code) => {
+      resolve({ code, stdout, stderr });
+    });
+  });
+}
+
+async function startDaemon(dataDirectory: string): Promise<string> {
+  const daemon = spawn(
+    process.execPath,
+    [daemonEntry, "--data-dir", dataDirectory],
+    {
+      stdio: "ignore",
+    },
+  );
+  daemons.push(daemon);
+
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    try {
+      return daemonStateSchema.parse(
+        JSON.parse(readFileSync(join(dataDirectory, "daemon.json"), "utf8")),
+      ).token;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
+  throw new Error("The daemon did not start in time.");
+}
+
+describe("velltric command against a real daemon", () => {
+  it("runs every command in human and JSON output", async () => {
+    const dataDirectory = join(root, "data");
+    const token = await startDaemon(dataDirectory);
+    const results: CliResult[] = [];
+    const run = async (...args: string[]): Promise<CliResult> => {
+      const result = await velltric(dataDirectory, ...args);
+      results.push(result);
+      return result;
+    };
+
+    const status = await run("status");
+    expect(status.code).toBe(0);
+    expect(status.stdout).toMatch(/^Velltric daemon is running: version /);
+    const statusJson = await run("--json", "status");
+    expect(JSON.parse(statusJson.stdout)).toMatchObject({ status: "ok" });
+
+    const created = await run("project", "create", "Checkout");
+    expect(created.code).toBe(0);
+    expect(created.stdout).toMatch(/^Created project \S+ {2}Checkout\n$/);
+    const createdJson = await run("--json", "project", "create", "Storefront");
+    const storefront = JSON.parse(createdJson.stdout) as {
+      id: string;
+      name: string;
+    };
+    expect(storefront.name).toBe("Storefront");
+
+    const listed = await run("project", "list");
+    expect(listed.code).toBe(0);
+    expect(listed.stdout.trimEnd().split("\n").toSorted()).toHaveLength(2);
+    expect(listed.stdout).toContain(`${storefront.id}  Storefront\n`);
+    const listedJson = await run("--json", "project", "list");
+    expect(
+      (
+        JSON.parse(listedJson.stdout) as { projects: { name: string }[] }
+      ).projects
+        .map((project) => project.name)
+        .toSorted(),
+    ).toStrictEqual(["Checkout", "Storefront"]);
+
+    const found = await run("project", "get", storefront.id);
+    expect(found.stdout).toBe(`${storefront.id}  Storefront\n`);
+    const foundJson = await run("--json", "project", "get", storefront.id);
+    expect(JSON.parse(foundJson.stdout)).toStrictEqual(storefront);
+
+    for (const result of results) {
+      expect(result.code).toBe(0);
+      expect(result.stderr).toBe("");
+      expect(result.stdout).not.toContain(token);
+    }
+  }, 60_000);
+
+  it("registers and lists references", async () => {
+    const dataDirectory = join(root, "data");
+    await startDaemon(dataDirectory);
+    const created = await velltric(
+      dataDirectory,
+      "--json",
+      "project",
+      "create",
+      "Site",
+    );
+    const projectId = (JSON.parse(created.stdout) as { id: string }).id;
+
+    const primary = await velltric(
+      dataDirectory,
+      "--json",
+      "reference",
+      "add",
+      "--primary",
+      projectId,
+      "https://App.Example.com/home",
+    );
+    const complementary = await velltric(
+      dataDirectory,
+      "reference",
+      "add",
+      projectId,
+      "http://docs.example.com/",
+    );
+    const secondPrimary = await velltric(
+      dataDirectory,
+      "reference",
+      "add",
+      "--primary",
+      projectId,
+      "https://b.example/",
+    );
+    const listed = await velltric(
+      dataDirectory,
+      "reference",
+      "list",
+      projectId,
+    );
+
+    expect(JSON.parse(primary.stdout)).toMatchObject({
+      role: "primary",
+      url: "https://app.example.com/home",
+    });
+    expect(complementary.code).toBe(0);
+    expect(complementary.stdout).toMatch(
+      /^Added \S+ {2}complementary {2}http:\/\/docs\.example\.com\/\n$/,
+    );
+    expect(secondPrimary.code).toBe(5);
+    expect(secondPrimary.stderr).toBe(
+      "The project already has a primary reference. (primary_reference_exists)\n",
+    );
+    expect(listed.stdout.trimEnd().split("\n")).toHaveLength(2);
+  }, 60_000);
+
+  it("grants scope only with the admin token and a person's confirmation", async () => {
+    const dataDirectory = join(root, "data");
+    const token = await startDaemon(dataDirectory);
+    const adminToken = daemonAdminStateSchema.parse(
+      JSON.parse(
+        readFileSync(join(dataDirectory, "daemon-admin.json"), "utf8"),
+      ),
+    ).adminToken;
+    const created = await velltric(
+      dataDirectory,
+      "--json",
+      "project",
+      "create",
+      "Local app",
+    );
+    const projectId = (JSON.parse(created.stdout) as { id: string }).id;
+
+    // The CLI runs without a terminal here, so it refuses to grant.
+    const unconfirmed = await velltric(
+      dataDirectory,
+      "scope",
+      "grant",
+      "--allow-private-network",
+      projectId,
+      "http://localhost:5173",
+    );
+    expect(unconfirmed.code).toBe(3);
+    expect(unconfirmed.stderr).toContain("interactive terminal");
+
+    // The ordinary token, the one an agent holds, cannot grant either.
+    const ordinary = await connectToLocalDaemon({ dataDirectory });
+    const refused = await ordinary.client
+      .grantScope(projectId, {
+        origin: "http://localhost:5173",
+        allowPrivateNetwork: true,
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    expect(refused).toBeInstanceOf(VelltricApiError);
+    expect(refused).toHaveProperty("code", "admin_token_required");
+
+    const admin = await connectToLocalDaemonAsAdmin({ dataDirectory });
+    const grant = await admin.client.grantScope(projectId, {
+      origin: "http://localhost:5173",
+      allowPrivateNetwork: true,
+    });
+
+    const listed = await velltric(dataDirectory, "scope", "list", projectId);
+    const allowed = await velltric(
+      dataDirectory,
+      "scope",
+      "check",
+      projectId,
+      "http://localhost:5173/app",
+    );
+    const denied = await velltric(
+      dataDirectory,
+      "scope",
+      "check",
+      projectId,
+      "http://169.254.169.254/latest/meta-data",
+    );
+    const unrevoked = await velltric(
+      dataDirectory,
+      "scope",
+      "revoke",
+      projectId,
+      grant.id,
+    );
+
+    expect(listed.stdout).toBe(
+      `${grant.id}  http://localhost:5173/  private network allowed\n`,
+    );
+    expect(allowed.stdout).toBe(
+      "Allowed; checked addresses: 127.0.0.1, ::1.\n",
+    );
+    expect(denied.stdout).toBe("Denied: always_denied_destination.\n");
+    expect(unrevoked.code).toBe(3);
+    expect(
+      (await ordinary.client.listScopeGrants(projectId)).grants,
+    ).toHaveLength(1);
+    for (const result of [unconfirmed, listed, allowed, denied, unrevoked]) {
+      expect(result.stdout + result.stderr).not.toContain(token);
+      expect(result.stdout + result.stderr).not.toContain(adminToken);
+    }
+  }, 60_000);
+
+  it("exits with 5 for an API error and 2 for a usage error", async () => {
+    const dataDirectory = join(root, "data");
+    await startDaemon(dataDirectory);
+
+    const missing = await velltric(
+      dataDirectory,
+      "project",
+      "get",
+      "01890000-0000-7000-8000-000000000009",
+    );
+    expect(missing.code).toBe(5);
+    expect(missing.stdout).toBe("");
+    expect(missing.stderr).toBe(
+      "The project does not exist. (project_not_found)\n",
+    );
+
+    const blank = await velltric(dataDirectory, "project", "create", "   ");
+    expect(blank.code).toBe(5);
+    expect(blank.stderr).toContain("(invalid_project_name)");
+
+    expect((await velltric(dataDirectory, "project", "create")).code).toBe(2);
+    expect((await velltric(dataDirectory)).code).toBe(2);
+  }, 30_000);
+
+  it("exits with 4 and explains how to start the daemon when none runs", async () => {
+    const result = await velltric(join(root, "empty"), "status");
+
+    expect(result.code).toBe(4);
+    expect(result.stderr).toContain("No Velltric daemon is running");
+    expect(result.stderr).toContain("Start it with");
+  }, 30_000);
+
+  it("exits with 4 when the recorded daemon was killed", async () => {
+    const dataDirectory = join(root, "data");
+    await startDaemon(dataDirectory);
+    const [daemon] = daemons;
+    const exited = new Promise((resolve) => daemon?.once("exit", resolve));
+    daemon?.kill("SIGKILL");
+    await exited;
+
+    const result = await velltric(dataDirectory, "project", "list");
+
+    expect(result.code).toBe(4);
+    expect(result.stderr).toContain("not reachable");
+    expect(result.stderr).toContain("Start it with");
+  }, 30_000);
+
+  it("exits with 1 when the recorded port answers outside the contract", async () => {
+    const dataDirectory = join(root, "data");
+    const server = createServer((_request, response) => {
+      response.writeHead(502, { "content-type": "text/html" });
+      response.end("<html>Bad Gateway</html>");
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    try {
+      const { port } = server.address() as AddressInfo;
+      mkdirSync(dataDirectory);
+      writeFileSync(
+        join(dataDirectory, "daemon.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          instanceId: "stub",
+          pid: process.pid,
+          port,
+          token: "stub-token",
+          startedAt: "2026-11-29T12:00:00.000Z",
+          version: "0.0.0",
+        }),
+      );
+
+      const result = await velltric(dataDirectory, "project", "list");
+
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe(
+        "The Velltric daemon sent a response that does not match the API contract.\n",
+      );
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }, 30_000);
+});

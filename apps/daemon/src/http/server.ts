@@ -1,33 +1,69 @@
 import { timingSafeEqual } from "node:crypto";
 
 import {
+  addReference,
+  checkScope,
   createProject,
   getProject,
+  grantScope,
+  type HostResolver,
   listProjects,
+  listReferences,
+  listScopeGrants,
   type Project,
   ProjectId,
   type ProjectIdSource,
   type ProjectStore,
+  type Reference,
+  type ReferenceIdSource,
+  type ReferenceStore,
+  revokeScopeGrant,
+  type ScopeGrant,
+  ScopeGrantId,
+  type ScopeGrantIdSource,
+  type ScopeGrantStore,
+  type UrlParser,
 } from "@velltric/core";
+import {
+  addReferenceRequest,
+  checkScopeRequest,
+  createProjectRequest,
+  grantScopeRequest,
+  healthBody,
+  type ProjectBody,
+  projectBody,
+  projectListBody,
+  type ReferenceBody,
+  referenceBody,
+  referenceListBody,
+  scopeDecisionBody,
+  type ScopeGrantBody,
+  scopeGrantBody,
+  scopeGrantListBody,
+} from "@velltric/contracts";
 import type { IncomingHttpHeaders } from "node:http";
 import type { Socket } from "node:net";
 
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 
 import { HttpError, invalidRequest, mapError } from "./http-errors.js";
-import {
-  createProjectRequest,
-  healthBody,
-  type ProjectBody,
-  projectBody,
-  projectListBody,
-} from "./wire-schemas.js";
 
 export interface ServerDependencies {
   readonly projectStore: ProjectStore;
   readonly projectIdSource: ProjectIdSource;
+  readonly referenceStore: ReferenceStore;
+  readonly referenceIdSource: ReferenceIdSource;
+  readonly urlParser: UrlParser;
+  readonly scopeGrantStore: ScopeGrantStore;
+  readonly scopeGrantIdSource: ScopeGrantIdSource;
+  readonly hostResolver: HostResolver;
   /** Bearer token required by every route except health. */
   readonly token: string;
+  /**
+   * Bearer token that alone may grant or revoke navigation scope. It is also
+   * accepted wherever `token` is.
+   */
+  readonly adminToken: string;
   readonly instanceId: string;
   readonly version: string;
   /** Port the server is bound to; used to check the Host header. */
@@ -75,6 +111,17 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
     },
   });
   const expectedToken = Buffer.from(dependencies.token, "utf8");
+  const expectedAdminToken = Buffer.from(dependencies.adminToken, "utf8");
+
+  const requireAdmin = (authorization: string | undefined): void => {
+    if (!hasValidToken(authorization, expectedAdminToken)) {
+      throw new HttpError(
+        403,
+        "admin_token_required",
+        "Granting or revoking navigation scope requires the admin token, which only a person's command can use.",
+      );
+    }
+  };
 
   // Only JSON bodies are accepted; anything else is answered with 415.
   server.removeContentTypeParser("text/plain");
@@ -109,7 +156,12 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
 
   void server.register((projects, _options, registered) => {
     projects.addHook("onRequest", (request, reply, done) => {
-      if (!hasValidToken(request.headers.authorization, expectedToken)) {
+      const { authorization } = request.headers;
+
+      if (
+        !hasValidToken(authorization, expectedToken) &&
+        !hasValidToken(authorization, expectedAdminToken)
+      ) {
         void reply.header("WWW-Authenticate", "Bearer");
         done(
           new HttpError(
@@ -162,10 +214,150 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
         ),
     );
 
+    // A reference records what will be observed; it grants no scope and the
+    // daemon never contacts its URL.
+    projects.post<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/references",
+      (request, reply) => {
+        const projectId = ProjectId.from(request.params.id);
+        const parsed = addReferenceRequest.safeParse(request.body);
+
+        if (!parsed.success) {
+          throw invalidRequest(parsed.error);
+        }
+
+        const reference = addReference(
+          {
+            projectStore: dependencies.projectStore,
+            referenceIdSource: dependencies.referenceIdSource,
+            referenceStore: dependencies.referenceStore,
+            urlParser: dependencies.urlParser,
+          },
+          { projectId, url: parsed.data.url, role: parsed.data.role },
+        );
+
+        return reply.code(201).send(toReferenceBody(reference));
+      },
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/references",
+      (request, reply) =>
+        reply.send(
+          referenceListBody.parse({
+            references: listReferences(
+              {
+                projectStore: dependencies.projectStore,
+                referenceStore: dependencies.referenceStore,
+              },
+              ProjectId.from(request.params.id),
+            ).map(toReferenceBody),
+          }),
+        ),
+    );
+
+    // Navigation scope. Granting and revoking require the admin token;
+    // listing and checking accept either token.
+    const scopePorts = {
+      projectStore: dependencies.projectStore,
+      scopeGrantStore: dependencies.scopeGrantStore,
+      scopeGrantIdSource: dependencies.scopeGrantIdSource,
+      urlParser: dependencies.urlParser,
+      hostResolver: dependencies.hostResolver,
+    };
+
+    projects.post<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/scope/grants",
+      async (request, reply) => {
+        requireAdmin(request.headers.authorization);
+        const projectId = ProjectId.from(request.params.id);
+        const parsed = grantScopeRequest.safeParse(request.body);
+
+        if (!parsed.success) {
+          throw invalidRequest(parsed.error);
+        }
+
+        const grant = await grantScope(scopePorts, {
+          projectId,
+          origin: parsed.data.origin,
+          ...(parsed.data.pathPrefix === undefined
+            ? {}
+            : { pathPrefix: parsed.data.pathPrefix }),
+          allowPrivateNetwork: parsed.data.allowPrivateNetwork ?? false,
+        });
+
+        return reply.code(201).send(toScopeGrantBody(grant));
+      },
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/scope/grants",
+      (request, reply) =>
+        reply.send(
+          scopeGrantListBody.parse({
+            grants: listScopeGrants(
+              scopePorts,
+              ProjectId.from(request.params.id),
+            ).map(toScopeGrantBody),
+          }),
+        ),
+    );
+
+    projects.delete<{ Params: { id: string; grantId: string } }>(
+      "/api/v1/projects/:id/scope/grants/:grantId",
+      (request, reply) => {
+        requireAdmin(request.headers.authorization);
+        revokeScopeGrant(scopePorts, {
+          projectId: ProjectId.from(request.params.id),
+          grantId: ScopeGrantId.from(request.params.grantId),
+        });
+
+        return reply.code(204).send();
+      },
+    );
+
+    projects.post<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/scope/check",
+      async (request, reply) => {
+        const projectId = ProjectId.from(request.params.id);
+        const parsed = checkScopeRequest.safeParse(request.body);
+
+        if (!parsed.success) {
+          throw invalidRequest(parsed.error);
+        }
+
+        const decision = await checkScope(scopePorts, {
+          projectId,
+          url: parsed.data.url,
+        });
+
+        return reply.send(scopeDecisionBody.parse(decision));
+      },
+    );
+
     registered();
   });
 
   return server;
+}
+
+function toScopeGrantBody(grant: ScopeGrant): ScopeGrantBody {
+  return scopeGrantBody.parse({
+    id: grant.id.value,
+    projectId: grant.projectId.value,
+    origin: grant.origin.value,
+    pathPrefix: grant.pathPrefix.value,
+    allowPrivateNetwork: grant.allowPrivateNetwork,
+  });
+}
+
+function toReferenceBody(reference: Reference): ReferenceBody {
+  return referenceBody.parse({
+    id: reference.id.value,
+    projectId: reference.projectId.value,
+    role: reference.role,
+    url: reference.url.value,
+  });
 }
 
 function toBody(project: Project): ProjectBody {

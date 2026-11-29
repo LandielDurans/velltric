@@ -1,0 +1,118 @@
+import { z } from "zod";
+
+/**
+ * Wire contract of the HTTP API, version 1 (`/api/v1`). These shapes are
+ * separate from the domain entities.
+ */
+
+export const projectBody = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+});
+
+export const createProjectRequest = z.strictObject({
+  name: z.string(),
+});
+
+export const projectListBody = z.strictObject({
+  projects: z.array(projectBody),
+});
+
+export const healthBody = z.strictObject({
+  status: z.literal("ok"),
+  instanceId: z.string(),
+  version: z.string(),
+});
+
+export const referenceRole = z.enum(["primary", "complementary"]);
+
+export const referenceBody = z.strictObject({
+  id: z.string(),
+  projectId: z.string(),
+  role: referenceRole,
+  url: z.string(),
+});
+
+export const addReferenceRequest = z.strictObject({
+  url: z.string(),
+  role: referenceRole,
+});
+
+export const referenceListBody = z.strictObject({
+  references: z.array(referenceBody),
+});
+
+export const errorBody = z.strictObject({
+  error: z.strictObject({
+    code: z.string(),
+    message: z.string(),
+    details: z.unknown().optional(),
+  }),
+});
+
+export type ProjectBody = z.infer<typeof projectBody>;
+export type CreateProjectRequest = z.infer<typeof createProjectRequest>;
+export type ProjectListBody = z.infer<typeof projectListBody>;
+export type HealthBody = z.infer<typeof healthBody>;
+export type ErrorBody = z.infer<typeof errorBody>;
+export type ReferenceBody = z.infer<typeof referenceBody>;
+export type AddReferenceRequest = z.infer<typeof addReferenceRequest>;
+export type ReferenceListBody = z.infer<typeof referenceListBody>;
+
+export const scopeGrantBody = z.strictObject({
+  id: z.string(),
+  projectId: z.string(),
+  origin: z.string(),
+  pathPrefix: z.string(),
+  allowPrivateNetwork: z.boolean(),
+});
+
+/**
+ * Grants navigation within an exact origin and path prefix. Requires the admin
+ * token. `pathPrefix` defaults to `/` and `allowPrivateNetwork` to `false`.
+ */
+export const grantScopeRequest = z.strictObject({
+  origin: z.string(),
+  pathPrefix: z.string().optional(),
+  allowPrivateNetwork: z.boolean().optional(),
+});
+
+export const scopeGrantListBody = z.strictObject({
+  grants: z.array(scopeGrantBody),
+});
+
+export const checkScopeRequest = z.strictObject({
+  url: z.string(),
+});
+
+export const scopeDenialReason = z.enum([
+  "invalid_url",
+  "trailing_dot_host",
+  "always_denied_destination",
+  "no_matching_grant",
+  "private_destination_not_granted",
+  "unresolvable_host",
+]);
+
+/**
+ * Decision on one URL. An allowed decision lists the addresses that were
+ * checked; navigation must connect only to them.
+ */
+export const scopeDecisionBody = z.discriminatedUnion("allowed", [
+  z.strictObject({
+    allowed: z.literal(true),
+    reason: z.literal("granted"),
+    addresses: z.array(z.string()),
+  }),
+  z.strictObject({
+    allowed: z.literal(false),
+    reason: scopeDenialReason,
+  }),
+]);
+
+export type ScopeGrantBody = z.infer<typeof scopeGrantBody>;
+export type GrantScopeRequest = z.infer<typeof grantScopeRequest>;
+export type ScopeGrantListBody = z.infer<typeof scopeGrantListBody>;
+export type CheckScopeRequest = z.infer<typeof checkScopeRequest>;
+export type ScopeDenialReason = z.infer<typeof scopeDenialReason>;
+export type ScopeDecisionBody = z.infer<typeof scopeDecisionBody>;

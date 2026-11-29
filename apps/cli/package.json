@@ -1,0 +1,29 @@
+{
+  "name": "@velltric/cli",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Velltric command-line interface, a client of the local daemon.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "bin": {
+    "velltric": "./dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --project tsconfig.json"
+  },
+  "dependencies": {
+    "@velltric/client": "workspace:*",
+    "@velltric/contracts": "workspace:*",
+    "commander": "15.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "typescript": "catalog:",
+    "vitest": "5.1.2"
+  }
+}

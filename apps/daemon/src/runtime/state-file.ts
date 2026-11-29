@@ -2,22 +2,15 @@ import { randomBytes } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { z } from "zod";
+import {
+  type DaemonAdminState,
+  daemonAdminStateSchema,
+  type DaemonState,
+  daemonStateSchema,
+} from "@velltric/contracts";
+import { dataFiles } from "@velltric/client/node";
 
-import { dataFiles } from "./data-directory.js";
-
-/** Content of `daemon.json`, schema version 1. */
-export const daemonStateSchema = z.strictObject({
-  schemaVersion: z.literal(1),
-  instanceId: z.string().min(1),
-  pid: z.number().int().positive(),
-  port: z.number().int().min(1).max(65535),
-  token: z.string().min(1),
-  startedAt: z.iso.datetime(),
-  version: z.string().min(1),
-});
-
-export type DaemonState = z.infer<typeof daemonStateSchema>;
+export type { DaemonAdminState, DaemonState };
 
 /** File mode used on Linux. Windows ignores it and relies on the profile ACL. */
 const privateFileMode = 0o600;
@@ -31,14 +24,33 @@ export async function writeDaemonState(
   dataDirectory: string,
   state: DaemonState,
 ): Promise<void> {
-  const target = join(dataDirectory, dataFiles.state);
+  await writePrivateJson(dataDirectory, dataFiles.state, state);
+}
+
+/**
+ * Writes `daemon-admin.json` atomically and readable by its owner only on
+ * Linux, like `daemon.json`. It holds the admin token.
+ */
+export async function writeDaemonAdminState(
+  dataDirectory: string,
+  state: DaemonAdminState,
+): Promise<void> {
+  await writePrivateJson(dataDirectory, dataFiles.adminState, state);
+}
+
+async function writePrivateJson(
+  dataDirectory: string,
+  fileName: string,
+  content: unknown,
+): Promise<void> {
+  const target = join(dataDirectory, fileName);
   const temporary = join(
     dataDirectory,
-    `.${dataFiles.state}.${randomBytes(6).toString("hex")}.tmp`,
+    `.${fileName}.${randomBytes(6).toString("hex")}.tmp`,
   );
 
   try {
-    await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
+    await writeFile(temporary, `${JSON.stringify(content, null, 2)}\n`, {
       flag: "wx",
       mode: privateFileMode,
     });
@@ -80,7 +92,38 @@ export async function removeDaemonStateOf(
   dataDirectory: string,
   instanceId: string,
 ): Promise<void> {
-  const path = join(dataDirectory, dataFiles.state);
+  await removeFileOf(dataDirectory, dataFiles.state, instanceId, (content) => {
+    const parsed = daemonStateSchema.safeParse(content);
+    return parsed.success ? parsed.data.instanceId : undefined;
+  });
+}
+
+/**
+ * Removes `daemon-admin.json` if it records the given instance, or if it is
+ * not valid. One written by another instance is left alone.
+ */
+export async function removeDaemonAdminStateOf(
+  dataDirectory: string,
+  instanceId: string,
+): Promise<void> {
+  await removeFileOf(
+    dataDirectory,
+    dataFiles.adminState,
+    instanceId,
+    (content) => {
+      const parsed = daemonAdminStateSchema.safeParse(content);
+      return parsed.success ? parsed.data.instanceId : undefined;
+    },
+  );
+}
+
+async function removeFileOf(
+  dataDirectory: string,
+  fileName: string,
+  instanceId: string,
+  ownerOf: (content: unknown) => string | undefined,
+): Promise<void> {
+  const path = join(dataDirectory, fileName);
   let text: string;
 
   try {
@@ -93,9 +136,9 @@ export async function removeDaemonStateOf(
     throw error;
   }
 
-  const parsed = daemonStateSchema.safeParse(parseJson(text));
+  const owner = ownerOf(parseJson(text));
 
-  if (!parsed.success || parsed.data.instanceId === instanceId) {
+  if (owner === undefined || owner === instanceId) {
     await rm(path, { force: true });
   }
 }

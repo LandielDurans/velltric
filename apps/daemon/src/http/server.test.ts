@@ -1,12 +1,16 @@
 import {
+  type HostResolver,
   type Project,
   ProjectId,
   type ProjectIdSource,
   type ProjectStore,
 } from "@velltric/core";
 import {
-  SqliteProjectStore,
+  RandomUuidV7ReferenceIdSource,
+  RandomUuidV7ScopeGrantIdSource,
+  SqliteWorkspaceDatabase,
   StoredProjectIntegrityError,
+  WhatwgUrlParser,
 } from "@velltric/infrastructure";
 import { connect } from "node:net";
 
@@ -16,6 +20,20 @@ import { afterEach, describe, expect, it } from "vitest";
 import { bodyLimit, buildServer } from "./server.js";
 
 const token = "test-token-0123456789abcdefghijklmnopqrstuv";
+const adminToken = "admin-token-0123456789abcdefghijklmnopqrs";
+
+/** Resolves names from a fixed table, without a network. */
+const fakeDns: HostResolver = {
+  resolve: (name) =>
+    Promise.resolve(
+      (
+        {
+          "app.example": ["93.184.216.34"],
+          "intranet.example": ["10.0.0.5"],
+        } as Record<string, string[] | undefined>
+      )[name] ?? [],
+    ),
+};
 const port = 43210;
 const host = `127.0.0.1:${String(port)}`;
 const firstId = "01890000-0000-7000-8000-000000000001";
@@ -51,18 +69,20 @@ function serverWith(
     projectIdSource?: ProjectIdSource;
   } = {},
 ): FastifyInstance {
-  let projectStore = options.projectStore;
-
-  if (projectStore === undefined) {
-    const store = SqliteProjectStore.open(":memory:");
-    openHandles.push(store);
-    projectStore = store;
-  }
+  const database = SqliteWorkspaceDatabase.open(":memory:");
+  openHandles.push(database);
 
   const server = buildServer({
-    projectStore,
+    projectStore: options.projectStore ?? database.projects,
     projectIdSource: options.projectIdSource ?? idsInOrder(firstId, secondId),
+    referenceStore: database.references,
+    referenceIdSource: new RandomUuidV7ReferenceIdSource(),
+    urlParser: new WhatwgUrlParser(),
+    scopeGrantStore: database.scopeGrants,
+    scopeGrantIdSource: new RandomUuidV7ScopeGrantIdSource(),
+    hostResolver: fakeDns,
     token,
+    adminToken,
     instanceId: "instance-under-test",
     version: "0.0.0-test",
     boundPort: () => port,
@@ -73,6 +93,7 @@ function serverWith(
 }
 
 const authorized = { host, authorization: `Bearer ${token}` };
+const asAdmin = { host, authorization: `Bearer ${adminToken}` };
 
 interface ErrorResponse {
   readonly error: { readonly code: string; readonly message: string };
@@ -212,6 +233,36 @@ describe("projects", () => {
 });
 
 describe("failures detected before routing", () => {
+  it.each([
+    [37, 400, "invalid_project_id"],
+    [100, 400, "invalid_project_id"],
+    [101, 414, "uri_too_long"],
+    [500, 414, "uri_too_long"],
+  ])(
+    "answers a project identifier of %i characters with %i %s",
+    async (length, status, code) => {
+      const id = "a".repeat(length);
+
+      const response = await serverWith().inject({
+        url: `/api/v1/projects/${id}`,
+        headers: authorized,
+      });
+
+      expect(response.statusCode).toBe(status);
+      expect(errorOf(response.body).code).toBe(code);
+      expect(response.body).not.toContain(id);
+    },
+  );
+
+  it("refuses an overlong identifier from a foreign Host with 403", async () => {
+    const response = await serverWith().inject({
+      url: `/api/v1/projects/${"a".repeat(500)}`,
+      headers: { host: "evil.example" },
+    });
+
+    expect(response.statusCode).toBe(403);
+  });
+
   it("refuses a malformed URL from a foreign Host with 403", async () => {
     const response = await serverWith().inject({
       url: "/api/v1/projects/%E0%A4%A",
@@ -235,12 +286,19 @@ describe("failures detected before routing", () => {
   });
 
   it("refuses every request while the bound port is unknown", async () => {
-    const store = SqliteProjectStore.open(":memory:");
-    openHandles.push(store);
+    const database = SqliteWorkspaceDatabase.open(":memory:");
+    openHandles.push(database);
     const server = buildServer({
-      projectStore: store,
+      projectStore: database.projects,
+      referenceStore: database.references,
+      referenceIdSource: new RandomUuidV7ReferenceIdSource(),
+      urlParser: new WhatwgUrlParser(),
       projectIdSource: idsInOrder(firstId),
+      scopeGrantStore: database.scopeGrants,
+      scopeGrantIdSource: new RandomUuidV7ScopeGrantIdSource(),
+      hostResolver: fakeDns,
       token,
+      adminToken,
       instanceId: "instance-under-test",
       version: "0.0.0-test",
       boundPort: () => undefined,
@@ -442,4 +500,548 @@ describe("error mapping", () => {
       });
     },
   );
+});
+
+describe("references", () => {
+  async function withProject(): Promise<{
+    server: FastifyInstance;
+    projectId: string;
+  }> {
+    const server = serverWith();
+    const created = await server.inject({
+      method: "POST",
+      url: "/api/v1/projects",
+      headers: authorized,
+      payload: { name: "Checkout" },
+    });
+    return { server, projectId: created.json<{ id: string }>().id };
+  }
+
+  const add = (server: FastifyInstance, projectId: string, payload: unknown) =>
+    server.inject({
+      method: "POST",
+      url: `/api/v1/projects/${projectId}/references`,
+      headers: authorized,
+      payload: payload as Record<string, unknown>,
+    });
+
+  it("registers references with a normalized URL and lists them", async () => {
+    const { server, projectId } = await withProject();
+
+    const primary = await add(server, projectId, {
+      url: "HTTPS://App.Example.com:443/home",
+      role: "primary",
+    });
+    const complementary = await add(server, projectId, {
+      url: "http://docs.example.com/",
+      role: "complementary",
+    });
+    const listed = await server.inject({
+      url: `/api/v1/projects/${projectId}/references`,
+      headers: authorized,
+    });
+
+    expect(primary.statusCode).toBe(201);
+    expect(primary.json()).toMatchObject({
+      projectId,
+      role: "primary",
+      url: "https://app.example.com/home",
+    });
+    expect(complementary.statusCode).toBe(201);
+    const references = listed.json<{ references: { url: string }[] }>()
+      .references;
+    expect(
+      references.map((reference) => reference.url).toSorted(),
+    ).toStrictEqual([
+      "http://docs.example.com/",
+      "https://app.example.com/home",
+    ]);
+  });
+
+  it("answers 409 for a second primary reference", async () => {
+    const { server, projectId } = await withProject();
+    await add(server, projectId, {
+      url: "https://a.example/",
+      role: "primary",
+    });
+
+    const response = await add(server, projectId, {
+      url: "https://b.example/",
+      role: "primary",
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(errorOf(response.body).code).toBe("primary_reference_exists");
+  });
+
+  it.each([
+    ["a query string", "https://a.example/?token=secret-value"],
+    ["credentials", "https://user:secret-value@a.example/"],
+    ["a fragment", "https://a.example/#secret-value"],
+    ["another scheme", "ftp://a.example/secret-value"],
+    ["text that is not a URL", "secret-value"],
+  ])(
+    "answers 400 invalid_reference_url for %s without echoing it",
+    async (_d, url) => {
+      const { server, projectId } = await withProject();
+
+      const response = await add(server, projectId, {
+        url,
+        role: "complementary",
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(errorOf(response.body).code).toBe("invalid_reference_url");
+      expect(response.body).not.toContain("secret-value");
+    },
+  );
+
+  it.each([
+    ["a missing role", { url: "https://a.example/" }],
+    ["an unknown role", { url: "https://a.example/", role: "secondary" }],
+    [
+      "an extra field",
+      { url: "https://a.example/", role: "primary", scope: "all" },
+    ],
+  ])("answers 400 invalid_request for %s", async (_d, payload) => {
+    const { server, projectId } = await withProject();
+
+    const response = await add(server, projectId, payload);
+
+    expect(response.statusCode).toBe(400);
+    expect(errorOf(response.body).code).toBe("invalid_request");
+  });
+
+  it("answers 404 for references of a missing project", async () => {
+    const server = serverWith();
+
+    const added = await add(server, secondId, {
+      url: "https://a.example/",
+      role: "primary",
+    });
+    const listed = await server.inject({
+      url: `/api/v1/projects/${secondId}/references`,
+      headers: authorized,
+    });
+
+    expect(added.statusCode).toBe(404);
+    expect(errorOf(added.body).code).toBe("project_not_found");
+    expect(listed.statusCode).toBe(404);
+  });
+
+  it("keeps the references of each project apart", async () => {
+    const server = serverWith();
+    const create = async (name: string) =>
+      (
+        await server.inject({
+          method: "POST",
+          url: "/api/v1/projects",
+          headers: authorized,
+          payload: { name },
+        })
+      ).json<{ id: string }>().id;
+    const first = await create("First");
+    const second = await create("Second");
+    await add(server, first, {
+      url: "https://first.example/",
+      role: "primary",
+    });
+
+    const listed = await server.inject({
+      url: `/api/v1/projects/${second}/references`,
+      headers: authorized,
+    });
+
+    expect(listed.json()).toStrictEqual({ references: [] });
+  });
+
+  it("requires the token", async () => {
+    const { server, projectId } = await withProject();
+
+    const response = await server.inject({
+      method: "POST",
+      url: `/api/v1/projects/${projectId}/references`,
+      headers: { host },
+      payload: { url: "https://a.example/", role: "primary" },
+    });
+
+    expect(response.statusCode).toBe(401);
+  });
+});
+
+describe("scope", () => {
+  async function withProject(): Promise<{
+    server: FastifyInstance;
+    projectId: string;
+  }> {
+    const server = serverWith();
+    const created = await server.inject({
+      method: "POST",
+      url: "/api/v1/projects",
+      headers: authorized,
+      payload: { name: "Checkout" },
+    });
+    return { server, projectId: created.json<{ id: string }>().id };
+  }
+
+  const grant = (
+    server: FastifyInstance,
+    projectId: string,
+    payload: unknown,
+    headers: Record<string, string> = asAdmin,
+  ) =>
+    server.inject({
+      method: "POST",
+      url: `/api/v1/projects/${projectId}/scope/grants`,
+      headers,
+      payload: payload as Record<string, unknown>,
+    });
+
+  const check = (
+    server: FastifyInstance,
+    projectId: string,
+    url: string,
+    headers: Record<string, string> = authorized,
+  ) =>
+    server.inject({
+      method: "POST",
+      url: `/api/v1/projects/${projectId}/scope/check`,
+      headers,
+      payload: { url },
+    });
+
+  const list = (
+    server: FastifyInstance,
+    projectId: string,
+    headers: Record<string, string> = authorized,
+  ) =>
+    server.inject({
+      url: `/api/v1/projects/${projectId}/scope/grants`,
+      headers,
+    });
+
+  const revoke = (
+    server: FastifyInstance,
+    projectId: string,
+    grantId: string,
+    headers: Record<string, string> = asAdmin,
+  ) =>
+    server.inject({
+      method: "DELETE",
+      url: `/api/v1/projects/${projectId}/scope/grants/${grantId}`,
+      headers,
+    });
+
+  it("grants a normalized origin with the admin token and lists it with either token", async () => {
+    const { server, projectId } = await withProject();
+
+    const created = await grant(server, projectId, {
+      origin: "HTTPS://App.Example:443",
+      pathPrefix: "/app/",
+    });
+
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({
+      projectId,
+      origin: "https://app.example",
+      pathPrefix: "/app",
+      allowPrivateNetwork: false,
+    });
+    for (const headers of [authorized, asAdmin]) {
+      const listed = await list(server, projectId, headers);
+      expect(listed.statusCode).toBe(200);
+      expect(listed.json()).toStrictEqual({ grants: [created.json()] });
+    }
+  });
+
+  it("refuses to grant or revoke with the ordinary token", async () => {
+    const { server, projectId } = await withProject();
+    const created = await grant(server, projectId, {
+      origin: "https://app.example",
+    });
+    const grantId = created.json<{ id: string }>().id;
+
+    const refusedGrant = await grant(
+      server,
+      projectId,
+      { origin: "https://app.example", pathPrefix: "/other" },
+      authorized,
+    );
+    const refusedRevoke = await revoke(server, projectId, grantId, authorized);
+
+    for (const response of [refusedGrant, refusedRevoke]) {
+      expect(response.statusCode).toBe(403);
+      expect(errorOf(response.body).code).toBe("admin_token_required");
+    }
+    expect((await list(server, projectId)).json()).toStrictEqual({
+      grants: [created.json()],
+    });
+  });
+
+  it.each([
+    ["no token", { host }],
+    ["a wrong token", { host, authorization: "Bearer wrong" }],
+  ])("answers 401 to scope routes with %s", async (_description, headers) => {
+    const { server, projectId } = await withProject();
+
+    const responses = [
+      await grant(
+        server,
+        projectId,
+        { origin: "https://app.example" },
+        headers,
+      ),
+      await list(server, projectId, headers),
+      await check(server, projectId, "https://app.example/", headers),
+    ];
+
+    expect(responses.map((response) => response.statusCode)).toStrictEqual([
+      401, 401, 401,
+    ]);
+  });
+
+  it("checks URLs with either token and returns the checked addresses", async () => {
+    const { server, projectId } = await withProject();
+    await grant(server, projectId, {
+      origin: "https://app.example",
+      pathPrefix: "/app",
+    });
+
+    const allowed = await check(
+      server,
+      projectId,
+      "https://app.example/app/x?q=1",
+    );
+    const asAdminToo = await check(
+      server,
+      projectId,
+      "https://app.example/app",
+      asAdmin,
+    );
+
+    expect(allowed.statusCode).toBe(200);
+    expect(allowed.json()).toStrictEqual({
+      allowed: true,
+      reason: "granted",
+      addresses: ["93.184.216.34"],
+    });
+    expect(asAdminToo.json<{ allowed: boolean }>().allowed).toBe(true);
+  });
+
+  it.each([
+    ["https://app.example/apples", "no_matching_grant"],
+    ["http://app.example/app", "no_matching_grant"],
+    ["https://app.example./app", "trailing_dot_host"],
+    ["http://169.254.169.254/latest", "always_denied_destination"],
+    ["not a url", "invalid_url"],
+  ])("denies %s as %s", async (url, reason) => {
+    const { server, projectId } = await withProject();
+    await grant(server, projectId, {
+      origin: "https://app.example",
+      pathPrefix: "/app",
+    });
+
+    const response = await check(server, projectId, url);
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toStrictEqual({ allowed: false, reason });
+  });
+
+  it.each([
+    [{ origin: "http://169.254.169.254" }, "always_denied_destination"],
+    [{ origin: "http://127.0.0.1:3000" }, "private_network_not_allowed"],
+    [{ origin: "https://intranet.example" }, "private_network_not_allowed"],
+    [{ origin: "https://nowhere.example" }, "unresolvable_host"],
+    [{ origin: "https://app.example/path-secret" }, "invalid_scope_origin"],
+    [
+      { origin: "https://app.example", pathPrefix: "/a/../b" },
+      "invalid_scope_path_prefix",
+    ],
+    [
+      { origin: "https://app.example", allowPrivateNetwork: "yes" },
+      "invalid_request",
+    ],
+    [{ origin: "https://app.example", wildcard: true }, "invalid_request"],
+  ])("refuses the grant %j with 400 %s", async (payload, code) => {
+    const { server, projectId } = await withProject();
+
+    const response = await grant(server, projectId, payload);
+
+    expect(response.statusCode).toBe(400);
+    expect(errorOf(response.body).code).toBe(code);
+    expect(response.body).not.toContain("secret");
+    expect(response.body).not.toContain("169.254");
+    expect((await list(server, projectId)).json()).toStrictEqual({
+      grants: [],
+    });
+  });
+
+  it.each([
+    ["http://0x7f.1:3000/", true],
+    ["http://2130706433:3000/x", true],
+    ["http://127.1:3000/", true],
+    ["http://127.0.0.1.:3000/", true],
+    ["http://[::ffff:127.0.0.1]:3000/", false],
+  ])(
+    "decides other notations of a granted loopback literal as the parser normalizes them: %s",
+    async (url, allowed) => {
+      const { server, projectId } = await withProject();
+      await grant(server, projectId, {
+        origin: "http://127.0.0.1:3000",
+        allowPrivateNetwork: true,
+      });
+
+      const decision = (await check(server, projectId, url)).json<{
+        allowed: boolean;
+        addresses?: string[];
+      }>();
+
+      expect(decision.allowed).toBe(allowed);
+      if (allowed) {
+        expect(decision.addresses).toStrictEqual(["127.0.0.1"]);
+      }
+    },
+  );
+
+  it.each([
+    "http://[::ffff:169.254.169.254]/",
+    "http://169.254.169.254./",
+    "http://0xa9fea9fe/",
+    "http://[::ffff:0:a9fe:a9fe]/",
+  ])("denies the metadata address written as %s", async (url) => {
+    const { server, projectId } = await withProject();
+
+    expect((await check(server, projectId, url)).json()).toStrictEqual({
+      allowed: false,
+      reason: "always_denied_destination",
+    });
+  });
+
+  it.each([
+    "https://app.example/app/..;/admin",
+    "https://app.example/app/..%2fadmin",
+    "https://app.example/app/%2E%2E%2Fadmin",
+    "https://app.example/app/..%5cadmin",
+    "https://app.example/app/%2e%2e/admin",
+    "https://app.example/app\\..\\admin",
+  ])("keeps %s outside the prefix /app", async (url) => {
+    const { server, projectId } = await withProject();
+    await grant(server, projectId, {
+      origin: "https://app.example",
+      pathPrefix: "/app",
+    });
+
+    expect((await check(server, projectId, url)).json()).toStrictEqual({
+      allowed: false,
+      reason: "no_matching_grant",
+    });
+  });
+
+  it.each([
+    "https://app.example/x/..",
+    "  https://app.example",
+    "http://127.0.0.1./",
+    "https://app.example\\",
+  ])("refuses the grant text %j", async (origin) => {
+    const { server, projectId } = await withProject();
+
+    const response = await grant(server, projectId, {
+      origin,
+      allowPrivateNetwork: true,
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(errorOf(response.body).code).toBe("invalid_scope_origin");
+  });
+
+  it("grants private destinations with allowPrivateNetwork", async () => {
+    const { server, projectId } = await withProject();
+
+    const response = await grant(server, projectId, {
+      origin: "http://localhost:5173",
+      allowPrivateNetwork: true,
+    });
+
+    expect(response.statusCode).toBe(201);
+    expect(
+      (await check(server, projectId, "http://localhost:5173/")).json(),
+    ).toStrictEqual({
+      allowed: true,
+      reason: "granted",
+      addresses: ["127.0.0.1", "::1"],
+    });
+  });
+
+  it("answers 409 for an identical grant", async () => {
+    const { server, projectId } = await withProject();
+    await grant(server, projectId, { origin: "https://app.example" });
+
+    const response = await grant(server, projectId, {
+      origin: "https://app.example/",
+      pathPrefix: "/",
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(errorOf(response.body).code).toBe("scope_grant_exists");
+  });
+
+  it("revokes a grant, after which the URL is denied", async () => {
+    const { server, projectId } = await withProject();
+    const created = await grant(server, projectId, {
+      origin: "https://app.example",
+    });
+    const grantId = created.json<{ id: string }>().id;
+
+    const revoked = await revoke(server, projectId, grantId);
+    const again = await revoke(server, projectId, grantId);
+
+    expect(revoked.statusCode).toBe(204);
+    expect(revoked.body).toBe("");
+    expect(again.statusCode).toBe(404);
+    expect(errorOf(again.body).code).toBe("scope_grant_not_found");
+    expect(
+      (await check(server, projectId, "https://app.example/")).json(),
+    ).toStrictEqual({ allowed: false, reason: "no_matching_grant" });
+  });
+
+  it("keeps grants of each project apart", async () => {
+    const { server, projectId } = await withProject();
+    const other = (
+      await server.inject({
+        method: "POST",
+        url: "/api/v1/projects",
+        headers: authorized,
+        payload: { name: "Other" },
+      })
+    ).json<{ id: string }>().id;
+    const created = await grant(server, projectId, {
+      origin: "https://app.example",
+    });
+
+    expect(
+      (await check(server, other, "https://app.example/")).json(),
+    ).toStrictEqual({
+      allowed: false,
+      reason: "no_matching_grant",
+    });
+    expect(
+      (await revoke(server, other, created.json<{ id: string }>().id))
+        .statusCode,
+    ).toBe(404);
+    expect(
+      (await list(server, projectId)).json<{ grants: unknown[] }>().grants,
+    ).toHaveLength(1);
+  });
+
+  it("answers 400 for an invalid grant identifier and 404 for a missing project", async () => {
+    const { server, projectId } = await withProject();
+
+    const invalid = await revoke(server, projectId, "not-a-grant-id");
+    const missing = await check(server, secondId, "https://app.example/");
+
+    expect(invalid.statusCode).toBe(400);
+    expect(errorOf(invalid.body).code).toBe("invalid_scope_grant_id");
+    expect(missing.statusCode).toBe(404);
+    expect(errorOf(missing.body).code).toBe("project_not_found");
+  });
 });

@@ -4,12 +4,16 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 
 import {
+  NodeDnsHostResolver,
   RandomUuidV7ProjectIdSource,
-  SqliteProjectStore,
+  RandomUuidV7ReferenceIdSource,
+  RandomUuidV7ScopeGrantIdSource,
+  SqliteWorkspaceDatabase,
+  WhatwgUrlParser,
 } from "@velltric/infrastructure";
 
 import { buildServer } from "./http/server.js";
-import { dataFiles } from "./runtime/data-directory.js";
+import { dataFiles } from "@velltric/client/node";
 import {
   acquireInstanceLock,
   DaemonAlreadyRunningError,
@@ -18,14 +22,22 @@ import {
   type LockRecord,
   releaseInstanceLock,
 } from "./runtime/instance-lock.js";
-import { removeDaemonStateOf, writeDaemonState } from "./runtime/state-file.js";
+import {
+  removeDaemonAdminStateOf,
+  removeDaemonStateOf,
+  writeDaemonAdminState,
+  writeDaemonState,
+} from "./runtime/state-file.js";
 
 export interface RunningDaemon {
   /** Address the server is bound to; always `127.0.0.1`. */
   readonly address: string;
   readonly port: number;
   readonly instanceId: string;
-  /** Closes the server and the store, then removes the state and lock files. */
+  /**
+   * Closes the server and the store, then removes the state, admin and lock
+   * files.
+   */
   stop(): Promise<void>;
 }
 
@@ -83,18 +95,28 @@ export async function startDaemon(
   };
 
   try {
-    const projectStore = SqliteProjectStore.open(
+    const database = SqliteWorkspaceDatabase.open(
       join(dataDirectory, dataFiles.database),
     );
     cleanups.push(() => {
-      projectStore.close();
+      database.close();
     });
 
     const token = randomBytes(32).toString("base64url");
+    // A separate credential, new at every start, is required to grant or
+    // revoke navigation scope. Only clients run by a person read it.
+    const adminToken = randomBytes(32).toString("base64url");
     const server = buildServer({
-      projectStore,
+      projectStore: database.projects,
       projectIdSource: new RandomUuidV7ProjectIdSource(),
+      referenceStore: database.references,
+      referenceIdSource: new RandomUuidV7ReferenceIdSource(),
+      urlParser: new WhatwgUrlParser(),
+      scopeGrantStore: database.scopeGrants,
+      scopeGrantIdSource: new RandomUuidV7ScopeGrantIdSource(),
+      hostResolver: new NodeDnsHostResolver(),
       token,
+      adminToken,
       instanceId: lock.instanceId,
       version: options.version,
       boundPort: () => {
@@ -114,6 +136,17 @@ export async function startDaemon(
     if (!(await holdsInstanceLock(dataDirectory, lock))) {
       throw new DaemonAlreadyRunningError();
     }
+
+    // The admin file is written first, so it is in place whenever daemon.json
+    // announces the instance.
+    cleanups.push(() =>
+      removeDaemonAdminStateOf(dataDirectory, lock.instanceId),
+    );
+    await writeDaemonAdminState(dataDirectory, {
+      schemaVersion: 1,
+      instanceId: lock.instanceId,
+      adminToken,
+    });
 
     cleanups.push(() => removeDaemonStateOf(dataDirectory, lock.instanceId));
     await writeDaemonState(dataDirectory, {

@@ -72,10 +72,60 @@ The Workspace module owns the ports its use cases need. They are expressed only 
 ### Known limitations
 
 - The use cases perform no authorization. They are not exposed through any transport and must not be until authorization exists.
-- The ports are implemented in `@velltric/infrastructure`: `SqliteProjectStore` and `RandomUuidV7ProjectIdSource`. The core does not depend on that package.
+- The ports are implemented in `@velltric/infrastructure` (`SqliteWorkspaceDatabase`, the identifier sources and `WhatwgUrlParser`). The core does not depend on that package.
 - Nothing wires the use cases to those implementations yet.
-- Ports and use cases are synchronous, because the SQLite driver chosen in ADR-008 is synchronous.
+- Ports and use cases are synchronous, because the SQLite driver chosen in ADR-008 is synchronous. The exceptions are `HostResolver`, which resolves names, and the `grantScope` and `checkScope` use cases that use it.
 - Listing is unbounded: it returns every stored project.
+
+## Workspace: references
+
+A `Reference` is an application observed for a project: its entry URL and its role. Registering one records what will be observed. It grants no navigation scope and never contacts the URL.
+
+- `ReferenceId` has the same rules as `ProjectId`: a canonical lowercase UUID version 7, supplied through the `ReferenceIdSource` port.
+- `ReferenceRole` is `primary` or `complementary`. A project has at most one primary reference.
+- `ReferenceUrl` must be:
+  - absolute `http` or `https`, with a host;
+  - without user name, password, query string or fragment;
+  - at most 2048 characters long.
+
+  It is normalized (scheme and host in lowercase, default port removed, path kept), and a rejected URL is never echoed in an error message.
+
+- The core has no URL API, so the `UrlParser` port splits text into `UrlParts`, and `ReferenceUrl.from` applies the rules to those parts.
+
+| Use case         | Input                              | Result                                                |
+| ---------------- | ---------------------------------- | ----------------------------------------------------- |
+| `addReference`   | A `ProjectId`, URL text and a role | The new reference                                     |
+| `listReferences` | A `ProjectId`                      | That project's references only, in no specified order |
+
+- **Missing project:** both use cases fail with `ProjectNotFoundError`.
+- **Second primary reference:** fails with `PrimaryReferenceExistsError`, raised by the `ReferenceStore` as one step with the insertion.
+- **Duplicate identifier:** fails with `DuplicateReferenceIdError`.
+
+The URL is validated first, so an invalid URL has no effect. The contracts of `ReferenceStore`, `ReferenceIdSource` and `UrlParser` are documented next to their definitions.
+
+## Workspace: authorized scope
+
+A `ScopeGrant` authorizes navigation, for one project, within one exact origin and path prefix. Nothing is reachable without a grant. The rules are recorded in ADR-012.
+
+- `ScopeGrantId` has the same rules as `ProjectId`, supplied through the `ScopeGrantIdSource` port.
+- `ScopeOrigin` is scheme (`http` or `https`), host and port, normalized like reference URLs. A grant's origin text may have no path other than `/`, no credentials, query string or fragment, no whitespace or backslash, and no trailing dot in the host, checked on the text as written. There are no wildcards.
+- `ScopePathPrefix` starts with `/`, is made of URL path characters and percent escapes, has no empty, `.` or `..` segment, and loses a trailing slash. It covers a path on segment boundaries: `/app` covers `/app` and `/app/x`, not `/apples`. Below a prefix other than `/`, a path with an ambiguous segment (`%2F`, `%5C`, a backslash, or `.` or `..` hidden behind percent-encoding or a `;` parameter) is never covered, and a prefix with such a segment is refused.
+- `classifyHost` and `classifyAddress` sort destinations into `public`, `private` (allowed only by a grant with `allowPrivateNetwork`) and `always_denied` (never allowed). IPv6 forms that embed an IPv4 address take its class.
+
+| Use case           | Input                                                     | Result                                |
+| ------------------ | --------------------------------------------------------- | ------------------------------------- |
+| `grantScope`       | A `ProjectId`, origin text, optional prefix, private flag | The new grant                         |
+| `listScopeGrants`  | A `ProjectId`                                             | That project's grants only, unordered |
+| `revokeScopeGrant` | A `ProjectId` and a `ScopeGrantId`                        | Nothing; the grant is deleted         |
+| `checkScope`       | A `ProjectId` and URL text                                | A `ScopeDecision`                     |
+
+- **Granting** validates the origin and prefix, checks the project, then applies the destination policy: an always-denied destination, a private one without the flag, or a name that does not resolve fail with `ScopeGrantRefusedError`, whose `reason` is `always_denied_destination`, `private_network_not_allowed` or `unresolvable_host`. An identical grant fails with `ScopeGrantExistsError`.
+- **Revoking** a grant that is not in the project fails with `ScopeGrantNotFoundError`.
+- **Checking** returns `{ allowed: true, reason: "granted", addresses }` or `{ allowed: false, reason }`. It denies, in this order, an invalid URL, a trailing dot, an always-denied literal, a URL no grant covers, and a destination that no covering grant allows. The order of the grants never matters. The query string and fragment are ignored.
+- **Resolution.** A host that is not an IP literal or a `localhost` name is resolved through the `HostResolver` port, only after a grant matches when checking. Every resolved address must be allowed; an answer that is not an address is never allowed. The returned addresses are those checked (loopback for `localhost` names), so navigation can connect only to them.
+- A missing project fails with `ProjectNotFoundError`. No error message repeats a URL or origin.
+
+The use cases cannot tell who calls them. Only the daemon's admin credential and the CLI's confirmation keep agents from granting scope; see ADR-012 for the residual risks.
 
 ## Provisional choices
 
@@ -89,4 +139,4 @@ These are internal modeling choices made to keep the slice usable. They are not 
 | Package name `@velltric/core`, private and unpublished                                                           | Package publishing names (ADR-015)  |
 | Module-first folder layout                                                                                       | Detailed dependency graph (ADR-002) |
 
-Not implemented in this package: identifier generation, persistence, authorization, use cases for renaming, deleting or archiving projects, references, authorized scope, sessions, configuration and any public API representation.
+Not implemented in this package: identifier generation, persistence, use cases for renaming, deleting or archiving projects, sessions, navigation, configuration and any public API representation.

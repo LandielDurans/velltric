@@ -1,0 +1,355 @@
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  DaemonUnreachableError,
+  InvalidResponseError,
+  VelltricApiError,
+} from "./client-errors.js";
+import { VelltricClient } from "./velltric-client.js";
+
+const token = "client-test-token-0123456789";
+
+interface Recorded {
+  method: string | undefined;
+  url: string | undefined;
+  authorization: string | undefined;
+  contentType: string | undefined;
+  body: string;
+}
+
+const servers: Server[] = [];
+
+afterEach(async () => {
+  for (const server of servers.splice(0)) {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+/** Starts a server that answers every request with the given status and body. */
+async function serve(
+  status: number,
+  body: string,
+): Promise<{ client: VelltricClient; requests: Recorded[]; port: number }> {
+  const requests: Recorded[] = [];
+  const server = createServer((request: IncomingMessage, response) => {
+    let received = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk: string) => {
+      received += chunk;
+    });
+    request.on("end", () => {
+      requests.push({
+        method: request.method,
+        url: request.url,
+        authorization: request.headers.authorization,
+        contentType: request.headers["content-type"],
+        body: received,
+      });
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(body);
+    });
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+
+  return {
+    client: new VelltricClient({
+      baseUrl: `http://127.0.0.1:${String(port)}/api/v1/`,
+      token,
+    }),
+    requests,
+    port,
+  };
+}
+
+async function failureOf(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("Expected the request to fail.");
+}
+
+describe("VelltricClient", () => {
+  it("creates a project with a JSON body and the bearer token", async () => {
+    const { client, requests } = await serve(
+      201,
+      JSON.stringify({ id: "p1", name: "Demo" }),
+    );
+
+    expect(await client.createProject("Demo")).toStrictEqual({
+      id: "p1",
+      name: "Demo",
+    });
+    expect(requests).toStrictEqual([
+      {
+        method: "POST",
+        url: "/api/v1/projects",
+        authorization: `Bearer ${token}`,
+        contentType: "application/json",
+        body: JSON.stringify({ name: "Demo" }),
+      },
+    ]);
+  });
+
+  it("lists projects, reads health and gets a project by an encoded identifier", async () => {
+    const listing = await serve(200, JSON.stringify({ projects: [] }));
+    expect(await listing.client.listProjects()).toStrictEqual({ projects: [] });
+
+    const health = await serve(
+      200,
+      JSON.stringify({ status: "ok", instanceId: "i", version: "v" }),
+    );
+    expect((await health.client.health()).instanceId).toBe("i");
+    expect(health.requests[0]?.url).toBe("/api/v1/health");
+
+    const project = await serve(200, JSON.stringify({ id: "a/b", name: "x" }));
+    await project.client.getProject("a/b");
+    expect(project.requests[0]?.url).toBe("/api/v1/projects/a%2Fb");
+  });
+
+  it("adds and lists references of a URL-encoded project", async () => {
+    const reference = {
+      id: "r1",
+      projectId: "a/b",
+      role: "primary",
+      url: "https://a.example/",
+    };
+    const added = await serve(201, JSON.stringify(reference));
+    expect(
+      await added.client.addReference("a/b", {
+        url: "https://a.example/",
+        role: "primary",
+      }),
+    ).toStrictEqual(reference);
+    expect(added.requests[0]).toMatchObject({
+      method: "POST",
+      url: "/api/v1/projects/a%2Fb/references",
+      body: JSON.stringify({ url: "https://a.example/", role: "primary" }),
+    });
+
+    const listed = await serve(
+      200,
+      JSON.stringify({ references: [reference] }),
+    );
+    expect(await listed.client.listReferences("a/b")).toStrictEqual({
+      references: [reference],
+    });
+    expect(listed.requests[0]).toMatchObject({
+      method: "GET",
+      url: "/api/v1/projects/a%2Fb/references",
+    });
+  });
+
+  it("grants, lists, revokes and checks scope of a URL-encoded project", async () => {
+    const grant = {
+      id: "g1",
+      projectId: "a/b",
+      origin: "https://a.example",
+      pathPrefix: "/app",
+      allowPrivateNetwork: false,
+    };
+    const granted = await serve(201, JSON.stringify(grant));
+    expect(
+      await granted.client.grantScope("a/b", {
+        origin: "https://a.example",
+        pathPrefix: "/app",
+        allowPrivateNetwork: false,
+      }),
+    ).toStrictEqual(grant);
+    expect(granted.requests[0]).toMatchObject({
+      method: "POST",
+      url: "/api/v1/projects/a%2Fb/scope/grants",
+      body: JSON.stringify({
+        origin: "https://a.example",
+        pathPrefix: "/app",
+        allowPrivateNetwork: false,
+      }),
+    });
+
+    const minimal = await serve(201, JSON.stringify(grant));
+    await minimal.client.grantScope("p", { origin: "https://a.example" });
+    expect(minimal.requests[0]?.body).toBe(
+      JSON.stringify({ origin: "https://a.example" }),
+    );
+
+    const listed = await serve(200, JSON.stringify({ grants: [grant] }));
+    expect(await listed.client.listScopeGrants("a/b")).toStrictEqual({
+      grants: [grant],
+    });
+    expect(listed.requests[0]).toMatchObject({
+      method: "GET",
+      url: "/api/v1/projects/a%2Fb/scope/grants",
+    });
+
+    const revoked = await serve(204, "");
+    await revoked.client.revokeScopeGrant("a/b", "g/1");
+    expect(revoked.requests[0]).toMatchObject({
+      method: "DELETE",
+      url: "/api/v1/projects/a%2Fb/scope/grants/g%2F1",
+      contentType: undefined,
+      body: "",
+    });
+
+    const decision = {
+      allowed: true,
+      reason: "granted",
+      addresses: ["1.1.1.1"],
+    };
+    const checked = await serve(200, JSON.stringify(decision));
+    expect(
+      await checked.client.checkScope("a/b", "https://a.example/x"),
+    ).toStrictEqual(decision);
+    expect(checked.requests[0]).toMatchObject({
+      method: "POST",
+      url: "/api/v1/projects/a%2Fb/scope/check",
+      body: JSON.stringify({ url: "https://a.example/x" }),
+    });
+  });
+
+  it("refuses a revocation answered with anything but 204", async () => {
+    const { client } = await serve(200, JSON.stringify({ revoked: true }));
+
+    expect(await failureOf(client.revokeScopeGrant("p", "g"))).toBeInstanceOf(
+      InvalidResponseError,
+    );
+  });
+
+  it("refuses a 204 answer to a request that expects a body", async () => {
+    const { client } = await serve(204, "");
+
+    expect(await failureOf(client.listScopeGrants("p"))).toBeInstanceOf(
+      InvalidResponseError,
+    );
+  });
+
+  it("refuses a decision that allows without addresses", async () => {
+    const { client } = await serve(
+      200,
+      JSON.stringify({ allowed: true, reason: "granted" }),
+    );
+
+    expect(await failureOf(client.checkScope("p", "u"))).toBeInstanceOf(
+      InvalidResponseError,
+    );
+  });
+
+  it("rejects a reference body with an unknown role", async () => {
+    const { client } = await serve(
+      201,
+      JSON.stringify({
+        id: "r1",
+        projectId: "p",
+        role: "secondary",
+        url: "https://a.example/",
+      }),
+    );
+
+    expect(
+      await failureOf(
+        client.addReference("p", {
+          url: "https://a.example/",
+          role: "primary",
+        }),
+      ),
+    ).toBeInstanceOf(InvalidResponseError);
+  });
+
+  it.each([400, 401, 403, 404, 409, 413, 415, 431, 500])(
+    "turns a %i error body into VelltricApiError",
+    async (status) => {
+      const { client } = await serve(
+        status,
+        JSON.stringify({
+          error: {
+            code: "some_code",
+            message: "Some message.",
+            details: { a: 1 },
+          },
+        }),
+      );
+
+      const error = await failureOf(client.listProjects());
+
+      expect(error).toBeInstanceOf(VelltricApiError);
+      expect(error).toMatchObject({
+        status,
+        code: "some_code",
+        message: "Some message.",
+        details: { a: 1 },
+      });
+    },
+  );
+
+  it.each([
+    [
+      "a success body that breaks the contract",
+      200,
+      JSON.stringify({ projects: "x" }),
+    ],
+    [
+      "an error body that breaks the contract",
+      404,
+      JSON.stringify({ message: "x" }),
+    ],
+    ["a body that is not JSON", 200, "not json"],
+  ])("rejects %s", async (_description, status, body) => {
+    const { client } = await serve(status, body);
+
+    const error = await failureOf(client.listProjects());
+
+    expect(error).toBeInstanceOf(InvalidResponseError);
+    expect(error).toHaveProperty("status", status);
+  });
+
+  it("reports an unreachable daemon without the token", async () => {
+    const { port } = await serve(200, "{}");
+    await new Promise((resolve) => servers.splice(0)[0]?.close(resolve));
+    const client = new VelltricClient({
+      baseUrl: `http://127.0.0.1:${String(port)}/api/v1`,
+      token,
+    });
+
+    const error = await failureOf(client.listProjects());
+
+    expect(error).toBeInstanceOf(DaemonUnreachableError);
+    expect(String(error)).not.toContain(token);
+  });
+
+  it.each(["", "with space", "line\nbreak"])(
+    "refuses the token %j without repeating it",
+    (value) => {
+      const create = () =>
+        new VelltricClient({
+          baseUrl: "http://127.0.0.1:1/api/v1",
+          token: value,
+        });
+
+      expect(create).toThrow(TypeError);
+      expect(create).toThrow(
+        "The token is empty or contains characters that are not allowed in an HTTP header.",
+      );
+    },
+  );
+
+  it("never puts the token in an error message", async () => {
+    const { client } = await serve(
+      401,
+      JSON.stringify({
+        error: {
+          code: "unauthorized",
+          message: "A valid bearer token is required.",
+        },
+      }),
+    );
+
+    const error = await failureOf(client.listProjects());
+
+    expect(String(error)).not.toContain(token);
+  });
+});

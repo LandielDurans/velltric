@@ -1,0 +1,468 @@
+import {
+  DaemonUnreachableError,
+  VelltricApiError,
+  type VelltricClient,
+} from "@velltric/client";
+import {
+  connectToLocalDaemon,
+  connectToLocalDaemonAsAdmin,
+  DaemonNotRunningError,
+  type LocalDaemonConnection,
+} from "@velltric/client/node";
+import { fileURLToPath } from "node:url";
+
+import { Command, CommanderError } from "commander";
+
+import { exitCodes } from "./exit-codes.js";
+import {
+  type Output,
+  projectLine,
+  referenceLine,
+  scopeDecisionLine,
+  scopeGrantLine,
+  statusLine,
+} from "./output.js";
+import { processTerminal, type Terminal } from "./terminal.js";
+
+type Connect = (options: {
+  dataDirectory?: string;
+}) => Promise<LocalDaemonConnection>;
+
+/** What only a person at a terminal may use; replaced in tests. */
+export interface PersonalAccess {
+  /** Connects with the admin token, which may grant or revoke scope. */
+  readonly connectAsAdmin?: Connect;
+  readonly terminal?: Terminal;
+}
+
+/** A person did not confirm, or could not confirm, a scope change. */
+class NotConfirmedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NotConfirmedError";
+  }
+}
+
+interface GlobalOptions {
+  readonly dataDir?: string;
+  readonly json?: boolean;
+}
+
+/**
+ * Runs the `velltric` command with the given arguments (without the node
+ * executable and script path) and returns its exit code.
+ */
+export async function runCli(
+  argv: readonly string[],
+  output: Output,
+  connect: Connect = connectToLocalDaemon,
+  personal: PersonalAccess = {},
+): Promise<number> {
+  let exitCode: number = exitCodes.success;
+  const connectAsAdmin = personal.connectAsAdmin ?? connectToLocalDaemonAsAdmin;
+  const terminal = personal.terminal ?? processTerminal;
+
+  const program = new Command("velltric")
+    .description("Manage Velltric through the local daemon.")
+    .option("--data-dir <path>", "data directory of the daemon")
+    .option("--json", "print the API response as JSON")
+    .exitOverride()
+    .configureOutput({
+      writeOut: (text) => {
+        output.out(text.trimEnd());
+      },
+      writeErr: (text) => {
+        output.error(text.trimEnd());
+      },
+    });
+
+  const withDaemon =
+    (
+      action: (
+        connection: LocalDaemonConnection,
+        options: GlobalOptions,
+        args: readonly string[],
+      ) => Promise<void>,
+      connector: Connect = connect,
+      // Runs before connecting; a confirmation happens here.
+      before: (args: readonly string[]) => Promise<void> = () =>
+        Promise.resolve(),
+    ) =>
+    async (...commandArgs: unknown[]): Promise<void> => {
+      const options = program.opts<GlobalOptions>();
+      const args = commandArgs.filter(
+        (value): value is string => typeof value === "string",
+      );
+      let dataDirectory = options.dataDir;
+      exitCode = await runAction(
+        output,
+        // Resolved lazily: the connection knows the final data directory.
+        () => dataDirectory,
+        async () => {
+          await before(args);
+          const connection = await connector(
+            options.dataDir === undefined
+              ? {}
+              : { dataDirectory: options.dataDir },
+          );
+          dataDirectory = connection.dataDirectory;
+          await action(connection, options, args);
+        },
+      );
+    };
+
+  const print = (
+    options: GlobalOptions,
+    body: unknown,
+    human: () => void,
+  ): void => {
+    if (options.json === true) {
+      output.out(JSON.stringify(body));
+    } else {
+      human();
+    }
+  };
+
+  program
+    .command("status")
+    .description("show whether the daemon is running")
+    .action(
+      withDaemon(async ({ client, port }, options) => {
+        const health = await client.health();
+        print(options, health, () => {
+          output.out(statusLine(health, port));
+        });
+      }),
+    );
+
+  const project = program.command("project").description("manage projects");
+
+  project
+    .command("create")
+    .argument("<name>", "display name of the project")
+    .description("create a project")
+    .action(
+      withDaemon(async ({ client }, options, [name = ""]) => {
+        const created = await client.createProject(name);
+        print(options, created, () => {
+          output.out(`Created project ${projectLine(created)}`);
+        });
+      }),
+    );
+
+  project
+    .command("list")
+    .description("list projects")
+    .action(
+      withDaemon(async ({ client }, options) => {
+        const listed = await client.listProjects();
+        print(options, listed, () => {
+          if (listed.projects.length === 0) {
+            output.out("No projects.");
+          }
+          for (const item of listed.projects) {
+            output.out(projectLine(item));
+          }
+        });
+      }),
+    );
+
+  project
+    .command("get")
+    .argument("<id>", "project identifier")
+    .description("show a project")
+    .action(
+      withDaemon(async ({ client }, options, [id = ""]) => {
+        const found = await client.getProject(id);
+        print(options, found, () => {
+          output.out(projectLine(found));
+        });
+      }),
+    );
+
+  const reference = program
+    .command("reference")
+    .description("manage the references of a project (they grant no scope)");
+
+  const addReferenceCommand = reference
+    .command("add")
+    .argument("<projectId>", "project identifier")
+    .argument(
+      "<url>",
+      "entry URL: absolute http or https, no credentials, query or fragment",
+    )
+    .option(
+      "--primary",
+      "register the primary reference instead of a complementary one",
+    )
+    .description(
+      "register a reference; it grants no scope and is not contacted",
+    );
+
+  addReferenceCommand.action(
+    withDaemon(async ({ client }, options, [projectId = "", url = ""]) => {
+      const role =
+        addReferenceCommand.opts<{ primary?: boolean }>().primary === true
+          ? "primary"
+          : "complementary";
+      const added = await client.addReference(projectId, { url, role });
+      print(options, added, () => {
+        output.out(`Added ${referenceLine(added)}`);
+      });
+    }),
+  );
+
+  reference
+    .command("list")
+    .argument("<projectId>", "project identifier")
+    .description("list the references of a project")
+    .action(
+      withDaemon(async ({ client }, options, [projectId = ""]) => {
+        const listed = await client.listReferences(projectId);
+        print(options, listed, () => {
+          if (listed.references.length === 0) {
+            output.out("No references.");
+          }
+          for (const item of listed.references) {
+            output.out(referenceLine(item));
+          }
+        });
+      }),
+    );
+
+  /**
+   * Asks the person at the terminal to type `expected` back. Scope changes are
+   * refused without an interactive terminal; there is no option to skip this.
+   */
+  const confirm = async (
+    summary: readonly string[],
+    prompt: string,
+    expected: string,
+  ): Promise<void> => {
+    if (!terminal.interactive) {
+      throw new NotConfirmedError(
+        "Granting or revoking navigation scope needs a person at an interactive terminal; nothing was changed.",
+      );
+    }
+
+    for (const line of summary) {
+      output.error(line);
+    }
+
+    let answer: string;
+    try {
+      answer = await terminal.ask(prompt);
+    } catch {
+      // Ctrl+C or Ctrl+D at the prompt.
+      throw new NotConfirmedError("Not confirmed; nothing was changed.");
+    }
+
+    if (withoutBrackets(answer.trim().toLowerCase()) !== expected) {
+      throw new NotConfirmedError("Not confirmed; nothing was changed.");
+    }
+  };
+
+  const scope = program
+    .command("scope")
+    .description("manage where Velltric may navigate within a project");
+
+  const grantCommand = scope
+    .command("grant")
+    .argument("<projectId>", "project identifier")
+    .argument(
+      "<origin>",
+      "exact origin, such as https://app.example.com; no wildcards",
+    )
+    .option(
+      "--path-prefix <prefix>",
+      "allow only this path and the paths below it",
+    )
+    .option(
+      "--allow-private-network",
+      "allow loopback and private network destinations",
+    )
+    .description(
+      "grant navigation scope; asks you to type the host name to confirm",
+    );
+
+  grantCommand.action(
+    withDaemon(
+      async ({ client }, options, [projectId = "", origin = ""]) => {
+        const flags = grantCommand.opts<{
+          pathPrefix?: string;
+          allowPrivateNetwork?: boolean;
+        }>();
+        const granted = await client.grantScope(projectId, {
+          origin,
+          ...(flags.pathPrefix === undefined
+            ? {}
+            : { pathPrefix: flags.pathPrefix }),
+          allowPrivateNetwork: flags.allowPrivateNetwork === true,
+        });
+        print(options, granted, () => {
+          output.out(`Granted ${scopeGrantLine(granted)}`);
+        });
+      },
+      (options) => connectAsAdmin(options),
+      async ([projectId = "", origin = ""]) => {
+        const flags = grantCommand.opts<{
+          pathPrefix?: string;
+          allowPrivateNetwork?: boolean;
+        }>();
+        // Only the scheme, host and port are shown, never credentials, a
+        // path or a query string; the daemon applies the full origin rules.
+        const url = parsedUrl(origin);
+        if (url === undefined || url.hostname === "") {
+          throw new NotConfirmedError(
+            "The origin is not a URL with a host; nothing was changed.",
+          );
+        }
+        await confirm(
+          [
+            `Velltric will be allowed to navigate, in project ${projectId}:`,
+            `  origin: ${url.origin}`,
+            `  paths: ${flags.pathPrefix ?? "/"} and below`,
+            `  private network: ${flags.allowPrivateNetwork === true ? "allowed" : "not allowed"}`,
+          ],
+          `Type the host name (${url.hostname}) to confirm: `,
+          withoutBrackets(url.hostname),
+        );
+      },
+    ),
+  );
+
+  scope
+    .command("list")
+    .argument("<projectId>", "project identifier")
+    .description("list the scope grants of a project")
+    .action(
+      withDaemon(async ({ client }, options, [projectId = ""]) => {
+        const listed = await client.listScopeGrants(projectId);
+        print(options, listed, () => {
+          if (listed.grants.length === 0) {
+            output.out("No scope grants.");
+          }
+          for (const item of listed.grants) {
+            output.out(scopeGrantLine(item));
+          }
+        });
+      }),
+    );
+
+  scope
+    .command("revoke")
+    .argument("<projectId>", "project identifier")
+    .argument("<grantId>", "identifier of the grant")
+    .description(
+      "revoke a scope grant; asks you to type the grant identifier to confirm",
+    )
+    .action(
+      withDaemon(
+        async ({ client }, options, [projectId = "", grantId = ""]) => {
+          await client.revokeScopeGrant(projectId, grantId);
+          if (options.json !== true) {
+            output.out(`Revoked ${grantId}.`);
+          }
+        },
+        (options) => connectAsAdmin(options),
+        async ([projectId = "", grantId = ""]) => {
+          await confirm(
+            [`The grant ${grantId} of project ${projectId} will be revoked.`],
+            "Type the grant identifier to confirm: ",
+            grantId.toLowerCase(),
+          );
+        },
+      ),
+    );
+
+  scope
+    .command("check")
+    .argument("<projectId>", "project identifier")
+    .argument("<url>", "URL to check")
+    .description("show whether navigating to a URL is within the scope")
+    .action(
+      withDaemon(async ({ client }, options, [projectId = "", url = ""]) => {
+        const decision = await client.checkScope(projectId, url);
+        print(options, decision, () => {
+          output.out(scopeDecisionLine(decision));
+        });
+      }),
+    );
+
+  try {
+    await program.parseAsync([...argv], { from: "user" });
+  } catch (error) {
+    if (error instanceof CommanderError) {
+      // Commander reports help it shows on request with exit code 0, and help
+      // it shows because a command is missing with a non-zero exit code.
+      return error.exitCode === 0 ? exitCodes.success : exitCodes.usage;
+    }
+
+    throw error;
+  }
+
+  return exitCode;
+}
+
+/** Path of the daemon entry point next to this CLI in the workspace. */
+const daemonEntryPoint = fileURLToPath(
+  new URL("../../daemon/dist/main.js", import.meta.url),
+);
+
+function parsedUrl(text: string): URL | undefined {
+  try {
+    return new URL(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function withoutBrackets(host: string): string {
+  return host.replace(/^\[(.*)\]$/, "$1");
+}
+
+function startHint(dataDirectory: string | undefined): string {
+  const dataOption =
+    dataDirectory === undefined ? "" : ` --data-dir "${dataDirectory}"`;
+  return `Start it with: node "${daemonEntryPoint}"${dataOption}`;
+}
+
+async function runAction(
+  output: Output,
+  dataDirectory: () => string | undefined,
+  action: () => Promise<void>,
+): Promise<number> {
+  try {
+    await action();
+    return exitCodes.success;
+  } catch (error) {
+    if (error instanceof NotConfirmedError) {
+      output.error(error.message);
+      return exitCodes.notConfirmed;
+    }
+
+    if (error instanceof DaemonNotRunningError) {
+      output.error(`${error.message} ${startHint(error.dataDirectory)}`);
+      return exitCodes.daemonUnavailable;
+    }
+
+    if (error instanceof DaemonUnreachableError) {
+      output.error(
+        `The Velltric daemon recorded in the data directory is not reachable; it may have stopped. ${startHint(dataDirectory())}`,
+      );
+      return exitCodes.daemonUnavailable;
+    }
+
+    if (error instanceof VelltricApiError) {
+      output.error(`${error.message} (${error.code})`);
+      return exitCodes.apiError;
+    }
+
+    output.error(
+      error instanceof Error ? error.message : "The command failed.",
+    );
+    return exitCodes.failure;
+  }
+}
+
+export type { VelltricClient };

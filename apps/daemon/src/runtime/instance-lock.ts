@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { z } from "zod";
 
-import { dataFiles } from "./data-directory.js";
+import { dataFiles } from "@velltric/client/node";
 import {
   type DaemonState,
   isMissingFile,

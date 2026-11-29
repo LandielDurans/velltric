@@ -1,4 +1,10 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -64,9 +70,36 @@ describe("startDaemon", () => {
     running.splice(running.indexOf(first), 1);
 
     expect(existsSync(join(dataDirectory, "daemon.json"))).toBe(false);
+    expect(existsSync(join(dataDirectory, "daemon-admin.json"))).toBe(false);
     expect(existsSync(join(dataDirectory, "daemon.lock"))).toBe(false);
 
     const second = await start(dataDirectory);
     expect(second.instanceId).not.toBe(first.instanceId);
+  });
+
+  it("writes a new admin token for each instance, apart from the ordinary token", async () => {
+    const dataDirectory = join(root, "data");
+    const adminOf = () =>
+      JSON.parse(
+        readFileSync(join(dataDirectory, "daemon-admin.json"), "utf8"),
+      ) as { instanceId: string; adminToken: string };
+    const first = await start(dataDirectory);
+    const firstAdmin = adminOf();
+
+    expect(firstAdmin.instanceId).toBe(first.instanceId);
+    expect(firstAdmin.adminToken).not.toBe(
+      (await readDaemonState(dataDirectory))?.token,
+    );
+    if (process.platform === "linux") {
+      expect(
+        statSync(join(dataDirectory, "daemon-admin.json")).mode & 0o777,
+      ).toBe(0o600);
+    }
+
+    await first.stop();
+    running.splice(running.indexOf(first), 1);
+    await start(dataDirectory);
+
+    expect(adminOf().adminToken).not.toBe(firstAdmin.adminToken);
   });
 });
