@@ -8,6 +8,10 @@ import {
   scopeDecisionBody,
   scopeGrantBody,
   scopeGrantListBody,
+  navigateRequest,
+  navigationBody,
+  sessionBody,
+  sessionListBody,
   createProjectRequest,
   referenceBody,
   referenceListBody,
@@ -232,5 +236,50 @@ describe("daemon admin state contract", () => {
     ["an extra field", { ...admin, token: "t" }],
   ])("rejects %s", (_description, value) => {
     expect(daemonAdminStateSchema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe("session contract", () => {
+  const session = { id: "s", projectId: "p", state: "open" };
+  const navigation = {
+    url: "https://a.example/app",
+    status: 200,
+    redirected: false,
+    blockedRequests: 0,
+  };
+
+  it("accepts the documented shapes", () => {
+    expect(sessionBody.safeParse(session).success).toBe(true);
+    expect(sessionListBody.safeParse({ sessions: [session] }).success).toBe(
+      true,
+    );
+    expect(navigateRequest.safeParse({ url: "u" }).success).toBe(true);
+    expect(navigationBody.safeParse(navigation).success).toBe(true);
+    expect(
+      navigationBody.safeParse({ ...navigation, status: null }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    ["a closed session", sessionBody, { ...session, state: "closed" }],
+    ["a session with an extra field", sessionBody, { ...session, pid: 1 }],
+    [
+      "a navigate request with an extra field",
+      navigateRequest,
+      { url: "u", wait: 1 },
+    ],
+    [
+      "a navigation with page content",
+      navigationBody,
+      { ...navigation, title: "t" },
+    ],
+    [
+      "a negative count",
+      navigationBody,
+      { ...navigation, blockedRequests: -1 },
+    ],
+    ["a fractional status", navigationBody, { ...navigation, status: 200.5 }],
+  ])("rejects %s", (_description, schema, value) => {
+    expect(schema.safeParse(value).success).toBe(false);
   });
 });
