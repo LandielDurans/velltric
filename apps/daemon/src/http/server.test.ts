@@ -5,7 +5,7 @@ import {
   type ProjectStore,
 } from "@velltric/core";
 import {
-  SqliteProjectStore,
+  SqliteWorkspaceDatabase,
   StoredProjectIntegrityError,
 } from "@velltric/infrastructure";
 import { connect } from "node:net";
@@ -51,16 +51,11 @@ function serverWith(
     projectIdSource?: ProjectIdSource;
   } = {},
 ): FastifyInstance {
-  let projectStore = options.projectStore;
-
-  if (projectStore === undefined) {
-    const store = SqliteProjectStore.open(":memory:");
-    openHandles.push(store);
-    projectStore = store;
-  }
+  const database = SqliteWorkspaceDatabase.open(":memory:");
+  openHandles.push(database);
 
   const server = buildServer({
-    projectStore,
+    projectStore: options.projectStore ?? database.projects,
     projectIdSource: options.projectIdSource ?? idsInOrder(firstId, secondId),
     token,
     instanceId: "instance-under-test",
@@ -265,10 +260,10 @@ describe("failures detected before routing", () => {
   });
 
   it("refuses every request while the bound port is unknown", async () => {
-    const store = SqliteProjectStore.open(":memory:");
-    openHandles.push(store);
+    const database = SqliteWorkspaceDatabase.open(":memory:");
+    openHandles.push(database);
     const server = buildServer({
-      projectStore: store,
+      projectStore: database.projects,
       projectIdSource: idsInOrder(firstId),
       token,
       instanceId: "instance-under-test",
