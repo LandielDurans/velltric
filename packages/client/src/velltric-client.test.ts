@@ -174,6 +174,22 @@ describe("VelltricClient", () => {
     expect(String(error)).not.toContain(token);
   });
 
+  it.each(["", "with space", "line\nbreak"])(
+    "refuses the token %j without repeating it",
+    (value) => {
+      const create = () =>
+        new VelltricClient({
+          baseUrl: "http://127.0.0.1:1/api/v1",
+          token: value,
+        });
+
+      expect(create).toThrow(TypeError);
+      expect(create).toThrow(
+        "The token is empty or contains characters that are not allowed in an HTTP header.",
+      );
+    },
+  );
+
   it("never puts the token in an error message", async () => {
     const { client } = await serve(
       401,

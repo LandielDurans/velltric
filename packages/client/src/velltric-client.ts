@@ -40,6 +40,13 @@ export class VelltricClient {
 
   constructor(options: VelltricClientOptions) {
     this.#baseUrl = options.baseUrl.replace(/\/+$/, "");
+    // A bearer token travels in a header; refuse characters that fetch would
+    // reject later, so the token never ends up in an error message.
+    if (!/^[\x21-\x7e]+$/.test(options.token)) {
+      throw new TypeError(
+        "The token is empty or contains characters that are not allowed in an HTTP header.",
+      );
+    }
     this.#token = options.token;
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
   }
