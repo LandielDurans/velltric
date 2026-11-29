@@ -13,12 +13,14 @@ The package declares a `velltric` binary for a future installation. The packages
 
 ## Commands
 
-| Command                          | Does                                                                  |
-| -------------------------------- | --------------------------------------------------------------------- |
-| `velltric status`                | Shows whether the daemon answers, with its version, instance and port |
-| `velltric project create <name>` | Creates a project                                                     |
-| `velltric project list`          | Lists projects, unordered                                             |
-| `velltric project get <id>`      | Shows a project                                                       |
+| Command                                                | Does                                                                                             |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `velltric status`                                      | Shows whether the daemon answers, with its version, instance and port                            |
+| `velltric project create <name>`                       | Creates a project                                                                                |
+| `velltric project list`                                | Lists projects, unordered                                                                        |
+| `velltric project get <id>`                            | Shows a project                                                                                  |
+| `velltric reference add [--primary] <projectId> <url>` | Registers a reference, complementary unless `--primary`; it grants no scope and is not contacted |
+| `velltric reference list <projectId>`                  | Lists the references of a project as `<id>  <role>  <url>`                                       |
 
 Global options:
 

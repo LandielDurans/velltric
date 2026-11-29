@@ -72,10 +72,36 @@ The Workspace module owns the ports its use cases need. They are expressed only 
 ### Known limitations
 
 - The use cases perform no authorization. They are not exposed through any transport and must not be until authorization exists.
-- The ports are implemented in `@velltric/infrastructure`: `SqliteProjectStore` and `RandomUuidV7ProjectIdSource`. The core does not depend on that package.
+- The ports are implemented in `@velltric/infrastructure` (`SqliteWorkspaceDatabase`, the identifier sources and `WhatwgUrlParser`). The core does not depend on that package.
 - Nothing wires the use cases to those implementations yet.
 - Ports and use cases are synchronous, because the SQLite driver chosen in ADR-008 is synchronous.
 - Listing is unbounded: it returns every stored project.
+
+## Workspace: references
+
+A `Reference` is an application observed for a project: its entry URL and its role. Registering one records what will be observed. It grants no navigation scope and never contacts the URL.
+
+- `ReferenceId` has the same rules as `ProjectId`: a canonical lowercase UUID version 7, supplied through the `ReferenceIdSource` port.
+- `ReferenceRole` is `primary` or `complementary`. A project has at most one primary reference.
+- `ReferenceUrl` must be:
+  - absolute `http` or `https`, with a host;
+  - without user name, password, query string or fragment;
+  - at most 2048 characters long.
+
+  It is normalized (scheme and host in lowercase, default port removed, path kept), and a rejected URL is never echoed in an error message.
+
+- The core has no URL API, so the `UrlParser` port splits text into `UrlParts`, and `ReferenceUrl.from` applies the rules to those parts.
+
+| Use case         | Input                              | Result                                                |
+| ---------------- | ---------------------------------- | ----------------------------------------------------- |
+| `addReference`   | A `ProjectId`, URL text and a role | The new reference                                     |
+| `listReferences` | A `ProjectId`                      | That project's references only, in no specified order |
+
+- **Missing project:** both use cases fail with `ProjectNotFoundError`.
+- **Second primary reference:** fails with `PrimaryReferenceExistsError`, raised by the `ReferenceStore` as one step with the insertion.
+- **Duplicate identifier:** fails with `DuplicateReferenceIdError`.
+
+The URL is validated first, so an invalid URL has no effect. The contracts of `ReferenceStore`, `ReferenceIdSource` and `UrlParser` are documented next to their definitions.
 
 ## Provisional choices
 
