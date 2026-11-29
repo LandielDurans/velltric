@@ -212,6 +212,36 @@ describe("projects", () => {
 });
 
 describe("failures detected before routing", () => {
+  it.each([
+    [37, 400, "invalid_project_id"],
+    [100, 400, "invalid_project_id"],
+    [101, 414, "uri_too_long"],
+    [500, 414, "uri_too_long"],
+  ])(
+    "answers a project identifier of %i characters with %i %s",
+    async (length, status, code) => {
+      const id = "a".repeat(length);
+
+      const response = await serverWith().inject({
+        url: `/api/v1/projects/${id}`,
+        headers: authorized,
+      });
+
+      expect(response.statusCode).toBe(status);
+      expect(errorOf(response.body).code).toBe(code);
+      expect(response.body).not.toContain(id);
+    },
+  );
+
+  it("refuses an overlong identifier from a foreign Host with 403", async () => {
+    const response = await serverWith().inject({
+      url: `/api/v1/projects/${"a".repeat(500)}`,
+      headers: { host: "evil.example" },
+    });
+
+    expect(response.statusCode).toBe(403);
+  });
+
   it("refuses a malformed URL from a foreign Host with 403", async () => {
     const response = await serverWith().inject({
       url: "/api/v1/projects/%E0%A4%A",
