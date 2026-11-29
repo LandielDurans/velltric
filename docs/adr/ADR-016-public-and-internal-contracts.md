@@ -11,7 +11,7 @@ Foundation MCP tools, versioned HTTP API, job handles and versioned evidence-bac
 Decided for the project HTTP API:
 
 - Routes under `/api/v1`: `GET /health` (no authentication) answers `{ status, instanceId, version }`; `POST /projects` with `{ name }` answers `201` and the project; `GET /projects` answers `{ projects }`, unordered and not paginated yet; `GET /projects/:id` answers the project. A project on the wire is `{ id, name }`.
-- One error body: `{ "error": { "code", "message", "details"? } }`. Request schema failures and `WorkspaceValidationError` map to `400`, `ProjectNotFoundError` to `404`, `DuplicateProjectIdError` to `409`; unknown routes to `404`, oversized bodies to `413`, non-JSON bodies to `415`; everything else, including stored-data integrity failures, to `500` with a constant message.
+- One error body: `{ "error": { "code", "message", "details"? } }`. Request schema failures and `WorkspaceValidationError` map to `400`, `ProjectNotFoundError` to `404`, `DuplicateProjectIdError` to `409`; unknown routes to `404`, oversized bodies to `413`, overlong route parameters to `414`, non-JSON bodies to `415`, any other client error reported by the HTTP framework to its own status with `invalid_request`; everything else, including stored-data integrity failures, to `500` with a constant message.
 - Request and response bodies are validated with Zod. The wire schemas live in `packages/contracts`, shared by the daemon and its clients.
 - The `velltric` command prints short human-readable lines by default and exactly the API response body with `--json`. Its exit codes are 0 success, 1 unexpected failure, 2 usage error, 4 daemon not running or unreachable, and 5 an error answered by the API. It never starts the daemon.
 
