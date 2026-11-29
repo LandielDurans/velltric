@@ -149,3 +149,51 @@ export type SessionBody = z.infer<typeof sessionBody>;
 export type SessionListBody = z.infer<typeof sessionListBody>;
 export type NavigateRequest = z.infer<typeof navigateRequest>;
 export type NavigationBody = z.infer<typeof navigationBody>;
+
+export const captureLimitation = z.enum([
+  "screenshot_clipped",
+  "screenshot_too_large",
+  "dom_too_large",
+  "css_too_large",
+  "frames_not_captured",
+  "shadow_roots_not_captured",
+  "canvas_not_captured",
+]);
+
+export const evidenceKind = z.enum(["screenshot", "dom", "css"]);
+
+/** Metadata of stored, sanitized evidence; its content is fetched apart. */
+export const evidenceBody = z.strictObject({
+  id: z.string(),
+  snapshotId: z.string(),
+  projectId: z.string(),
+  kind: evidenceKind,
+  mediaType: z.string(),
+  byteSize: z.number().int().min(0),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+/** One observation of a page, with the evidence that was stored. */
+export const snapshotBody = z.strictObject({
+  id: z.string(),
+  projectId: z.string(),
+  url: z.string(),
+  viewport: z.strictObject({
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+  }),
+  capturedAt: z.iso.datetime(),
+  complete: z.boolean(),
+  limitations: z.array(captureLimitation),
+  evidence: z.array(evidenceBody),
+});
+
+export const snapshotListBody = z.strictObject({
+  snapshots: z.array(snapshotBody),
+});
+
+export type CaptureLimitationBody = z.infer<typeof captureLimitation>;
+export type EvidenceKindBody = z.infer<typeof evidenceKind>;
+export type EvidenceBody = z.infer<typeof evidenceBody>;
+export type SnapshotBody = z.infer<typeof snapshotBody>;
+export type SnapshotListBody = z.infer<typeof snapshotListBody>;
