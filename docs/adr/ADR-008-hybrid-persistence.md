@@ -19,12 +19,18 @@ Decided for project persistence:
 Decided for the data directory:
 
 - Resolution, first match wins: the `--data-dir` option; the `VELLTRIC_DATA_DIR` environment variable; on Linux `$XDG_DATA_HOME/velltric`, or `~/.local/share/velltric` when `XDG_DATA_HOME` is unset or not absolute; on Windows `%LOCALAPPDATA%\Velltric`. Relative explicit values resolve against the current directory. Other platforms are refused.
-- Fixed file names inside it: `velltric.db` (project store), `daemon.json` (daemon state), `daemon.lock` (instance lock).
+- Fixed file names inside it: `velltric.db` (project store), `daemon.json` (daemon state), `daemon-admin.json` (admin credential, see ADR-012), `daemon.lock` (instance lock).
 
 Decided for schema version 2:
 
 - Schema version 2 adds a `STRICT` `project_references` table, with a foreign key to `projects` and a partial unique index that allows one primary reference per project. Foreign keys are enforced.
 - A version 1 database is upgraded to version 2 in the same immediate transaction that checks it, and only when it holds exactly the version 1 schema and no application identifier; anything else is refused unmodified. An empty database is created directly at version 2. The refusal rules for newer and foreign databases are unchanged.
+
+Decided for schema version 3:
+
+- Schema version 3 adds a `STRICT` `scope_grants` table: identifier, project foreign key, origin, path prefix and an `allow_private_network` integer restricted to 0 or 1, unique on project, origin and path prefix. The unique constraint makes the duplicate check and the insertion one step.
+- A database at version 1 or 2 is upgraded to version 3 in the same immediate transaction that checks it, and only when it holds exactly the schema this code wrote at that version and no application identifier. The expected schema is built in an in-memory database from the same statements and compared object by object. An empty database is created directly at version 3. The refusal rules for newer and foreign databases are unchanged.
+- A stored grant whose origin or prefix is not a valid, normalized domain value is reported with `StoredScopeGrantIntegrityError`, never skipped.
 
 ## Consequences
 
