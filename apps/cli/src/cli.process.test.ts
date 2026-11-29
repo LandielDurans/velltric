@@ -12,7 +12,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { daemonStateSchema } from "@velltric/contracts";
+import { VelltricApiError } from "@velltric/client";
+import {
+  connectToLocalDaemon,
+  connectToLocalDaemonAsAdmin,
+} from "@velltric/client/node";
+import { daemonAdminStateSchema, daemonStateSchema } from "@velltric/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 // Both entry points are built before tests by `pnpm run check`.
@@ -208,6 +213,95 @@ describe("velltric command against a real daemon", () => {
       "The project already has a primary reference. (primary_reference_exists)\n",
     );
     expect(listed.stdout.trimEnd().split("\n")).toHaveLength(2);
+  }, 60_000);
+
+  it("grants scope only with the admin token and a person's confirmation", async () => {
+    const dataDirectory = join(root, "data");
+    const token = await startDaemon(dataDirectory);
+    const adminToken = daemonAdminStateSchema.parse(
+      JSON.parse(
+        readFileSync(join(dataDirectory, "daemon-admin.json"), "utf8"),
+      ),
+    ).adminToken;
+    const created = await velltric(
+      dataDirectory,
+      "--json",
+      "project",
+      "create",
+      "Local app",
+    );
+    const projectId = (JSON.parse(created.stdout) as { id: string }).id;
+
+    // The CLI runs without a terminal here, so it refuses to grant.
+    const unconfirmed = await velltric(
+      dataDirectory,
+      "scope",
+      "grant",
+      "--allow-private-network",
+      projectId,
+      "http://localhost:5173",
+    );
+    expect(unconfirmed.code).toBe(3);
+    expect(unconfirmed.stderr).toContain("interactive terminal");
+
+    // The ordinary token, the one an agent holds, cannot grant either.
+    const ordinary = await connectToLocalDaemon({ dataDirectory });
+    const refused = await ordinary.client
+      .grantScope(projectId, {
+        origin: "http://localhost:5173",
+        allowPrivateNetwork: true,
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    expect(refused).toBeInstanceOf(VelltricApiError);
+    expect(refused).toHaveProperty("code", "admin_token_required");
+
+    const admin = await connectToLocalDaemonAsAdmin({ dataDirectory });
+    const grant = await admin.client.grantScope(projectId, {
+      origin: "http://localhost:5173",
+      allowPrivateNetwork: true,
+    });
+
+    const listed = await velltric(dataDirectory, "scope", "list", projectId);
+    const allowed = await velltric(
+      dataDirectory,
+      "scope",
+      "check",
+      projectId,
+      "http://localhost:5173/app",
+    );
+    const denied = await velltric(
+      dataDirectory,
+      "scope",
+      "check",
+      projectId,
+      "http://169.254.169.254/latest/meta-data",
+    );
+    const unrevoked = await velltric(
+      dataDirectory,
+      "scope",
+      "revoke",
+      projectId,
+      grant.id,
+    );
+
+    expect(listed.stdout).toBe(
+      `${grant.id}  http://localhost:5173/  private network allowed\n`,
+    );
+    expect(allowed.stdout).toBe(
+      "Allowed; checked addresses: 127.0.0.1, ::1.\n",
+    );
+    expect(denied.stdout).toBe("Denied: always_denied_destination.\n");
+    expect(unrevoked.code).toBe(3);
+    expect(
+      (await ordinary.client.listScopeGrants(projectId)).grants,
+    ).toHaveLength(1);
+    for (const result of [unconfirmed, listed, allowed, denied, unrevoked]) {
+      expect(result.stdout + result.stderr).not.toContain(token);
+      expect(result.stdout + result.stderr).not.toContain(adminToken);
+    }
   }, 60_000);
 
   it("exits with 5 for an API error and 2 for a usage error", async () => {

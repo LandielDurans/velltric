@@ -2,6 +2,8 @@ import type {
   HealthBody,
   ProjectBody,
   ReferenceBody,
+  ScopeDecisionBody,
+  ScopeGrantBody,
 } from "@velltric/contracts";
 
 /** Where the CLI writes; replaced in tests. */
@@ -29,4 +31,23 @@ export function referenceLine(reference: ReferenceBody): string {
 
 export function statusLine(health: HealthBody, port: number): string {
   return `Velltric daemon is running: version ${health.version}, instance ${health.instanceId}, port ${String(port)}.`;
+}
+
+export function scopeGrantLine(grant: ScopeGrantBody): string {
+  const network = grant.allowPrivateNetwork
+    ? "private network allowed"
+    : "public network only";
+  const prefix = grant.pathPrefix === "/" ? "/" : grant.pathPrefix;
+  return `${grant.id}  ${grant.origin}${prefix}  ${network}`;
+}
+
+/** Describes a decision without repeating the URL that was checked. */
+export function scopeDecisionLine(decision: ScopeDecisionBody): string {
+  if (!decision.allowed) {
+    return `Denied: ${decision.reason}.`;
+  }
+
+  return decision.addresses.length === 0
+    ? "Allowed."
+    : `Allowed; checked addresses: ${decision.addresses.join(", ")}.`;
 }
