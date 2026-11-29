@@ -2,10 +2,14 @@ import { timingSafeEqual } from "node:crypto";
 
 import {
   addReference,
+  checkScope,
   createProject,
   getProject,
+  grantScope,
+  type HostResolver,
   listProjects,
   listReferences,
+  listScopeGrants,
   type Project,
   ProjectId,
   type ProjectIdSource,
@@ -13,11 +17,18 @@ import {
   type Reference,
   type ReferenceIdSource,
   type ReferenceStore,
+  revokeScopeGrant,
+  type ScopeGrant,
+  ScopeGrantId,
+  type ScopeGrantIdSource,
+  type ScopeGrantStore,
   type UrlParser,
 } from "@velltric/core";
 import {
   addReferenceRequest,
+  checkScopeRequest,
   createProjectRequest,
+  grantScopeRequest,
   healthBody,
   type ProjectBody,
   projectBody,
@@ -25,6 +36,10 @@ import {
   type ReferenceBody,
   referenceBody,
   referenceListBody,
+  scopeDecisionBody,
+  type ScopeGrantBody,
+  scopeGrantBody,
+  scopeGrantListBody,
 } from "@velltric/contracts";
 import type { IncomingHttpHeaders } from "node:http";
 import type { Socket } from "node:net";
@@ -39,8 +54,16 @@ export interface ServerDependencies {
   readonly referenceStore: ReferenceStore;
   readonly referenceIdSource: ReferenceIdSource;
   readonly urlParser: UrlParser;
+  readonly scopeGrantStore: ScopeGrantStore;
+  readonly scopeGrantIdSource: ScopeGrantIdSource;
+  readonly hostResolver: HostResolver;
   /** Bearer token required by every route except health. */
   readonly token: string;
+  /**
+   * Bearer token that alone may grant or revoke navigation scope. It is also
+   * accepted wherever `token` is.
+   */
+  readonly adminToken: string;
   readonly instanceId: string;
   readonly version: string;
   /** Port the server is bound to; used to check the Host header. */
@@ -88,6 +111,17 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
     },
   });
   const expectedToken = Buffer.from(dependencies.token, "utf8");
+  const expectedAdminToken = Buffer.from(dependencies.adminToken, "utf8");
+
+  const requireAdmin = (authorization: string | undefined): void => {
+    if (!hasValidToken(authorization, expectedAdminToken)) {
+      throw new HttpError(
+        403,
+        "admin_token_required",
+        "Granting or revoking navigation scope requires the admin token, which only a person's command can use.",
+      );
+    }
+  };
 
   // Only JSON bodies are accepted; anything else is answered with 415.
   server.removeContentTypeParser("text/plain");
@@ -122,7 +156,12 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
 
   void server.register((projects, _options, registered) => {
     projects.addHook("onRequest", (request, reply, done) => {
-      if (!hasValidToken(request.headers.authorization, expectedToken)) {
+      const { authorization } = request.headers;
+
+      if (
+        !hasValidToken(authorization, expectedToken) &&
+        !hasValidToken(authorization, expectedAdminToken)
+      ) {
         void reply.header("WWW-Authenticate", "Bearer");
         done(
           new HttpError(
@@ -217,10 +256,99 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
         ),
     );
 
+    // Navigation scope. Granting and revoking require the admin token;
+    // listing and checking accept either token.
+    const scopePorts = {
+      projectStore: dependencies.projectStore,
+      scopeGrantStore: dependencies.scopeGrantStore,
+      scopeGrantIdSource: dependencies.scopeGrantIdSource,
+      urlParser: dependencies.urlParser,
+      hostResolver: dependencies.hostResolver,
+    };
+
+    projects.post<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/scope/grants",
+      async (request, reply) => {
+        requireAdmin(request.headers.authorization);
+        const projectId = ProjectId.from(request.params.id);
+        const parsed = grantScopeRequest.safeParse(request.body);
+
+        if (!parsed.success) {
+          throw invalidRequest(parsed.error);
+        }
+
+        const grant = await grantScope(scopePorts, {
+          projectId,
+          origin: parsed.data.origin,
+          ...(parsed.data.pathPrefix === undefined
+            ? {}
+            : { pathPrefix: parsed.data.pathPrefix }),
+          allowPrivateNetwork: parsed.data.allowPrivateNetwork ?? false,
+        });
+
+        return reply.code(201).send(toScopeGrantBody(grant));
+      },
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/scope/grants",
+      (request, reply) =>
+        reply.send(
+          scopeGrantListBody.parse({
+            grants: listScopeGrants(
+              scopePorts,
+              ProjectId.from(request.params.id),
+            ).map(toScopeGrantBody),
+          }),
+        ),
+    );
+
+    projects.delete<{ Params: { id: string; grantId: string } }>(
+      "/api/v1/projects/:id/scope/grants/:grantId",
+      (request, reply) => {
+        requireAdmin(request.headers.authorization);
+        revokeScopeGrant(scopePorts, {
+          projectId: ProjectId.from(request.params.id),
+          grantId: ScopeGrantId.from(request.params.grantId),
+        });
+
+        return reply.code(204).send();
+      },
+    );
+
+    projects.post<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/scope/check",
+      async (request, reply) => {
+        const projectId = ProjectId.from(request.params.id);
+        const parsed = checkScopeRequest.safeParse(request.body);
+
+        if (!parsed.success) {
+          throw invalidRequest(parsed.error);
+        }
+
+        const decision = await checkScope(scopePorts, {
+          projectId,
+          url: parsed.data.url,
+        });
+
+        return reply.send(scopeDecisionBody.parse(decision));
+      },
+    );
+
     registered();
   });
 
   return server;
+}
+
+function toScopeGrantBody(grant: ScopeGrant): ScopeGrantBody {
+  return scopeGrantBody.parse({
+    id: grant.id.value,
+    projectId: grant.projectId.value,
+    origin: grant.origin.value,
+    pathPrefix: grant.pathPrefix.value,
+    allowPrivateNetwork: grant.allowPrivateNetwork,
+  });
 }
 
 function toReferenceBody(reference: Reference): ReferenceBody {

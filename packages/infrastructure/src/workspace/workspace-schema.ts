@@ -1,10 +1,11 @@
-import type Database from "better-sqlite3";
+import Database from "better-sqlite3";
 
 import { IncompatibleProjectDatabaseError } from "./project-database-errors.js";
 
 /** Schema version written by this code to `PRAGMA user_version`. */
-export const schemaVersion = 2;
+export const schemaVersion = 3;
 
+// Version 1: projects.
 const createProjects = `
   CREATE TABLE projects (
     id TEXT PRIMARY KEY NOT NULL,
@@ -26,15 +27,36 @@ const createReferences = `
     ON project_references (project_id);
 `;
 
+// Version 3: scope grants, one per project, origin and path prefix. The unique
+// constraint also serves lookups by project.
+const createScopeGrants = `
+  CREATE TABLE scope_grants (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects (id),
+    origin TEXT NOT NULL,
+    path_prefix TEXT NOT NULL,
+    allow_private_network INTEGER NOT NULL
+      CHECK (allow_private_network IN (0, 1)),
+    UNIQUE (project_id, origin, path_prefix)
+  ) STRICT
+`;
+
+/** The statements that bring schema version `index` to version `index + 1`. */
+const upgradeSteps: readonly string[] = [
+  createProjects,
+  createReferences,
+  createScopeGrants,
+];
+
 /**
  * Brings the database to the current schema version. Runs inside the caller's
  * immediate transaction, so every change below commits or rolls back as one.
  *
- * - Version 2 is used as it is.
- * - Version 1 is upgraded to version 2 by adding the references table, but only
- *   when the database holds exactly the version 1 schema and no application
- *   identifier.
- * - An empty database receives the whole schema at version 2.
+ * - Version 3 is used as it is.
+ * - Version 1 or 2 is upgraded to version 3 by adding the missing tables, but
+ *   only when the database holds exactly the schema this code wrote at that
+ *   version and no application identifier.
+ * - An empty database receives the whole schema at version 3.
  * - A higher version is refused as `newer_schema_version`.
  * - Any other version, a version 0 database with other objects, or one with
  *   an application identifier is refused as `not_a_project_database`.
@@ -47,35 +69,30 @@ export function prepareSchema(database: Database.Database): void {
     return;
   }
 
-  if (typeof version === "number" && version > schemaVersion) {
+  if (typeof version !== "number") {
+    throw new IncompatibleProjectDatabaseError("not_a_project_database");
+  }
+
+  if (version > schemaVersion) {
     throw new IncompatibleProjectDatabaseError("newer_schema_version");
   }
 
   const applicationId = database.pragma("application_id", { simple: true });
 
-  if (version === 1) {
-    // Upgrade only the exact version 1 schema written by this code; anything
-    // else that claims version 1 is foreign and stays untouched.
-    if (applicationId !== 0 || !hasVersion1Schema(database)) {
-      throw new IncompatibleProjectDatabaseError("not_a_project_database");
-    }
-
-    database.exec(createReferences);
-    database.pragma(`user_version = ${String(schemaVersion)}`);
-    return;
-  }
-
-  const objects = database
-    .prepare("SELECT count(*) FROM sqlite_schema")
-    .pluck()
-    .get();
-
-  if (version !== 0 || objects !== 0 || applicationId !== 0) {
+  // Upgrade only the exact schema written by this code; anything else that
+  // claims a known version, or that is not empty at version 0, is foreign and
+  // stays untouched.
+  if (
+    version < 0 ||
+    applicationId !== 0 ||
+    schemaObjects(database).join("\n") !== expectedObjects(version).join("\n")
+  ) {
     throw new IncompatibleProjectDatabaseError("not_a_project_database");
   }
 
-  database.exec(createProjects);
-  database.exec(createReferences);
+  for (const step of upgradeSteps.slice(version)) {
+    database.exec(step);
+  }
   database.pragma(`user_version = ${String(schemaVersion)}`);
 }
 
@@ -85,41 +102,43 @@ function comparable(sql: string): string {
 }
 
 /**
- * Whether the database holds exactly the version 1 schema: the `projects`
- * table as this code creates it and the index SQLite adds for its primary key.
+ * The objects of a schema as comparable lines: type, name, table and SQL. The
+ * indexes SQLite adds for keys have no SQL.
  */
-function hasVersion1Schema(database: Database.Database): boolean {
-  const objects: unknown[] = database
-    .prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name")
+function schemaObjects(database: Database.Database): string[] {
+  const rows: unknown[] = database
+    .prepare(
+      "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name",
+    )
     .all();
 
-  if (objects.length !== 2) {
-    return false;
-  }
+  return rows.map((row) => {
+    if (
+      typeof row !== "object" ||
+      row === null ||
+      !("type" in row) ||
+      !("name" in row) ||
+      !("tbl_name" in row) ||
+      !("sql" in row)
+    ) {
+      return "";
+    }
 
-  const [index, table] = objects;
-
-  return (
-    isSchemaObject(index, "index", "sqlite_autoindex_projects_1") &&
-    index.sql === null &&
-    isSchemaObject(table, "table", "projects") &&
-    typeof table.sql === "string" &&
-    comparable(table.sql) === comparable(createProjects)
-  );
+    const sql = typeof row.sql === "string" ? comparable(row.sql) : "";
+    return JSON.stringify([row.type, row.name, row.tbl_name, sql]);
+  });
 }
 
-function isSchemaObject(
-  value: unknown,
-  type: string,
-  name: string,
-): value is { type: string; name: string; sql: unknown } {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "type" in value &&
-    "name" in value &&
-    "sql" in value &&
-    value.type === type &&
-    value.name === name
-  );
+/** The objects this code creates for schema `version`, built in memory. */
+function expectedObjects(version: number): string[] {
+  const reference = new Database(":memory:");
+
+  try {
+    for (const step of upgradeSteps.slice(0, version)) {
+      reference.exec(step);
+    }
+    return schemaObjects(reference);
+  } finally {
+    reference.close();
+  }
 }

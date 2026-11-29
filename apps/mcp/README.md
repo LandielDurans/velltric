@@ -40,8 +40,12 @@ The adapter reads `daemon.json` again at every tool call, so the daemon can rest
 | `velltric_project_get`    | `{ id: string }`                                                                                  | `{ id, name }`                    | read-only                                      |
 | `velltric_reference_add`  | `{ projectId: string, url: string, role?: "primary" \| "complementary" }` (default complementary) | `{ id, projectId, role, url }`    | not read-only, not destructive, not idempotent |
 | `velltric_reference_list` | `{ projectId: string }`                                                                           | `{ references }`                  | read-only                                      |
+| `velltric_scope_list`     | `{ projectId: string }`                                                                           | `{ grants }`                      | read-only                                      |
+| `velltric_scope_check`    | `{ projectId: string, url: string }`                                                              | `{ allowed, reason, addresses? }` | read-only                                      |
 
-Each result carries the API body as `structuredContent`, validated by the output schema from `@velltric/contracts`, and the same JSON as a text block.
+Each result carries the API body as `structuredContent`, validated by the output schema from `@velltric/contracts`, and the same JSON as a text block. MCP requires an object schema, so `velltric_scope_check` declares the decision as one object in which `addresses` is present only when navigation is allowed.
+
+No tool grants or revokes scope. The adapter connects with the ordinary token, which the daemon refuses for scope changes, and ESLint forbids it to use `connectToLocalDaemonAsAdmin` or to name `daemon-admin.json`. The ESLint rule matches names, so it guards against mistakes, not against code written to evade it. The scope tools tell the model that only the person can grant scope, with `velltric scope grant`.
 
 ## Errors
 
@@ -65,7 +69,7 @@ stdout carries only MCP messages. The adapter writes one start line to stderr, a
 
 ## Tests
 
-- **In memory:** the official client is connected to the server in both protocol eras. Covered: the tool list, schemas and annotations, every success, every failure and argument validation.
+- **In memory:** the official client is connected to the server in both protocol eras. Covered: the tool list, schemas and annotations, the absence of any tool that grants or revokes scope, every success, every failure and argument validation.
 - **Process tests:** the built daemon and the built adapter run over STDIO. Covered:
   - every tool against the real API;
   - a daemon restart between two calls;
@@ -74,7 +78,7 @@ stdout carries only MCP messages. The adapter writes one start line to stderr, a
 
 ## Limitations
 
-- Only the project and reference tools exist; authorized scope, sessions, navigation, scans, jobs, blueprints and evidence come later. A registered reference grants no scope.
+- Only the project, reference and read-only scope tools exist; sessions, navigation, scans, jobs, blueprints and evidence come later. A registered reference grants no scope.
 - No resources, prompts, sampling or elicitation; no HTTP or remote MCP.
 - The start hint assumes the workspace layout (`apps/daemon/dist/main.js` next to `apps/mcp`).
 - The packages are not published; the `velltric-mcp` binary is declared for a future installation.

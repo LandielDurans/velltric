@@ -125,6 +125,68 @@ export default defineConfig(
     },
   },
   {
+    // The MCP adapter serves an agent: it must never use the admin credential,
+    // which alone may grant or revoke navigation scope. This block repeats the
+    // entry-point patterns above, because a later block replaces the rule.
+    files: ["apps/mcp/src/**/*.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "@velltric/client/node",
+              importNames: ["connectToLocalDaemonAsAdmin"],
+              message:
+                "The MCP adapter must never use the admin credential; only a person's CLI command may grant or revoke scope.",
+            },
+          ],
+          patterns: [
+            {
+              group: [
+                "@velltric/core/*",
+                "@velltric/infrastructure/*",
+                "@velltric/contracts/*",
+                "@velltric/client/*",
+                "!@velltric/client/node",
+                "**/packages/*/src",
+                "**/packages/*/src/**",
+              ],
+              message:
+                "Import packages only through their public entry points.",
+            },
+          ],
+        },
+      ],
+      "no-restricted-properties": [
+        "error",
+        {
+          property: "adminState",
+          message: "The MCP adapter must never read the admin credential.",
+        },
+        {
+          property: "connectToLocalDaemonAsAdmin",
+          message: "The MCP adapter must never use the admin credential.",
+        },
+      ],
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "Literal[value=/daemon-admin/]",
+          message: "The MCP adapter must never read the admin credential.",
+        },
+        {
+          selector: "TemplateElement[value.raw=/daemon-admin/]",
+          message: "The MCP adapter must never read the admin credential.",
+        },
+        {
+          selector: "ImportExpression",
+          message: "Dynamic imports could bypass the admin credential guard.",
+        },
+      ],
+    },
+  },
+  {
     // Contracts and the main client entry run in browsers too: no Node.js
     // APIs, no native code, and no Velltric package other than the contracts.
     files: ["packages/contracts/src/**/*.ts", "packages/client/src/**/*.ts"],

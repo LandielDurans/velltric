@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import {
   addReferenceRequest,
+  checkScopeRequest,
+  daemonAdminStateSchema,
+  grantScopeRequest,
+  scopeDecisionBody,
+  scopeGrantBody,
+  scopeGrantListBody,
   createProjectRequest,
   referenceBody,
   referenceListBody,
@@ -119,5 +125,112 @@ describe("daemon state contract", () => {
     ["a start time that is not ISO 8601", { ...state, startedAt: "yesterday" }],
   ])("rejects %s", (_description, value) => {
     expect(daemonStateSchema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe("scope contract", () => {
+  const grant = {
+    id: "g",
+    projectId: "p",
+    origin: "https://a.example",
+    pathPrefix: "/",
+    allowPrivateNetwork: false,
+  };
+
+  it("accepts the documented shapes", () => {
+    expect(scopeGrantBody.safeParse(grant).success).toBe(true);
+    expect(scopeGrantListBody.safeParse({ grants: [grant] }).success).toBe(
+      true,
+    );
+    expect(grantScopeRequest.safeParse({ origin: "o" }).success).toBe(true);
+    expect(
+      grantScopeRequest.safeParse({
+        origin: "o",
+        pathPrefix: "/a",
+        allowPrivateNetwork: true,
+      }).success,
+    ).toBe(true);
+    expect(checkScopeRequest.safeParse({ url: "u" }).success).toBe(true);
+    expect(
+      scopeDecisionBody.safeParse({
+        allowed: true,
+        reason: "granted",
+        addresses: ["93.184.216.34"],
+      }).success,
+    ).toBe(true);
+    expect(
+      scopeDecisionBody.safeParse({
+        allowed: false,
+        reason: "no_matching_grant",
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    ["a grant with an extra field", scopeGrantBody, { ...grant, x: 1 }],
+    [
+      "a grant with a textual flag",
+      scopeGrantBody,
+      { ...grant, allowPrivateNetwork: "true" },
+    ],
+    ["a grant request without an origin", grantScopeRequest, {}],
+    [
+      "a grant request with a textual flag",
+      grantScopeRequest,
+      { origin: "o", allowPrivateNetwork: "yes" },
+    ],
+    [
+      "a grant request with an extra field",
+      grantScopeRequest,
+      { origin: "o", wildcard: true },
+    ],
+    [
+      "a check request with an extra field",
+      checkScopeRequest,
+      { url: "u", x: 1 },
+    ],
+    [
+      "an allowed decision with a denial reason",
+      scopeDecisionBody,
+      { allowed: true, reason: "no_matching_grant", addresses: [] },
+    ],
+    [
+      "an allowed decision without addresses",
+      scopeDecisionBody,
+      { allowed: true, reason: "granted" },
+    ],
+    [
+      "a denied decision with the granted reason",
+      scopeDecisionBody,
+      { allowed: false, reason: "granted" },
+    ],
+    [
+      "a denied decision with addresses",
+      scopeDecisionBody,
+      { allowed: false, reason: "invalid_url", addresses: [] },
+    ],
+    [
+      "an unknown reason",
+      scopeDecisionBody,
+      { allowed: false, reason: "maybe" },
+    ],
+  ])("rejects %s", (_description, schema, value) => {
+    expect(schema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe("daemon admin state contract", () => {
+  const admin = { schemaVersion: 1, instanceId: "i", adminToken: "t" };
+
+  it("accepts schema version 1", () => {
+    expect(daemonAdminStateSchema.safeParse(admin).success).toBe(true);
+  });
+
+  it.each([
+    ["another schema version", { ...admin, schemaVersion: 2 }],
+    ["an empty token", { ...admin, adminToken: "" }],
+    ["an extra field", { ...admin, token: "t" }],
+  ])("rejects %s", (_description, value) => {
+    expect(daemonAdminStateSchema.safeParse(value).success).toBe(false);
   });
 });

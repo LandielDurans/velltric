@@ -108,7 +108,7 @@ function textOf(result: { content?: unknown }): string {
 describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
   "Velltric MCP server, protocol era %s",
   (era) => {
-    it("lists the six tools with their schemas and annotations", async () => {
+    it("lists the eight tools with their schemas and annotations", async () => {
       const client = await connect(
         era,
         scripted(() => json(200, {})),
@@ -123,6 +123,8 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         "velltric_project_list",
         "velltric_reference_add",
         "velltric_reference_list",
+        "velltric_scope_check",
+        "velltric_scope_list",
         "velltric_status",
       ]);
       expect(
@@ -171,12 +173,22 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           required: ["references"],
           additionalProperties: false,
         },
+        velltric_scope_list: {
+          required: ["grants"],
+          additionalProperties: false,
+        },
+        velltric_scope_check: {
+          required: ["allowed", "reason"],
+          additionalProperties: false,
+        },
       });
       for (const name of [
         "velltric_project_create",
         "velltric_project_get",
         "velltric_reference_add",
         "velltric_reference_list",
+        "velltric_scope_list",
+        "velltric_scope_check",
       ]) {
         expect(byName.get(name)?.inputSchema["additionalProperties"]).toBe(
           false,
@@ -201,9 +213,88 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         "velltric_project_list",
         "velltric_project_get",
         "velltric_reference_list",
+        "velltric_scope_list",
+        "velltric_scope_check",
       ]) {
         expect(byName.get(name)?.annotations?.readOnlyHint).toBe(true);
       }
+    });
+
+    it("offers no tool that grants or revokes scope", async () => {
+      const client = await connect(
+        era,
+        scripted(() => json(200, {})),
+      );
+
+      const { tools } = await client.listTools();
+      const scopeTools = tools.filter((tool) => tool.name.includes("scope"));
+
+      expect(scopeTools.map((tool) => tool.name).toSorted()).toStrictEqual([
+        "velltric_scope_check",
+        "velltric_scope_list",
+      ]);
+      for (const tool of tools) {
+        expect(tool.name).not.toMatch(/grant|revoke|allow|authorize/);
+      }
+    });
+
+    it("lists grants and checks URLs, with allowed and denied decisions", async () => {
+      const calls: string[] = [];
+      const grant = {
+        id: "01890000-0000-7000-8000-000000000003",
+        projectId: project.id,
+        origin: "https://app.example",
+        pathPrefix: "/",
+        allowPrivateNetwork: false,
+      };
+      let checks = 0;
+      const client = await connect(
+        era,
+        scripted((method) => {
+          if (method === "GET") {
+            return json(200, { grants: [grant] });
+          }
+          checks += 1;
+          return checks === 1
+            ? json(200, {
+                allowed: true,
+                reason: "granted",
+                addresses: ["93.184.216.34"],
+              })
+            : json(200, { allowed: false, reason: "no_matching_grant" });
+        }, calls),
+      );
+
+      const results = [
+        await client.callTool({
+          name: "velltric_scope_list",
+          arguments: { projectId: project.id },
+        }),
+        await client.callTool({
+          name: "velltric_scope_check",
+          arguments: { projectId: project.id, url: "https://app.example/x" },
+        }),
+        await client.callTool({
+          name: "velltric_scope_check",
+          arguments: { projectId: project.id, url: "https://other.example/" },
+        }),
+      ];
+
+      expect(results.map((result) => result.isError ?? false)).toStrictEqual([
+        false,
+        false,
+        false,
+      ]);
+      expect(results.map((result) => result.structuredContent)).toStrictEqual([
+        { grants: [grant] },
+        { allowed: true, reason: "granted", addresses: ["93.184.216.34"] },
+        { allowed: false, reason: "no_matching_grant" },
+      ]);
+      expect(calls).toStrictEqual([
+        `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/scope/grants`,
+        `POST http://127.0.0.1:43210/api/v1/projects/${project.id}/scope/check`,
+        `POST http://127.0.0.1:43210/api/v1/projects/${project.id}/scope/check`,
+      ]);
     });
 
     it("returns each API body as structured content and as JSON text", async () => {

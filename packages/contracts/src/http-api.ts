@@ -58,3 +58,61 @@ export type ErrorBody = z.infer<typeof errorBody>;
 export type ReferenceBody = z.infer<typeof referenceBody>;
 export type AddReferenceRequest = z.infer<typeof addReferenceRequest>;
 export type ReferenceListBody = z.infer<typeof referenceListBody>;
+
+export const scopeGrantBody = z.strictObject({
+  id: z.string(),
+  projectId: z.string(),
+  origin: z.string(),
+  pathPrefix: z.string(),
+  allowPrivateNetwork: z.boolean(),
+});
+
+/**
+ * Grants navigation within an exact origin and path prefix. Requires the admin
+ * token. `pathPrefix` defaults to `/` and `allowPrivateNetwork` to `false`.
+ */
+export const grantScopeRequest = z.strictObject({
+  origin: z.string(),
+  pathPrefix: z.string().optional(),
+  allowPrivateNetwork: z.boolean().optional(),
+});
+
+export const scopeGrantListBody = z.strictObject({
+  grants: z.array(scopeGrantBody),
+});
+
+export const checkScopeRequest = z.strictObject({
+  url: z.string(),
+});
+
+export const scopeDenialReason = z.enum([
+  "invalid_url",
+  "trailing_dot_host",
+  "always_denied_destination",
+  "no_matching_grant",
+  "private_destination_not_granted",
+  "unresolvable_host",
+]);
+
+/**
+ * Decision on one URL. An allowed decision lists the addresses that were
+ * checked; navigation must connect only to them.
+ */
+export const scopeDecisionBody = z.discriminatedUnion("allowed", [
+  z.strictObject({
+    allowed: z.literal(true),
+    reason: z.literal("granted"),
+    addresses: z.array(z.string()),
+  }),
+  z.strictObject({
+    allowed: z.literal(false),
+    reason: scopeDenialReason,
+  }),
+]);
+
+export type ScopeGrantBody = z.infer<typeof scopeGrantBody>;
+export type GrantScopeRequest = z.infer<typeof grantScopeRequest>;
+export type ScopeGrantListBody = z.infer<typeof scopeGrantListBody>;
+export type CheckScopeRequest = z.infer<typeof checkScopeRequest>;
+export type ScopeDenialReason = z.infer<typeof scopeDenialReason>;
+export type ScopeDecisionBody = z.infer<typeof scopeDecisionBody>;

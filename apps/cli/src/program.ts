@@ -5,6 +5,7 @@ import {
 } from "@velltric/client";
 import {
   connectToLocalDaemon,
+  connectToLocalDaemonAsAdmin,
   DaemonNotRunningError,
   type LocalDaemonConnection,
 } from "@velltric/client/node";
@@ -17,8 +18,30 @@ import {
   type Output,
   projectLine,
   referenceLine,
+  scopeDecisionLine,
+  scopeGrantLine,
   statusLine,
 } from "./output.js";
+import { processTerminal, type Terminal } from "./terminal.js";
+
+type Connect = (options: {
+  dataDirectory?: string;
+}) => Promise<LocalDaemonConnection>;
+
+/** What only a person at a terminal may use; replaced in tests. */
+export interface PersonalAccess {
+  /** Connects with the admin token, which may grant or revoke scope. */
+  readonly connectAsAdmin?: Connect;
+  readonly terminal?: Terminal;
+}
+
+/** A person did not confirm, or could not confirm, a scope change. */
+class NotConfirmedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NotConfirmedError";
+  }
+}
 
 interface GlobalOptions {
   readonly dataDir?: string;
@@ -32,11 +55,12 @@ interface GlobalOptions {
 export async function runCli(
   argv: readonly string[],
   output: Output,
-  connect: (options: {
-    dataDirectory?: string;
-  }) => Promise<LocalDaemonConnection> = connectToLocalDaemon,
+  connect: Connect = connectToLocalDaemon,
+  personal: PersonalAccess = {},
 ): Promise<number> {
   let exitCode: number = exitCodes.success;
+  const connectAsAdmin = personal.connectAsAdmin ?? connectToLocalDaemonAsAdmin;
+  const terminal = personal.terminal ?? processTerminal;
 
   const program = new Command("velltric")
     .description("Manage Velltric through the local daemon.")
@@ -59,6 +83,10 @@ export async function runCli(
         options: GlobalOptions,
         args: readonly string[],
       ) => Promise<void>,
+      connector: Connect = connect,
+      // Runs before connecting; a confirmation happens here.
+      before: (args: readonly string[]) => Promise<void> = () =>
+        Promise.resolve(),
     ) =>
     async (...commandArgs: unknown[]): Promise<void> => {
       const options = program.opts<GlobalOptions>();
@@ -71,7 +99,8 @@ export async function runCli(
         // Resolved lazily: the connection knows the final data directory.
         () => dataDirectory,
         async () => {
-          const connection = await connect(
+          await before(args);
+          const connection = await connector(
             options.dataDir === undefined
               ? {}
               : { dataDirectory: options.dataDir },
@@ -201,6 +230,165 @@ export async function runCli(
       }),
     );
 
+  /**
+   * Asks the person at the terminal to type `expected` back. Scope changes are
+   * refused without an interactive terminal; there is no option to skip this.
+   */
+  const confirm = async (
+    summary: readonly string[],
+    prompt: string,
+    expected: string,
+  ): Promise<void> => {
+    if (!terminal.interactive) {
+      throw new NotConfirmedError(
+        "Granting or revoking navigation scope needs a person at an interactive terminal; nothing was changed.",
+      );
+    }
+
+    for (const line of summary) {
+      output.error(line);
+    }
+
+    let answer: string;
+    try {
+      answer = await terminal.ask(prompt);
+    } catch {
+      // Ctrl+C or Ctrl+D at the prompt.
+      throw new NotConfirmedError("Not confirmed; nothing was changed.");
+    }
+
+    if (withoutBrackets(answer.trim().toLowerCase()) !== expected) {
+      throw new NotConfirmedError("Not confirmed; nothing was changed.");
+    }
+  };
+
+  const scope = program
+    .command("scope")
+    .description("manage where Velltric may navigate within a project");
+
+  const grantCommand = scope
+    .command("grant")
+    .argument("<projectId>", "project identifier")
+    .argument(
+      "<origin>",
+      "exact origin, such as https://app.example.com; no wildcards",
+    )
+    .option(
+      "--path-prefix <prefix>",
+      "allow only this path and the paths below it",
+    )
+    .option(
+      "--allow-private-network",
+      "allow loopback and private network destinations",
+    )
+    .description(
+      "grant navigation scope; asks you to type the host name to confirm",
+    );
+
+  grantCommand.action(
+    withDaemon(
+      async ({ client }, options, [projectId = "", origin = ""]) => {
+        const flags = grantCommand.opts<{
+          pathPrefix?: string;
+          allowPrivateNetwork?: boolean;
+        }>();
+        const granted = await client.grantScope(projectId, {
+          origin,
+          ...(flags.pathPrefix === undefined
+            ? {}
+            : { pathPrefix: flags.pathPrefix }),
+          allowPrivateNetwork: flags.allowPrivateNetwork === true,
+        });
+        print(options, granted, () => {
+          output.out(`Granted ${scopeGrantLine(granted)}`);
+        });
+      },
+      (options) => connectAsAdmin(options),
+      async ([projectId = "", origin = ""]) => {
+        const flags = grantCommand.opts<{
+          pathPrefix?: string;
+          allowPrivateNetwork?: boolean;
+        }>();
+        // Only the scheme, host and port are shown, never credentials, a
+        // path or a query string; the daemon applies the full origin rules.
+        const url = parsedUrl(origin);
+        if (url === undefined || url.hostname === "") {
+          throw new NotConfirmedError(
+            "The origin is not a URL with a host; nothing was changed.",
+          );
+        }
+        await confirm(
+          [
+            `Velltric will be allowed to navigate, in project ${projectId}:`,
+            `  origin: ${url.origin}`,
+            `  paths: ${flags.pathPrefix ?? "/"} and below`,
+            `  private network: ${flags.allowPrivateNetwork === true ? "allowed" : "not allowed"}`,
+          ],
+          `Type the host name (${url.hostname}) to confirm: `,
+          withoutBrackets(url.hostname),
+        );
+      },
+    ),
+  );
+
+  scope
+    .command("list")
+    .argument("<projectId>", "project identifier")
+    .description("list the scope grants of a project")
+    .action(
+      withDaemon(async ({ client }, options, [projectId = ""]) => {
+        const listed = await client.listScopeGrants(projectId);
+        print(options, listed, () => {
+          if (listed.grants.length === 0) {
+            output.out("No scope grants.");
+          }
+          for (const item of listed.grants) {
+            output.out(scopeGrantLine(item));
+          }
+        });
+      }),
+    );
+
+  scope
+    .command("revoke")
+    .argument("<projectId>", "project identifier")
+    .argument("<grantId>", "identifier of the grant")
+    .description(
+      "revoke a scope grant; asks you to type the grant identifier to confirm",
+    )
+    .action(
+      withDaemon(
+        async ({ client }, options, [projectId = "", grantId = ""]) => {
+          await client.revokeScopeGrant(projectId, grantId);
+          if (options.json !== true) {
+            output.out(`Revoked ${grantId}.`);
+          }
+        },
+        (options) => connectAsAdmin(options),
+        async ([projectId = "", grantId = ""]) => {
+          await confirm(
+            [`The grant ${grantId} of project ${projectId} will be revoked.`],
+            "Type the grant identifier to confirm: ",
+            grantId.toLowerCase(),
+          );
+        },
+      ),
+    );
+
+  scope
+    .command("check")
+    .argument("<projectId>", "project identifier")
+    .argument("<url>", "URL to check")
+    .description("show whether navigating to a URL is within the scope")
+    .action(
+      withDaemon(async ({ client }, options, [projectId = "", url = ""]) => {
+        const decision = await client.checkScope(projectId, url);
+        print(options, decision, () => {
+          output.out(scopeDecisionLine(decision));
+        });
+      }),
+    );
+
   try {
     await program.parseAsync([...argv], { from: "user" });
   } catch (error) {
@@ -221,6 +409,18 @@ const daemonEntryPoint = fileURLToPath(
   new URL("../../daemon/dist/main.js", import.meta.url),
 );
 
+function parsedUrl(text: string): URL | undefined {
+  try {
+    return new URL(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function withoutBrackets(host: string): string {
+  return host.replace(/^\[(.*)\]$/, "$1");
+}
+
 function startHint(dataDirectory: string | undefined): string {
   const dataOption =
     dataDirectory === undefined ? "" : ` --data-dir "${dataDirectory}"`;
@@ -236,6 +436,11 @@ async function runAction(
     await action();
     return exitCodes.success;
   } catch (error) {
+    if (error instanceof NotConfirmedError) {
+      output.error(error.message);
+      return exitCodes.notConfirmed;
+    }
+
     if (error instanceof DaemonNotRunningError) {
       output.error(`${error.message} ${startHint(error.dataDirectory)}`);
       return exitCodes.daemonUnavailable;

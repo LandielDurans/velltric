@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 
 import { SqliteProjectStore } from "./sqlite-project-store.js";
 import { SqliteReferenceStore } from "./sqlite-reference-store.js";
+import { SqliteScopeGrantStore } from "./sqlite-scope-grant-store.js";
 import { WhatwgUrlParser } from "./whatwg-url-parser.js";
 import { prepareSchema } from "./workspace-schema.js";
 
@@ -16,17 +17,20 @@ export class SqliteWorkspaceDatabase {
   readonly #database: Database.Database;
   readonly projects: SqliteProjectStore;
   readonly references: SqliteReferenceStore;
+  readonly scopeGrants: SqliteScopeGrantStore;
 
   private constructor(database: Database.Database) {
     this.#database = database;
     this.projects = new SqliteProjectStore(database);
-    this.references = new SqliteReferenceStore(database, new WhatwgUrlParser());
+    const urlParser = new WhatwgUrlParser();
+    this.references = new SqliteReferenceStore(database, urlParser);
+    this.scopeGrants = new SqliteScopeGrantStore(database, urlParser);
   }
 
   /**
    * Opens the database at `location` and prepares its schema in one immediate
    * transaction (see `prepareSchema`): an empty database is created at the
-   * current version, version 1 is upgraded, newer and foreign databases are
+   * current version, versions 1 and 2 are upgraded, newer and foreign databases are
    * refused with `IncompatibleProjectDatabaseError` and left unmodified.
    *
    * Foreign keys are enforced. A blank location is rejected before anything is

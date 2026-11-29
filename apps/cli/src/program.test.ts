@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { exitCodes } from "./exit-codes.js";
 import type { Output } from "./output.js";
 import { runCli } from "./program.js";
+import type { Terminal } from "./terminal.js";
 
 const project = { id: "01890000-0000-7000-8000-000000000001", name: "Demo" };
 const reference = {
@@ -56,6 +57,387 @@ const json = (status: number, body: unknown): Promise<Response> =>
       headers: { "content-type": "application/json" },
     }),
   );
+
+interface Sent {
+  readonly method: string;
+  readonly url: string;
+  readonly authorization: string | null;
+  readonly body: unknown;
+}
+
+/** A connection that records each request and answers with `status` and `body`. */
+function recording(
+  sent: Sent[],
+  token: string,
+  status: number,
+  body: unknown,
+): (options: { dataDirectory?: string }) => Promise<LocalDaemonConnection> {
+  return () =>
+    Promise.resolve({
+      dataDirectory: "/d",
+      port: 1,
+      instanceId: "i",
+      client: new VelltricClient({
+        baseUrl: "http://127.0.0.1:43210/api/v1",
+        token,
+        fetch: (input, init) => {
+          sent.push({
+            method: init?.method ?? "GET",
+            url: input instanceof Request ? input.url : String(input),
+            authorization: new Headers(init?.headers).get("authorization"),
+            body:
+              typeof init?.body === "string"
+                ? (JSON.parse(init.body) as unknown)
+                : undefined,
+          });
+          return status === 204
+            ? Promise.resolve(new Response(null, { status }))
+            : json(status, body);
+        },
+      }),
+    });
+}
+
+/** A terminal that answers with the given lines, recording the questions. */
+function terminal(
+  interactive: boolean,
+  ...answers: string[]
+): Terminal & { questions: string[] } {
+  const questions: string[] = [];
+  return {
+    interactive,
+    questions,
+    ask: (question) => {
+      questions.push(question);
+      return Promise.resolve(answers.shift() ?? "");
+    },
+  };
+}
+
+const grantBody = {
+  id: "01890000-0000-7000-8000-000000000003",
+  projectId: project.id,
+  origin: "https://app.example",
+  pathPrefix: "/app",
+  allowPrivateNetwork: false,
+};
+
+const refuseOrdinary = () =>
+  Promise.reject(new Error("The ordinary connection must not be used."));
+
+describe("velltric scope", () => {
+  it("grants with the admin connection after the host name is typed", async () => {
+    const output = recorder();
+    const sent: Sent[] = [];
+    const person = terminal(true, "  App.Example ");
+
+    const code = await runCli(
+      [
+        "scope",
+        "grant",
+        "--path-prefix",
+        "/app",
+        project.id,
+        "https://app.example",
+      ],
+      output,
+      refuseOrdinary,
+      {
+        connectAsAdmin: recording(sent, "admin-token", 201, grantBody),
+        terminal: person,
+      },
+    );
+
+    expect(code).toBe(exitCodes.success);
+    expect(person.questions).toStrictEqual([
+      "Type the host name (app.example) to confirm: ",
+    ]);
+    expect(output.stderr).toContain("  private network: not allowed");
+    expect(sent).toStrictEqual([
+      {
+        method: "POST",
+        url: `http://127.0.0.1:43210/api/v1/projects/${project.id}/scope/grants`,
+        authorization: "Bearer admin-token",
+        body: {
+          origin: "https://app.example",
+          pathPrefix: "/app",
+          allowPrivateNetwork: false,
+        },
+      },
+    ]);
+    expect(output.stdout).toStrictEqual([
+      `Granted ${grantBody.id}  https://app.example/app  public network only`,
+    ]);
+  });
+
+  it("sends --allow-private-network and accepts an IPv6 host without brackets", async () => {
+    const sent: Sent[] = [];
+
+    const code = await runCli(
+      [
+        "scope",
+        "grant",
+        "--allow-private-network",
+        project.id,
+        "http://[::1]:3000",
+      ],
+      recorder(),
+      refuseOrdinary,
+      {
+        connectAsAdmin: recording(sent, "admin-token", 201, {
+          ...grantBody,
+          origin: "http://[::1]:3000",
+          pathPrefix: "/",
+          allowPrivateNetwork: true,
+        }),
+        terminal: terminal(true, "::1"),
+      },
+    );
+
+    expect(code).toBe(exitCodes.success);
+    expect(sent[0]?.body).toStrictEqual({
+      origin: "http://[::1]:3000",
+      allowPrivateNetwork: true,
+    });
+  });
+
+  it.each([
+    ["without an interactive terminal", terminal(false, "app.example")],
+    ["when another host name is typed", terminal(true, "evil.example")],
+    ["when nothing is typed", terminal(true, "")],
+  ])("changes nothing %s", async (_description, person) => {
+    const output = recorder();
+    let connected = false;
+
+    const code = await runCli(
+      ["scope", "grant", project.id, "https://app.example"],
+      output,
+      refuseOrdinary,
+      {
+        connectAsAdmin: () => {
+          connected = true;
+          return Promise.reject(new Error("unexpected"));
+        },
+        terminal: person,
+      },
+    );
+
+    expect(code).toBe(exitCodes.notConfirmed);
+    expect(connected).toBe(false);
+    expect(output.stdout).toStrictEqual([]);
+    expect(output.stderr.at(-1)).toMatch(/nothing was changed/);
+  });
+
+  it.each([
+    [
+      "an aborted prompt",
+      {
+        interactive: true,
+        ask: () => Promise.reject(new Error("Aborted with Ctrl+C")),
+      },
+    ],
+    ["an origin that is not a URL", terminal(true, "app.example")],
+    ["an origin URL without a host", terminal(true, "")],
+  ])("changes nothing after %s", async (description, person) => {
+    const output = recorder();
+    let connected = false;
+
+    const code = await runCli(
+      [
+        "scope",
+        "grant",
+        project.id,
+        description.includes("without a host")
+          ? "javascript:void(0)"
+          : description.includes("URL")
+            ? "not a url"
+            : "https://app.example",
+      ],
+      output,
+      refuseOrdinary,
+      {
+        connectAsAdmin: () => {
+          connected = true;
+          return Promise.reject(new Error("unexpected"));
+        },
+        terminal: person,
+      },
+    );
+
+    expect(code).toBe(exitCodes.notConfirmed);
+    expect(connected).toBe(false);
+    expect(output.stderr.at(-1)).toMatch(/nothing was changed/);
+  });
+
+  it("shows only the scheme, host and port of the origin it asks about", async () => {
+    const output = recorder();
+    const person = terminal(true, "app.example");
+
+    await runCli(
+      [
+        "scope",
+        "grant",
+        project.id,
+        "https://user:s3cret@App.Example:443/x?token=abc",
+      ],
+      output,
+      refuseOrdinary,
+      {
+        connectAsAdmin: recording([], "admin-token", 400, {
+          error: {
+            code: "invalid_scope_origin",
+            message: "A scope origin must be an origin.",
+          },
+        }),
+        terminal: person,
+      },
+    );
+
+    expect(output.stderr).toContain("  origin: https://app.example");
+    expect([...output.stderr, ...person.questions].join("\n")).not.toMatch(
+      /s3cret|token=abc|user/,
+    );
+  });
+
+  it("revokes with the admin connection after the grant identifier is typed", async () => {
+    const output = recorder();
+    const sent: Sent[] = [];
+
+    const code = await runCli(
+      ["scope", "revoke", project.id, grantBody.id],
+      output,
+      refuseOrdinary,
+      {
+        connectAsAdmin: recording(sent, "admin-token", 204, undefined),
+        terminal: terminal(true, grantBody.id.toUpperCase()),
+      },
+    );
+
+    expect(code).toBe(exitCodes.success);
+    expect(sent).toMatchObject([
+      {
+        method: "DELETE",
+        url: `http://127.0.0.1:43210/api/v1/projects/${project.id}/scope/grants/${grantBody.id}`,
+        authorization: "Bearer admin-token",
+      },
+    ]);
+    expect(output.stdout).toStrictEqual([`Revoked ${grantBody.id}.`]);
+  });
+
+  it.each([
+    ["without an interactive terminal", terminal(false, grantBody.id)],
+    ["when another identifier is typed", terminal(true, "yes")],
+  ])("revokes nothing %s", async (_description, person) => {
+    let connected = false;
+
+    const code = await runCli(
+      ["scope", "revoke", project.id, grantBody.id],
+      recorder(),
+      refuseOrdinary,
+      {
+        connectAsAdmin: () => {
+          connected = true;
+          return Promise.reject(new Error("unexpected"));
+        },
+        terminal: person,
+      },
+    );
+
+    expect(code).toBe(exitCodes.notConfirmed);
+    expect(connected).toBe(false);
+  });
+
+  it("prints nothing on standard output for a revocation with --json", async () => {
+    const output = recorder();
+
+    await runCli(
+      ["--json", "scope", "revoke", project.id, grantBody.id],
+      output,
+      refuseOrdinary,
+      {
+        connectAsAdmin: recording([], "admin-token", 204, undefined),
+        terminal: terminal(true, grantBody.id),
+      },
+    );
+
+    expect(output.stdout).toStrictEqual([]);
+  });
+
+  it("lists grants and checks URLs with the ordinary connection, without confirmation", async () => {
+    const output = recorder();
+    const person = terminal(false);
+    const sent: Sent[] = [];
+    const admin = { connectAsAdmin: refuseOrdinary, terminal: person };
+
+    await runCli(
+      ["scope", "list", project.id],
+      output,
+      recording(sent, "secret-token", 200, { grants: [grantBody] }),
+      admin,
+    );
+    await runCli(
+      ["scope", "list", project.id],
+      output,
+      recording(sent, "secret-token", 200, { grants: [] }),
+      admin,
+    );
+    await runCli(
+      ["scope", "check", project.id, "https://app.example/app/x"],
+      output,
+      recording(sent, "secret-token", 200, {
+        allowed: true,
+        reason: "granted",
+        addresses: ["93.184.216.34", "2606:2800::1"],
+      }),
+      admin,
+    );
+    await runCli(
+      ["scope", "check", project.id, "https://app.example/other"],
+      output,
+      recording(sent, "secret-token", 200, {
+        allowed: false,
+        reason: "no_matching_grant",
+      }),
+      admin,
+    );
+
+    expect(person.questions).toStrictEqual([]);
+    expect(sent.map((request) => request.authorization)).toStrictEqual(
+      Array(4).fill("Bearer secret-token"),
+    );
+    expect(sent[2]?.body).toStrictEqual({ url: "https://app.example/app/x" });
+    expect(output.stdout).toStrictEqual([
+      `${grantBody.id}  https://app.example/app  public network only`,
+      "No scope grants.",
+      "Allowed; checked addresses: 93.184.216.34, 2606:2800::1.",
+      "Denied: no_matching_grant.",
+    ]);
+  });
+
+  it("exits with 5 when the daemon refuses a grant", async () => {
+    const output = recorder();
+
+    const code = await runCli(
+      ["scope", "grant", project.id, "http://169.254.169.254"],
+      output,
+      refuseOrdinary,
+      {
+        connectAsAdmin: recording([], "admin-token", 400, {
+          error: {
+            code: "always_denied_destination",
+            message: "The origin leads to a destination that is never allowed.",
+          },
+        }),
+        terminal: terminal(true, "169.254.169.254"),
+      },
+    );
+
+    expect(code).toBe(exitCodes.apiError);
+    expect(output.stderr.at(-1)).toBe(
+      "The origin leads to a destination that is never allowed. (always_denied_destination)",
+    );
+  });
+});
 
 describe("velltric", () => {
   it("creates a project and prints it", async () => {
@@ -266,6 +648,9 @@ describe("velltric", () => {
     ["no command", []],
     ["a command group without a subcommand", ["project"]],
     ["reference add without a URL", ["reference", "add", "p"]],
+    ["scope without a subcommand", ["scope"]],
+    ["scope grant without an origin", ["scope", "grant", "p"]],
+    ["scope revoke without a grant", ["scope", "revoke", "p"]],
   ])("exits with 2 for %s", async (_description, argv) => {
     const code = await runCli(
       argv,

@@ -4,6 +4,7 @@ import { isAbsolute, join, resolve } from "node:path";
 export const dataFiles = {
   database: "velltric.db",
   state: "daemon.json",
+  adminState: "daemon-admin.json",
   lock: "daemon.lock",
 } as const;
 

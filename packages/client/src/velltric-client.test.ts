@@ -146,6 +146,99 @@ describe("VelltricClient", () => {
     });
   });
 
+  it("grants, lists, revokes and checks scope of a URL-encoded project", async () => {
+    const grant = {
+      id: "g1",
+      projectId: "a/b",
+      origin: "https://a.example",
+      pathPrefix: "/app",
+      allowPrivateNetwork: false,
+    };
+    const granted = await serve(201, JSON.stringify(grant));
+    expect(
+      await granted.client.grantScope("a/b", {
+        origin: "https://a.example",
+        pathPrefix: "/app",
+        allowPrivateNetwork: false,
+      }),
+    ).toStrictEqual(grant);
+    expect(granted.requests[0]).toMatchObject({
+      method: "POST",
+      url: "/api/v1/projects/a%2Fb/scope/grants",
+      body: JSON.stringify({
+        origin: "https://a.example",
+        pathPrefix: "/app",
+        allowPrivateNetwork: false,
+      }),
+    });
+
+    const minimal = await serve(201, JSON.stringify(grant));
+    await minimal.client.grantScope("p", { origin: "https://a.example" });
+    expect(minimal.requests[0]?.body).toBe(
+      JSON.stringify({ origin: "https://a.example" }),
+    );
+
+    const listed = await serve(200, JSON.stringify({ grants: [grant] }));
+    expect(await listed.client.listScopeGrants("a/b")).toStrictEqual({
+      grants: [grant],
+    });
+    expect(listed.requests[0]).toMatchObject({
+      method: "GET",
+      url: "/api/v1/projects/a%2Fb/scope/grants",
+    });
+
+    const revoked = await serve(204, "");
+    await revoked.client.revokeScopeGrant("a/b", "g/1");
+    expect(revoked.requests[0]).toMatchObject({
+      method: "DELETE",
+      url: "/api/v1/projects/a%2Fb/scope/grants/g%2F1",
+      contentType: undefined,
+      body: "",
+    });
+
+    const decision = {
+      allowed: true,
+      reason: "granted",
+      addresses: ["1.1.1.1"],
+    };
+    const checked = await serve(200, JSON.stringify(decision));
+    expect(
+      await checked.client.checkScope("a/b", "https://a.example/x"),
+    ).toStrictEqual(decision);
+    expect(checked.requests[0]).toMatchObject({
+      method: "POST",
+      url: "/api/v1/projects/a%2Fb/scope/check",
+      body: JSON.stringify({ url: "https://a.example/x" }),
+    });
+  });
+
+  it("refuses a revocation answered with anything but 204", async () => {
+    const { client } = await serve(200, JSON.stringify({ revoked: true }));
+
+    expect(await failureOf(client.revokeScopeGrant("p", "g"))).toBeInstanceOf(
+      InvalidResponseError,
+    );
+  });
+
+  it("refuses a 204 answer to a request that expects a body", async () => {
+    const { client } = await serve(204, "");
+
+    expect(await failureOf(client.listScopeGrants("p"))).toBeInstanceOf(
+      InvalidResponseError,
+    );
+  });
+
+  it("refuses a decision that allows without addresses", async () => {
+    const { client } = await serve(
+      200,
+      JSON.stringify({ allowed: true, reason: "granted" }),
+    );
+
+    expect(await failureOf(client.checkScope("p", "u"))).toBeInstanceOf(
+      InvalidResponseError,
+    );
+  });
+
   it("rejects a reference body with an unknown role", async () => {
     const { client } = await serve(
       201,

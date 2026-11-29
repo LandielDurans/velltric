@@ -22,14 +22,32 @@ import {
   IncompatibleProjectDatabaseError,
   StoredProjectIntegrityError,
   StoredReferenceIntegrityError,
+  StoredScopeGrantIntegrityError,
 } from "./project-database-errors.js";
 import { describeProjectStoreContract } from "./project-store-contract.test-support.js";
 import { describeReferenceStoreContract } from "./reference-store-contract.test-support.js";
+import { describeScopeGrantStoreContract } from "./scope-grant-store-contract.test-support.js";
 import type { SqliteProjectStore } from "./sqlite-project-store.js";
 import { SqliteWorkspaceDatabase } from "./sqlite-workspace-database.js";
 
 const firstId = "01890000-0000-7000-8000-000000000001";
 const secondId = "01890000-0000-7000-8000-000000000002";
+
+const version1Schema = [
+  "CREATE TABLE projects (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL) STRICT",
+];
+
+const version2Schema = [
+  ...version1Schema,
+  `CREATE TABLE project_references (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects (id),
+    role TEXT NOT NULL CHECK (role IN ('primary', 'complementary')),
+    url TEXT NOT NULL
+  ) STRICT`,
+  "CREATE UNIQUE INDEX project_references_one_primary ON project_references (project_id) WHERE role = 'primary'",
+  "CREATE INDEX project_references_by_project ON project_references (project_id)",
+];
 
 /** Handles opened by a test; every one is closed after the test. */
 const openHandles: { close(): unknown }[] = [];
@@ -119,6 +137,36 @@ describeReferenceStoreContract("SQLite file", () => {
   return { projects: database.projects, references: database.references };
 });
 
+describeScopeGrantStoreContract("SQLite in memory", () => {
+  const database = openDatabase(":memory:");
+  return { projects: database.projects, scopeGrants: database.scopeGrants };
+});
+
+describeScopeGrantStoreContract("SQLite file", () => {
+  const location = databasePath();
+  rmSync(location, { force: true });
+  const database = openDatabase(location);
+  return { projects: database.projects, scopeGrants: database.scopeGrants };
+});
+
+/** Writes a database file with the given statements and schema version. */
+function writeRaw(
+  location: string,
+  statements: readonly string[],
+  version: number,
+  pragma = "",
+): void {
+  const raw = new Database(location);
+  for (const statement of statements) {
+    raw.exec(statement);
+  }
+  if (pragma !== "") {
+    raw.pragma(pragma);
+  }
+  raw.pragma(`user_version = ${String(version)}`);
+  raw.close();
+}
+
 describe("SqliteWorkspaceDatabase", () => {
   it("keeps projects after the database is closed and opened again", () => {
     const location = databasePath();
@@ -138,13 +186,13 @@ describe("SqliteWorkspaceDatabase", () => {
     ).toBe("Checkout redesign");
   });
 
-  it("creates the whole schema at version 2 in an empty database", () => {
+  it("creates the whole schema at version 3 in an empty database", () => {
     const location = databasePath();
     openDatabase(location).close();
 
     const raw = openRaw(location);
 
-    expect(raw.pragma("user_version", { simple: true })).toBe(2);
+    expect(raw.pragma("user_version", { simple: true })).toBe(3);
     expect(
       raw
         .prepare(
@@ -152,10 +200,10 @@ describe("SqliteWorkspaceDatabase", () => {
         )
         .pluck()
         .all(),
-    ).toStrictEqual(["project_references", "projects"]);
+    ).toStrictEqual(["project_references", "projects", "scope_grants"]);
   });
 
-  it("upgrades a version 1 database to version 2 and keeps its projects", () => {
+  it("upgrades a version 1 database to version 3 and keeps its projects", () => {
     const location = databasePath();
     const raw = new Database(location);
     raw.exec(
@@ -175,10 +223,95 @@ describe("SqliteWorkspaceDatabase", () => {
     expect(
       database.references.listReferences(ProjectId.from(firstId)),
     ).toStrictEqual([]);
+    expect(
+      database.scopeGrants.listGrants(ProjectId.from(firstId)),
+    ).toStrictEqual([]);
     database.close();
     const check = openRaw(location);
-    expect(check.pragma("user_version", { simple: true })).toBe(2);
+    expect(check.pragma("user_version", { simple: true })).toBe(3);
   });
+
+  it("upgrades a version 2 database to version 3 and keeps its projects and references", () => {
+    const location = databasePath();
+    writeRaw(location, version2Schema, 2);
+    const raw = new Database(location);
+    raw
+      .prepare("INSERT INTO projects (id, name) VALUES (?, ?)")
+      .run(firstId, "Kept");
+    raw
+      .prepare(
+        "INSERT INTO project_references (id, project_id, role, url) VALUES (?, ?, ?, ?)",
+      )
+      .run(secondId, firstId, "primary", "https://a.example/");
+    raw.close();
+
+    const database = openDatabase(location);
+
+    expect(
+      database.references
+        .listReferences(ProjectId.from(firstId))
+        .map((reference) => reference.url.value),
+    ).toStrictEqual(["https://a.example/"]);
+    expect(
+      database.scopeGrants.listGrants(ProjectId.from(firstId)),
+    ).toStrictEqual([]);
+    database.close();
+    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(3);
+  });
+
+  it("creates the same schema by upgrading as in an empty database", () => {
+    const schemaOf = (location: string) =>
+      openRaw(location)
+        .prepare("SELECT type, name, tbl_name FROM sqlite_schema ORDER BY name")
+        .all();
+    const fresh = databasePath();
+    openDatabase(fresh).close();
+    const upgraded = `${fresh}-upgraded`;
+    writeRaw(upgraded, version1Schema, 1);
+    openDatabase(upgraded).close();
+
+    expect(schemaOf(upgraded)).toStrictEqual(schemaOf(fresh));
+  });
+
+  it.each([
+    ["only the version 1 table", version1Schema, ""],
+    [
+      "the version 2 schema and another object",
+      [...version2Schema, "CREATE TABLE notes (body TEXT)"],
+      "",
+    ],
+    [
+      "the version 2 schema without one of its indexes",
+      version2Schema.slice(0, 3),
+      "",
+    ],
+    [
+      "a references table with other columns",
+      [
+        ...version1Schema,
+        "CREATE TABLE project_references (id TEXT PRIMARY KEY, url TEXT)",
+      ],
+      "",
+    ],
+    [
+      "the version 2 schema and an application identifier",
+      version2Schema,
+      "application_id = 1234",
+    ],
+  ])(
+    "refuses a version 2 database with %s and leaves it unmodified",
+    (_description, statements, pragma) => {
+      const location = databasePath();
+      writeRaw(location, statements, 2, pragma);
+      const before = fileDigest(location);
+
+      const error = thrownBy(() => openDatabase(location));
+
+      expect(error).toBeInstanceOf(IncompatibleProjectDatabaseError);
+      expect(error).toHaveProperty("reason", "not_a_project_database");
+      expect(fileDigest(location)).toBe(before);
+    },
+  );
 
   it.each([
     ["only an unrelated table", ["CREATE TABLE notes (body TEXT)"], ""],
@@ -195,6 +328,7 @@ describe("SqliteWorkspaceDatabase", () => {
       ],
       "",
     ],
+    ["the version 2 schema", version2Schema, ""],
     [
       "the version 1 table and an application identifier",
       [
@@ -225,7 +359,7 @@ describe("SqliteWorkspaceDatabase", () => {
     },
   );
 
-  it("opens a version 2 database without modifying it", () => {
+  it("opens a version 3 database without modifying it", () => {
     const location = databasePath();
     openDatabase(location).close();
     const before = fileDigest(location);
@@ -239,7 +373,7 @@ describe("SqliteWorkspaceDatabase", () => {
     const location = databasePath();
     const raw = openRaw(location);
     raw.exec("CREATE TABLE projects (id TEXT, name TEXT, extra TEXT)");
-    raw.pragma("user_version = 3");
+    raw.pragma("user_version = 4");
     raw.close();
     const before = fileDigest(location);
 
@@ -310,7 +444,7 @@ describe("SqliteWorkspaceDatabase", () => {
     () => {
       const location = databasePath();
       const raw = openRaw(location);
-      raw.pragma("user_version = 3");
+      raw.pragma("user_version = 4");
       raw.close();
 
       thrownBy(() => track(SqliteWorkspaceDatabase.open(location)));
@@ -329,7 +463,7 @@ describe("SqliteWorkspaceDatabase", () => {
   it("does not leave the database file open after refusing it", () => {
     const location = databasePath();
     const raw = openRaw(location);
-    raw.pragma("user_version = 3");
+    raw.pragma("user_version = 4");
     raw.close();
 
     thrownBy(() => track(SqliteWorkspaceDatabase.open(location)));
@@ -481,6 +615,80 @@ describe("SqliteWorkspaceDatabase", () => {
         expect(String(error)).not.toContain("corrupted");
       },
     );
+  });
+
+  describe("with a corrupted scope grant row", () => {
+    function grantsWithRow(row: [string, string, string, string, number]) {
+      const location = databasePath();
+      openDatabase(location).close();
+      // Tracked, so it is closed even when the insertion throws; Windows
+      // cannot remove a file that is still open.
+      const raw = openRaw(location);
+      raw
+        .prepare("INSERT INTO projects (id, name) VALUES (?, ?)")
+        .run(firstId, "P");
+      raw
+        .prepare(
+          "INSERT INTO scope_grants (id, project_id, origin, path_prefix, allow_private_network) VALUES (?, ?, ?, ?, ?)",
+        )
+        .run(...row);
+      raw.close();
+      return openDatabase(location).scopeGrants;
+    }
+
+    it.each([
+      [
+        "an invalid identifier",
+        ["corrupted-grant-id", firstId, "https://a.example", "/", 0],
+      ],
+      [
+        "an origin that is not normalized",
+        [secondId, firstId, "https://A.example:443", "/", 0],
+      ],
+      [
+        "an origin with a path",
+        [secondId, firstId, "https://a.example/corrupted", "/", 0],
+      ],
+      [
+        "an origin with credentials",
+        [secondId, firstId, "https://corrupted:pw@a.example", "/", 0],
+      ],
+      [
+        "a value that is not an origin",
+        [secondId, firstId, "corrupted-origin-value", "/", 0],
+      ],
+      [
+        "a path prefix that is not normalized",
+        [secondId, firstId, "https://a.example", "/corrupted/", 0],
+      ],
+      [
+        "an invalid path prefix",
+        [secondId, firstId, "https://a.example", "/corrupted/../x", 0],
+      ],
+    ] as const)(
+      "reports %s instead of skipping it, without echoing it",
+      (_description, row) => {
+        const grants = grantsWithRow([...row]);
+
+        const error = thrownBy(() =>
+          grants.listGrants(ProjectId.from(firstId)),
+        );
+
+        expect(error).toBeInstanceOf(StoredScopeGrantIntegrityError);
+        expect(error).not.toBeInstanceOf(WorkspaceValidationError);
+        expect(error).toHaveProperty(
+          "message",
+          "A stored scope grant is not a valid domain value.",
+        );
+        expect(String(error)).not.toContain("corrupted");
+      },
+    );
+
+    it("refuses a private-network flag other than 0 or 1 at the database level", () => {
+      expect(() =>
+        grantsWithRow([secondId, firstId, "https://a.example", "/", 2]),
+      ).toThrow();
+    });
   });
 
   it("refuses a role other than primary or complementary at the database level", () => {

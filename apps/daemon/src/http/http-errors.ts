@@ -3,6 +3,9 @@ import {
   DuplicateReferenceIdError,
   PrimaryReferenceExistsError,
   ProjectNotFoundError,
+  ScopeGrantExistsError,
+  ScopeGrantNotFoundError,
+  ScopeGrantRefusedError,
   WorkspaceValidationError,
 } from "@velltric/core";
 import { z } from "zod";
@@ -83,6 +86,27 @@ export function mapError(error: unknown): MappedError {
       409,
       "reference_already_exists",
       "The reference already exists.",
+    );
+  }
+
+  // The destination policy refused a grant; the reason is the error code.
+  if (error instanceof ScopeGrantRefusedError) {
+    return mapped(400, error.reason, error.message);
+  }
+
+  if (error instanceof ScopeGrantExistsError) {
+    return mapped(
+      409,
+      "scope_grant_exists",
+      "The project already has a grant for this origin and path prefix.",
+    );
+  }
+
+  if (error instanceof ScopeGrantNotFoundError) {
+    return mapped(
+      404,
+      "scope_grant_not_found",
+      "The scope grant does not exist.",
     );
   }
 
