@@ -1,5 +1,7 @@
 import {
   DuplicateProjectIdError,
+  DuplicateReferenceIdError,
+  PrimaryReferenceExistsError,
   ProjectNotFoundError,
   WorkspaceValidationError,
 } from "@velltric/core";
@@ -66,6 +68,22 @@ export function mapError(error: unknown): MappedError {
 
   if (error instanceof DuplicateProjectIdError) {
     return mapped(409, "project_already_exists", "The project already exists.");
+  }
+
+  if (error instanceof PrimaryReferenceExistsError) {
+    return mapped(
+      409,
+      "primary_reference_exists",
+      "The project already has a primary reference.",
+    );
+  }
+
+  if (error instanceof DuplicateReferenceIdError) {
+    return mapped(
+      409,
+      "reference_already_exists",
+      "The reference already exists.",
+    );
   }
 
   const statusCode = frameworkStatus(error);
