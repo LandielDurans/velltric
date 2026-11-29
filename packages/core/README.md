@@ -18,9 +18,13 @@ src/
     index.ts            public surface of the Workspace module
     domain/             entities and value objects
     application/        use cases and the ports they need
+  capture/
+    index.ts            public surface of the Capture module
+    domain/
+    application/
 ```
 
-Only the Workspace module exists today, with a domain layer and an application layer. The application layer defines the ports it needs; `@velltric/infrastructure` implements them.
+Two modules exist: Workspace and Capture, each with a domain layer and an application layer. Capture uses Workspace only through its public surface. The application layer defines the ports it needs; `@velltric/infrastructure` implements them.
 
 ## Workspace: Project
 
@@ -127,6 +131,18 @@ A `ScopeGrant` authorizes navigation, for one project, within one exact origin a
 
 The use cases cannot tell who calls them. Only the daemon's admin credential and the CLI's confirmation keep agents from granting scope; see ADR-012 for the residual risks.
 
+## Capture: browser sessions and navigation
+
+A session is an isolated browser, with one tab, for one project. `SessionManager` holds the open sessions in memory; nothing is persisted.
+
+- `SessionId` has the same rules as `ProjectId`, supplied through the `SessionIdSource` port.
+- At most `sessionLimit` (4) sessions are open at once, counting those still starting (`SessionLimitReachedError`). `expireIdle` closes sessions unused for `sessionIdleTimeout` (15 minutes) and not busy, using the `Clock` port. `closeAll` ends every session.
+- Calls on one session run one at a time. Calls accepted before `close` finish before the browser stops; later ones fail with `SessionNotFoundError`.
+- **Navigation.** `navigate` checks the URL with `checkScope` before the browser is touched; a denial fails with `NavigationBlockedError` and its reason. After the page loads, the final URL and every redirect hop are checked with `matchScope`; a page reached outside the scope is cleared and the navigation fails the same way. A network failure or timeout is `NavigationFailedError`. The result is the final URL without query string or fragment, the HTTP status, whether a redirect happened, and how many requests the scope refused.
+- **The `Browser` port.** `open` receives a `ScopeGate` built by the core for the session's project: `checkUrl` and `checkConnection` give scope decisions (with the addresses to connect to) for a full URL and for a host and port, and `covers` tells whether a grant covers a URL without resolving it. The gate reads the current grants each time, so a revocation applies to the next connection or request, and it denies instead of throwing. The browser adapter must send every connection through the gate and check every request with `covers`. `BrowserUnavailableError` reports a missing browser.
+
+Workspace offers the two functions the gate needs: `matchScope`, the grants covering a URL without resolution, and `checkScopeConnection`, the decision for a tunnel to a host and port, where a grant of an `http` or `https` origin with that host and port counts and the path prefix does not.
+
 ## Provisional choices
 
 These are internal modeling choices made to keep the slice usable. They are not public contracts and may change when the related decisions are taken.
@@ -139,4 +155,4 @@ These are internal modeling choices made to keep the slice usable. They are not 
 | Package name `@velltric/core`, private and unpublished                                                           | Package publishing names (ADR-015)  |
 | Module-first folder layout                                                                                       | Detailed dependency graph (ADR-002) |
 
-Not implemented in this package: identifier generation, persistence, use cases for renaming, deleting or archiving projects, sessions, navigation, configuration and any public API representation.
+Not implemented in this package: identifier generation, persistence, use cases for renaming, deleting or archiving projects, login, capture of page content, configuration and any public API representation.
