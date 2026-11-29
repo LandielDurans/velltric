@@ -31,21 +31,23 @@ Unit, integration, contract, end-to-end, security and architectural checks. Use 
 
 Versions were checked against the official release information on 2026-11-27 and are pinned exactly.
 
-| Tool                  | Version | Pinned in                                  | Notes                                                     |
-| --------------------- | ------- | ------------------------------------------ | --------------------------------------------------------- |
-| Node.js               | 26.13.1 | `.node-version`, `engines` in package.json | Node.js 26 "Lithium" has been Active LTS since 2026-10-28 |
-| pnpm                  | 12.23.0 | `packageManager` in package.json           | Supports Node.js 26                                       |
-| TypeScript            | 6.0.3   | `catalog` in pnpm-workspace.yaml           | See below                                                 |
-| Vitest                | 5.1.2   | each package's package.json                | Requires Node.js 22.12 or later and Vite 6.4 or later     |
-| better-sqlite3        | 13.2.0  | packages/infrastructure/package.json       | SQLite driver; see below                                  |
-| @types/better-sqlite3 | 9.6.0   | packages/infrastructure/package.json       | Type definitions for the driver, which ships none         |
-| @types/node           | 26.6.11 | infrastructure, client, daemon, cli        | Node.js typings outside the core and contracts            |
-| fastify               | 5.12.8  | apps/daemon/package.json                   | HTTP server; stable 5.x line supports Node.js 20 to 26    |
-| zod                   | 4.6.7   | packages/contracts, apps/daemon            | Validation of request, response and state file shapes     |
-| commander             | 15.1.0  | apps/cli/package.json                      | Command-line parsing; ESM, no dependencies                |
-| ESLint                | 10.15.0 | package.json                               |                                                           |
-| typescript-eslint     | 8.74.0  | package.json                               | Supports TypeScript `>=4.8.4 <6.1.0`                      |
-| Prettier              | 3.10.1  | package.json                               | Default options; reads `.editorconfig`                    |
+| Tool                         | Version | Pinned in                                  | Notes                                                     |
+| ---------------------------- | ------- | ------------------------------------------ | --------------------------------------------------------- |
+| Node.js                      | 26.13.1 | `.node-version`, `engines` in package.json | Node.js 26 "Lithium" has been Active LTS since 2026-10-28 |
+| pnpm                         | 12.23.0 | `packageManager` in package.json           | Supports Node.js 26                                       |
+| TypeScript                   | 6.0.3   | `catalog` in pnpm-workspace.yaml           | See below                                                 |
+| Vitest                       | 5.1.2   | each package's package.json                | Requires Node.js 22.12 or later and Vite 6.4 or later     |
+| better-sqlite3               | 13.2.0  | packages/infrastructure/package.json       | SQLite driver; see below                                  |
+| @types/better-sqlite3        | 9.6.0   | packages/infrastructure/package.json       | Type definitions for the driver, which ships none         |
+| @types/node                  | 26.6.11 | infrastructure, client, daemon, cli        | Node.js typings outside the core and contracts            |
+| fastify                      | 5.12.8  | apps/daemon/package.json                   | HTTP server; stable 5.x line supports Node.js 20 to 26    |
+| zod                          | 4.6.7   | packages/contracts, apps/daemon            | Validation of request, response and state file shapes     |
+| commander                    | 15.1.0  | apps/cli/package.json                      | Command-line parsing; ESM, no dependencies                |
+| @modelcontextprotocol/server | 2.4.0   | apps/mcp/package.json                      | Official MCP SDK, version 2; STDIO server                 |
+| @modelcontextprotocol/client | 2.4.0   | apps/mcp/package.json (dev)                | Official MCP client, used by tests only                   |
+| ESLint                       | 10.15.0 | package.json                               |                                                           |
+| typescript-eslint            | 8.74.0  | package.json                               | Supports TypeScript `>=4.8.4 <6.1.0`                      |
+| Prettier                     | 3.10.1  | package.json                               | Default options; reads `.editorconfig`                    |
 
 TypeScript 7.0 is the current release but ships without a programmatic API, and typescript-eslint does not support it. TypeScript 6.0 is therefore used for compilation, type checking and linting so that all three share one compiler. This choice is provisional and should be revisited when lint tooling supports TypeScript 7.
 

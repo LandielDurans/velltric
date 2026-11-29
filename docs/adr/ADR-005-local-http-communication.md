@@ -17,6 +17,12 @@ Decided for the local daemon:
 - Every route except health requires `Authorization: Bearer <token>`, compared in constant time. Missing or wrong credentials answer `401` with `WWW-Authenticate: Bearer`.
 - Before authentication, the `Host` header must be exactly `127.0.0.1:<port>` or `localhost:<port>` with the bound port, and any request with an `Origin` header is refused; both answer `403`, health included.
 
+Decided for the MCP adapter:
+
+- `velltric-mcp` is started by an MCP host as a local process and serves one connection over STDIO with the official TypeScript SDK, version 2 (`@modelcontextprotocol/server`).
+- It reaches the daemon only through `@velltric/client`, reading `daemon.json` again at every tool call, and never starts the daemon.
+- stdout carries only the protocol; the adapter writes one start line to stderr.
+
 ## Consequences
 
 Simplifies transport reuse; increases need for origin and local credential protection.
