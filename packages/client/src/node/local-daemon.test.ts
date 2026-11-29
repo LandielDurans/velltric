@@ -1,4 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -40,6 +42,44 @@ describe("connectToLocalDaemon", () => {
     expect(connection.dataDirectory).toBe(directory);
     expect(connection.port).toBe(43210);
     expect(connection.instanceId).toBe(validState.instanceId);
+  });
+
+  it("sends requests to 127.0.0.1 on the recorded port with the recorded token", async () => {
+    const received: {
+      url?: string | undefined;
+      host?: string | undefined;
+      authorization?: string | undefined;
+    } = {};
+    const server = createServer((request, response) => {
+      received.url = request.url;
+      received.host = request.headers.host;
+      received.authorization = request.headers.authorization;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ projects: [] }));
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    try {
+      const { port } = server.address() as AddressInfo;
+      writeFileSync(
+        join(directory, "daemon.json"),
+        JSON.stringify({ ...validState, port }),
+      );
+
+      const { client } = await connectToLocalDaemon({
+        dataDirectory: directory,
+      });
+      await client.listProjects();
+
+      expect(received).toStrictEqual({
+        url: "/api/v1/projects",
+        host: `127.0.0.1:${String(port)}`,
+        authorization: `Bearer ${validState.token}`,
+      });
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   it.each([
