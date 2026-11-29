@@ -16,7 +16,7 @@ import {
   type UrlParts,
 } from "../../workspace/index.js";
 import { EvidenceId } from "../domain/evidence-id.js";
-import type { DomNode } from "../domain/sanitize.js";
+import { type DomNode, evidencePolicy } from "../domain/sanitize.js";
 import { SessionId } from "../domain/session-id.js";
 import type { Evidence, Snapshot } from "../domain/snapshot.js";
 import { SnapshotId } from "../domain/snapshot-id.js";
@@ -789,9 +789,9 @@ describe("SessionManager capture", () => {
       String.fromCharCode(
         ...(artifactStore.stored.get(item?.sha256 ?? "") ?? []),
       );
-    expect(decode(evidence[1])).toBe("<p>Mail [redacted]</p>");
+    expect(decode(evidence[1])).toBe(`${evidencePolicy}<p>Mail [redacted]</p>`);
     expect(decode(evidence[2])).toBe(
-      "/* source: https://app.example/s.css */\na{color:red}\n",
+      "/* source: https://app.example/s.css */\na{color:red} \n",
     );
     expect(snapshotStore.snapshots).toHaveLength(1);
   });

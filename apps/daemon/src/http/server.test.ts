@@ -3,6 +3,7 @@ import {
   type Browser,
   BrowserUnavailableError,
   CaptureTimeoutError,
+  evidencePolicy,
   type RawCapture,
   type HostResolver,
   type NavigationOutcome,
@@ -1507,7 +1508,7 @@ describe("captures and evidence", () => {
       mediaType: "text/html; charset=utf-8",
     });
     expect(content.statusCode).toBe(200);
-    expect(content.body).toBe("<p>Hello</p>");
+    expect(content.body).toBe(`${evidencePolicy}<p>Hello</p>`);
     expect(content.headers).toMatchObject({
       "content-type": "text/html; charset=utf-8",
       "content-disposition": `attachment; filename="${dom?.id ?? ""}.html"`,

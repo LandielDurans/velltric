@@ -25,15 +25,6 @@ export type DomNode =
 
 const nbsp = String.fromCharCode(0xa0);
 
-/** How many characters at the start of a text are spaces or control characters. */
-function leadingControls(text: string): number {
-  let count = 0;
-  while (count < text.length && text.charCodeAt(count) <= 0x20) {
-    count += 1;
-  }
-  return count;
-}
-
 /** Replaces a URL the sanitizer does not keep. */
 export const redactedUrl = "[redacted-url]";
 
@@ -211,32 +202,63 @@ function redactHexRuns(run: string): string {
 // Schemes that carry content or code instead of pointing somewhere.
 const droppedSchemes = /^(?:javascript|vbscript|data|blob|file|filesystem):/;
 
-// Credentials after an optional scheme and any run of slashes or
-// backslashes: browsers read `https:\\user:pw@host` and `https:user@host` too.
-const userInfo = /^(\s*(?:[A-Za-z][A-Za-z0-9+.-]*:)?[\\/]*)[^\\/@?#]*@/;
+/**
+ * A URL as browsers read it: tabs and newlines removed anywhere, and leading
+ * and trailing control characters and spaces trimmed.
+ */
+function normalizeUrl(value: string): string {
+  const compact = value.replace(/[\t\n\r]/g, "");
+  let start = 0;
+  let end = compact.length;
+  while (start < end && compact.charCodeAt(start) <= 0x20) {
+    start += 1;
+  }
+  while (end > start && compact.charCodeAt(end - 1) <= 0x20) {
+    end -= 1;
+  }
+  return compact.slice(start, end);
+}
+
+/**
+ * Removes credentials: after an optional scheme and any run of slashes or
+ * backslashes, everything up to the last `@` of the authority. A scan, not
+ * a pattern, so a hostile URL cannot make it slow.
+ */
+function withoutUserInfo(url: string): string {
+  const scheme = /^[A-Za-z][A-Za-z0-9+.-]*:/.exec(url)?.[0] ?? "";
+  let authority = scheme.length;
+  while (
+    authority < url.length &&
+    (url.charAt(authority) === "/" || url.charAt(authority) === "\\")
+  ) {
+    authority += 1;
+  }
+  let end = authority;
+  while (end < url.length && !"/\\?#".includes(url.charAt(end))) {
+    end += 1;
+  }
+  const at = url.lastIndexOf("@", end - 1);
+  return at >= authority
+    ? `${url.slice(0, authority)}${url.slice(at + 1)}`
+    : url;
+}
 
 /**
  * Sanitizes a URL as written in a page: one that carries content or code
  * (`javascript:`, `data:`, `blob:` and the like) becomes `[redacted-url]`;
- * any other loses its credentials, query string and fragment, and its
- * secrets are redacted. Relative URLs stay relative.
+ * any other is normalized as browsers read it and loses its credentials,
+ * query string and fragment, and its secrets are redacted. Relative URLs
+ * stay relative.
  */
 export function sanitizeUrl(value: string): string {
-  // Browsers ignore surrounding spaces and control characters, and tabs and
-  // newlines anywhere, when they read a scheme.
-  const withoutBreaks = value.replace(/[\t\n\r]/g, "");
-  const compact = withoutBreaks
-    .slice(leadingControls(withoutBreaks))
-    .toLowerCase();
+  const url = normalizeUrl(value);
 
-  if (droppedSchemes.test(compact)) {
+  if (droppedSchemes.test(url.toLowerCase())) {
     return redactedUrl;
   }
 
-  const cut = value.search(/[?#]/);
-  const withoutQuery = cut === -1 ? value : value.slice(0, cut);
-
-  return redactSecrets(withoutQuery.replace(userInfo, "$1"));
+  const cut = url.search(/[?#]/);
+  return redactSecrets(withoutUserInfo(cut === -1 ? url : url.slice(0, cut)));
 }
 
 /** HTML's whitespace: what `srcset` and other lists split on. */
@@ -246,6 +268,15 @@ const isAsciiSpace = (character: string) =>
   character === "\n" ||
   character === "\f" ||
   character === "\r";
+
+/** Sanitizes each URL of a list separated by ASCII whitespace, like `ping`. */
+function sanitizeUrlList(value: string): string {
+  return value
+    .split(/[ \t\n\f\r]+/)
+    .filter((url) => url !== "")
+    .map(sanitizeUrl)
+    .join(" ");
+}
 
 /**
  * Sanitizes each URL of a `srcset` and redacts its descriptors. Candidates
@@ -301,194 +332,237 @@ function sanitizeSrcset(value: string): string {
   return candidates.join(", ");
 }
 
+/** A CSS string that holds `value` and nothing else. */
 function cssString(value: string): string {
   return `"${value.replace(/[\\"\n\r\f]/g, (character) => `\\${character.charCodeAt(0).toString(16)} `)}"`;
 }
 
-/** A URL from CSS: one written with escapes may hide what it is, so it goes. */
-function sanitizeCssUrl(value: string): string {
-  return value.includes("\\") ? redactedUrl : sanitizeUrl(value);
+const isHexDigit = (code: number) =>
+  (code >= 48 && code <= 57) ||
+  (code >= 65 && code <= 70) ||
+  (code >= 97 && code <= 102);
+const isNameCode = (code: number) =>
+  (code >= 48 && code <= 57) ||
+  (code >= 65 && code <= 90) ||
+  (code >= 97 && code <= 122) ||
+  code === 45 ||
+  code === 95 ||
+  code >= 0x80;
+const isCssSpace = (code: number) => code === 32 || code === 9 || code === 10;
+
+/** Lowercase in ASCII only, as CSS compares names. */
+function asciiLower(text: string): string {
+  return text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
-const isHexDigit = (character: string) => /^[0-9A-Fa-f]$/.test(character);
-const isLetterCode = (code: number) =>
-  (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+/** Functions whose strings, or whose unquoted content, are URLs. */
+const urlFunctions = new Set(["url", "src", "image-set", "-webkit-image-set"]);
 
 /**
- * Writes CSS escapes that stand for ASCII letters as the letters themselves,
- * so `\75 rl(` and `@\69mport` are seen for what they are. Escaped letters
- * mean the same as plain ones in identifiers and strings; other escapes are
- * kept as written.
- */
-function decodeLetterEscapes(css: string): string {
-  let output = "";
-  let copied = 0;
-  let position = css.indexOf("\\");
-
-  while (position !== -1 && position + 1 < css.length) {
-    let end = position + 1;
-    let code: number;
-
-    if (isHexDigit(css.charAt(end))) {
-      while (
-        end < css.length &&
-        end - position <= 6 &&
-        isHexDigit(css.charAt(end))
-      ) {
-        end += 1;
-      }
-      code = Number.parseInt(css.slice(position + 1, end), 16);
-      // One whitespace character after a hexadecimal escape belongs to it.
-      if (end < css.length && /^[ \t\n\r\f]$/.test(css.charAt(end))) {
-        end += 1;
-      }
-    } else {
-      code = css.charCodeAt(end);
-      end += 1;
-    }
-
-    if (isLetterCode(code)) {
-      output += css.slice(copied, position) + String.fromCharCode(code);
-      copied = end;
-    }
-    position = css.indexOf("\\", end);
-  }
-
-  return output + css.slice(copied);
-}
-
-/**
- * Sanitizes style sheet text: comments removed, escaped letters written
- * plainly, every `url(...)`, `@import` target and `image-set()` string
- * sanitized like a page URL, and secrets redacted. One forward pass: hostile
- * CSS cannot make it slow.
+ * Sanitizes style sheet text with a single-pass tokenizer that reads CSS the
+ * way browsers do (CSS Syntax Level 3): line breaks and form feeds are
+ * normalized first; comments, strings and escapes are recognized in the same
+ * pass; names are decoded and compared in ASCII lowercase. Comments become a
+ * space. The targets of `url(...)` and `src(...)`, the strings of
+ * `image-set()` and the target of `@import` are sanitized like page URLs.
+ * Secrets are redacted in the result. Linear in its input.
  */
 export function sanitizeCss(text: string): string {
-  return redactSecrets(
-    rewriteCssUrls(
-      decodeLetterEscapes(text.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "")),
-    ),
-  );
-}
-
-/** The index just after a CSS string that opens at `start`, or the end. */
-function stringEnd(css: string, start: number): number {
-  const quote = css.charAt(start);
-  let position = start + 1;
-  while (position < css.length) {
-    const character = css.charAt(position);
-    if (character === "\\") {
-      position += 2;
-      continue;
-    }
-    if (character === quote || character === "\n") {
-      return position + 1;
-    }
-    position += 1;
-  }
-  return css.length;
-}
-
-/**
- * Sanitizes the target of every `url(...)` and `@import "..."`, and every
- * string inside `image-set(...)`, in one forward pass. An unterminated
- * `url(` or string target, which browsers ignore, ends the text there.
- */
-function rewriteCssUrls(css: string): string {
-  const lower = css.toLowerCase();
-  let output = "";
-  let copied = 0;
+  const css = text
+    .replace(/\r\n?|\f/g, "\n")
+    .replaceAll(String.fromCharCode(0), "�");
+  const length = css.length;
+  const output: string[] = [];
+  // The functions the scanner is inside, innermost last; "" for a plain (.
+  const functions: string[] = [];
+  let importPending = false;
   let position = 0;
-  // Parenthesis depth inside image-set(...); 0 outside.
-  let imageSetDepth = 0;
 
-  const skipSpaces = (from: number) => {
-    let at = from;
-    while (at < css.length && /^[ \t\n\r\f]$/.test(css.charAt(at))) {
-      at += 1;
+  /** Whether an escape starts at `at`: a backslash not before a newline. */
+  const escapeAt = (at: number) =>
+    css.charAt(at) === "\\" && at + 1 < length && css.charAt(at + 1) !== "\n";
+
+  /** Reads the escape at `at`; returns the character and the next index. */
+  const readEscape = (at: number): [string, number] => {
+    let next = at + 1;
+    if (!isHexDigit(css.charCodeAt(next))) {
+      return [css.charAt(next), next + 1];
     }
-    return at;
+    const digitsStart = next;
+    while (
+      next < length &&
+      next - digitsStart < 6 &&
+      isHexDigit(css.charCodeAt(next))
+    ) {
+      next += 1;
+    }
+    const code = Number.parseInt(css.slice(digitsStart, next), 16);
+    if (next < length && isCssSpace(css.charCodeAt(next))) {
+      next += 1;
+    }
+    const valid =
+      code !== 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff);
+    return [valid ? String.fromCodePoint(code) : "�", next];
   };
 
-  while (position < css.length) {
-    const character = lower.charAt(position);
-
-    if (character === '"' || character === "'") {
-      const end = stringEnd(css, position);
-      if (imageSetDepth > 0) {
-        const closed = css.charAt(end - 1) === character && end - 1 > position;
-        if (!closed) {
-          return output + css.slice(copied, position);
-        }
-        output +=
-          css.slice(copied, position) +
-          cssString(sanitizeCssUrl(css.slice(position + 1, end - 1)));
-        copied = end;
+  /** Reads a name at `at`; returns its decoded value and the next index. */
+  const readName = (at: number): [string, number] => {
+    let name = "";
+    let next = at;
+    while (next < length) {
+      if (isNameCode(css.charCodeAt(next))) {
+        name += css.charAt(next);
+        next += 1;
+      } else if (escapeAt(next)) {
+        const [character, after] = readEscape(next);
+        name += character;
+        next = after;
+      } else {
+        break;
       }
-      position = end;
-      continue;
     }
+    return [name, next];
+  };
 
-    if (character === "u" && lower.startsWith("url(", position)) {
-      const cursor = skipSpaces(position + 4);
-      const quote = css.charAt(cursor);
-      const quoted = quote === '"' || quote === "'";
-      const targetStart = quoted ? cursor + 1 : cursor;
-      const targetEnd = quoted
-        ? css.indexOf(quote, targetStart)
-        : css.indexOf(")", targetStart);
-      if (targetEnd === -1) {
-        return output + css.slice(copied, position);
+  /** Reads a string at `at`; returns its value, the next index and whether it closed. */
+  const readString = (at: number): [string, number, boolean] => {
+    const quote = css.charAt(at);
+    let value = "";
+    let next = at + 1;
+    while (next < length) {
+      const character = css.charAt(next);
+      if (character === quote) {
+        return [value, next + 1, true];
       }
-      const after = skipSpaces(quoted ? targetEnd + 1 : targetEnd);
-      if (css.charAt(after) !== ")") {
-        return output + css.slice(copied, position);
+      if (character === "\n") {
+        return [value, next, false];
       }
-      output +=
-        css.slice(copied, position) +
-        `url(${cssString(sanitizeCssUrl(css.slice(targetStart, targetEnd).trim()))})`;
-      copied = after + 1;
-      position = after + 1;
-      continue;
-    }
-
-    if (character === "@" && lower.startsWith("@import", position)) {
-      const cursor = skipSpaces(position + 7);
-      const quote = css.charAt(cursor);
-      if (quote === '"' || quote === "'") {
-        const end = stringEnd(css, cursor);
-        if (css.charAt(end - 1) !== quote || end - 1 === cursor) {
-          return output + css.slice(copied, position);
+      if (character === "\\") {
+        if (next + 1 >= length) {
+          next += 1;
+        } else if (css.charAt(next + 1) === "\n") {
+          next += 2;
+        } else {
+          const [escaped, after] = readEscape(next);
+          value += escaped;
+          next = after;
         }
-        output +=
-          css.slice(copied, position) +
-          `@import ${cssString(sanitizeCssUrl(css.slice(cursor + 1, end - 1)))}`;
-        copied = end;
-        position = end;
         continue;
       }
-      // `@import url(...)` is handled when the url( is reached.
-      position = cursor;
+      value += character;
+      next += 1;
+    }
+    return [value, next, false];
+  };
+
+  const inUrlFunction = () => {
+    const current = functions.at(-1);
+    return current !== undefined && urlFunctions.has(current);
+  };
+
+  while (position < length) {
+    const character = css.charAt(position);
+    const code = css.charCodeAt(position);
+
+    if (character === "/" && css.charAt(position + 1) === "*") {
+      const close = css.indexOf("*/", position + 2);
+      position = close === -1 ? length : close + 2;
+      output.push(" ");
       continue;
     }
 
-    if (character === "i" && lower.startsWith("image-set(", position)) {
-      imageSetDepth += 1;
-      position += "image-set(".length;
-      continue;
-    }
-
-    if (imageSetDepth > 0) {
-      if (character === "(") {
-        imageSetDepth += 1;
-      } else if (character === ")") {
-        imageSetDepth -= 1;
+    if (character === '"' || character === "'") {
+      const [value, next, closed] = readString(position);
+      if (inUrlFunction() || importPending) {
+        // An unterminated target is dropped; browsers ignore it too.
+        output.push(closed ? cssString(sanitizeUrl(value)) : '""');
+        importPending = false;
+      } else {
+        output.push(css.slice(position, next));
       }
+      position = next;
+      continue;
     }
+
+    if (character === "@") {
+      const [name, next] = readName(position + 1);
+      if (asciiLower(name) === "import") {
+        importPending = true;
+      }
+      output.push(css.slice(position, next));
+      position = Math.max(next, position + 1);
+      continue;
+    }
+
+    if (isNameCode(code) || escapeAt(position)) {
+      const [name, next] = readName(position);
+      const lower = asciiLower(name);
+
+      if (css.charAt(next) !== "(") {
+        output.push(css.slice(position, next));
+        position = next;
+        continue;
+      }
+
+      if (lower === "url" || lower === "src") {
+        let cursor = next + 1;
+        while (cursor < length && isCssSpace(css.charCodeAt(cursor))) {
+          cursor += 1;
+        }
+        const quote = css.charAt(cursor);
+        if (quote === '"' || quote === "'") {
+          // A function with a string argument: the string is handled above.
+          functions.push(lower);
+          output.push(`${lower}(`);
+          position = next + 1;
+          continue;
+        }
+        // An unquoted URL token runs to its ")"; escapes are decoded.
+        let target = "";
+        let end = cursor;
+        let valid = true;
+        while (end < length && css.charAt(end) !== ")") {
+          if (escapeAt(end)) {
+            const [escaped, after] = readEscape(end);
+            target += escaped;
+            end = after;
+          } else {
+            const at = css.charAt(end);
+            if (at === '"' || at === "'" || at === "(" || at === "\\") {
+              valid = false;
+            }
+            target += at;
+            end += 1;
+          }
+        }
+        output.push(
+          valid
+            ? `url(${cssString(sanitizeUrl(target.trim()))})`
+            : `url("${redactedUrl}")`,
+        );
+        importPending = false;
+        position = Math.min(end + 1, length);
+        continue;
+      }
+
+      functions.push(lower);
+      output.push(css.slice(position, next + 1));
+      position = next + 1;
+      continue;
+    }
+
+    if (character === "(") {
+      functions.push("");
+    } else if (character === ")") {
+      functions.pop();
+    } else if (character === ";" || character === "{" || character === "}") {
+      importPending = false;
+    }
+    output.push(character);
     position += 1;
   }
 
-  return output + css.slice(copied);
+  return redactSecrets(output.join(""));
 }
 
 // Attributes that hold a URL, by lowercase name.
@@ -501,13 +575,21 @@ const urlAttributes = new Set([
   "data",
   "cite",
   "background",
-  "ping",
   "longdesc",
   "manifest",
   "codebase",
   "xlink:href",
 ]);
 const srcsetAttributes = new Set(["srcset", "imagesrcset"]);
+// Attributes that hold URLs separated by whitespace.
+const urlListAttributes = new Set(["ping", "attributionsrc"]);
+
+/**
+ * Written first in every sanitized document: opened as a file, the evidence
+ * may fetch nothing and run nothing, whatever the sanitization missed.
+ */
+export const evidencePolicy =
+  "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:\">";
 const removedAttributes = new Set(["nonce", "integrity", "srcdoc"]);
 // Attributes that would make a browser fetch code or another document when
 // the evidence is opened: removed outright, by element.
@@ -667,6 +749,10 @@ export function sanitizeDocument(document: DomNode): SanitizedDocument {
     }
   }
 
+  // The policy goes first, after the doctype if there is one.
+  const doctype = parts[0] === "<!DOCTYPE html>" ? 1 : 0;
+  parts.splice(doctype, 0, evidencePolicy);
+
   return { html: parts.join(""), ...found };
 }
 
@@ -715,9 +801,12 @@ function openElement(
     const css = node.children
       .map((child) => (child.kind === "text" ? child.value : ""))
       .join("");
-    // In SVG and MathML a style element's content is markup, so no `<` may
-    // remain; `\3c ` is the same character to CSS.
-    parts.push(sanitizeCss(css).replace(/</g, "\\3c "), close);
+    // In SVG and MathML a style element's content is markup, so no `<` or
+    // `&` may remain; `\3c ` and `\26 ` are the same characters to CSS.
+    parts.push(
+      sanitizeCss(css).replace(/</g, "\\3c ").replace(/&/g, "\\26 "),
+      close,
+    );
   } else {
     pending.push({ close });
     pushChildren(pending, node.children);
@@ -739,9 +828,16 @@ function sanitizeAttributes(
     .join(" ");
   const sources = removedSources.get(element);
   const kept: [string, string][] = [];
+  // A browser keeps the first of attributes that differ only in case.
+  const seen = new Set<string>();
 
   for (const [rawName, value] of attributes) {
     const name = rawName.toLowerCase();
+
+    if (seen.has(name)) {
+      continue;
+    }
+    seen.add(name);
 
     if (
       !isAttributeName(rawName) ||
@@ -796,8 +892,10 @@ function sanitizeAttribute(
     if (sensitiveName.test(metaName)) {
       return "";
     }
+    // A refresh navigates when the evidence is opened, which no policy
+    // stops: its target is removed, and its delay kept.
     if (metaName.includes("refresh")) {
-      return sanitizeRefresh(value);
+      return sanitizeRefresh(value).replace(/^(\s*[0-9.]*).*$/s, "$1");
     }
   }
 
@@ -809,7 +907,13 @@ function sanitizeAttribute(
     return sanitizeSrcset(value);
   }
 
-  if (name === "style") {
+  if (urlListAttributes.has(name)) {
+    return sanitizeUrlList(value);
+  }
+
+  // `style`, and any value that may be read as CSS (SVG presentation
+  // attributes such as `fill` or `filter` take `url(...)`).
+  if (name === "style" || value.includes("(")) {
     return sanitizeCss(value);
   }
 

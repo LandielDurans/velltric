@@ -93,6 +93,7 @@ export {
   documentSize,
   type DomNode,
   encodeUtf8,
+  evidencePolicy,
   redactSecrets,
   sanitizeCss,
   sanitizeDocument,

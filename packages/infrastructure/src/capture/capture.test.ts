@@ -8,6 +8,7 @@ import {
   SessionManager,
 } from "@velltric/core";
 import { mkdtempSync, rmSync } from "node:fs";
+import { chromium } from "playwright-core";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -53,6 +54,10 @@ const secrets = `<!doctype html>
 <canvas width="10" height="10"></canvas>
 <div id="host"></div>
 <details><summary>More</summary>details</details>
+<meta http-equiv="refresh" content="30; url=/leak-refresh?secret=refresh">
+<svg width="10" height="10"><rect width="10" height="10" fill="url(/leak-fill?secret=fill#x)" filter="u\\72l(/leak-filter?secret=filter)"/><style>rect { stroke: u&#114;l(/leak-entity?secret=entity) }</style></svg>
+<style>--a:"x\f;background-image:url(/leak-formfeed?secret=formfeed);--b:"</style>
+<style>p { --c:\\";background-image:url(/leak-escaped?secret=escaped);--d:" }</style>
 <script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = "<style>.shadow-only { color: green }</style><b>shadow-secret</b>";</script>
 </body></html>`;
 
@@ -221,6 +226,54 @@ describe("capture with the Playwright browser", () => {
     ]);
     expect(pngSize(png).width).toBe(1280);
     expect(png.length).toBe(screenshot.byteSize);
+  }, 90_000);
+
+  it("stores HTML that fetches nothing when it is opened in a browser", async () => {
+    const { manager, session, origin, read } = await setup();
+    await manager.navigate(session.id, `${origin}/app/page`);
+    const { evidence } = await manager.capture(session.id);
+    const dom = evidence.find((item) => item.kind === "dom");
+    if (dom === undefined) throw new Error("no dom evidence");
+    const html = await read(dom.id);
+
+    // Serve the evidence from a server that records every request, and open
+    // it in a browser with no guard at all.
+    const requests: string[] = [];
+    const server: Server = createServer((request, response) => {
+      requests.push(request.url ?? "");
+      response.writeHead(200, { "content-type": "text/html" });
+      response.end(request.url === "/evidence.html" ? html : "");
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    closers.push(async () => {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    });
+    const address = server.address();
+    const port =
+      typeof address === "object" && address !== null ? address.port : 0;
+    const browser = await chromium.launch({
+      headless: true,
+      chromiumSandbox: true,
+    });
+    closers.push(() => browser.close());
+    const page = await browser.newPage();
+    const dialogs: string[] = [];
+    page.on("dialog", (dialog) => {
+      dialogs.push(dialog.message());
+      void dialog.dismiss();
+    });
+
+    await page.goto(`http://127.0.0.1:${String(port)}/evidence.html`);
+    await page.waitForTimeout(1_500);
+
+    expect(requests).toStrictEqual(["/evidence.html"]);
+    expect(dialogs).toStrictEqual([]);
+    // Paths stay; their query strings, which held the secrets, are gone.
+    expect(html).toContain("/leak-fill");
+    expect(html).not.toMatch(/secret/i);
   }, 90_000);
 
   it("clips the screenshot of a very tall page and records it", async () => {
