@@ -1,0 +1,208 @@
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  DaemonUnreachableError,
+  InvalidResponseError,
+  VelltricApiError,
+} from "./client-errors.js";
+import { VelltricClient } from "./velltric-client.js";
+
+const token = "client-test-token-0123456789";
+
+interface Recorded {
+  method: string | undefined;
+  url: string | undefined;
+  authorization: string | undefined;
+  contentType: string | undefined;
+  body: string;
+}
+
+const servers: Server[] = [];
+
+afterEach(async () => {
+  for (const server of servers.splice(0)) {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+/** Starts a server that answers every request with the given status and body. */
+async function serve(
+  status: number,
+  body: string,
+): Promise<{ client: VelltricClient; requests: Recorded[]; port: number }> {
+  const requests: Recorded[] = [];
+  const server = createServer((request: IncomingMessage, response) => {
+    let received = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk: string) => {
+      received += chunk;
+    });
+    request.on("end", () => {
+      requests.push({
+        method: request.method,
+        url: request.url,
+        authorization: request.headers.authorization,
+        contentType: request.headers["content-type"],
+        body: received,
+      });
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(body);
+    });
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+
+  return {
+    client: new VelltricClient({
+      baseUrl: `http://127.0.0.1:${String(port)}/api/v1/`,
+      token,
+    }),
+    requests,
+    port,
+  };
+}
+
+async function failureOf(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("Expected the request to fail.");
+}
+
+describe("VelltricClient", () => {
+  it("creates a project with a JSON body and the bearer token", async () => {
+    const { client, requests } = await serve(
+      201,
+      JSON.stringify({ id: "p1", name: "Demo" }),
+    );
+
+    expect(await client.createProject("Demo")).toStrictEqual({
+      id: "p1",
+      name: "Demo",
+    });
+    expect(requests).toStrictEqual([
+      {
+        method: "POST",
+        url: "/api/v1/projects",
+        authorization: `Bearer ${token}`,
+        contentType: "application/json",
+        body: JSON.stringify({ name: "Demo" }),
+      },
+    ]);
+  });
+
+  it("lists projects, reads health and gets a project by an encoded identifier", async () => {
+    const listing = await serve(200, JSON.stringify({ projects: [] }));
+    expect(await listing.client.listProjects()).toStrictEqual({ projects: [] });
+
+    const health = await serve(
+      200,
+      JSON.stringify({ status: "ok", instanceId: "i", version: "v" }),
+    );
+    expect((await health.client.health()).instanceId).toBe("i");
+    expect(health.requests[0]?.url).toBe("/api/v1/health");
+
+    const project = await serve(200, JSON.stringify({ id: "a/b", name: "x" }));
+    await project.client.getProject("a/b");
+    expect(project.requests[0]?.url).toBe("/api/v1/projects/a%2Fb");
+  });
+
+  it.each([400, 401, 403, 404, 409, 413, 415, 431, 500])(
+    "turns a %i error body into VelltricApiError",
+    async (status) => {
+      const { client } = await serve(
+        status,
+        JSON.stringify({
+          error: {
+            code: "some_code",
+            message: "Some message.",
+            details: { a: 1 },
+          },
+        }),
+      );
+
+      const error = await failureOf(client.listProjects());
+
+      expect(error).toBeInstanceOf(VelltricApiError);
+      expect(error).toMatchObject({
+        status,
+        code: "some_code",
+        message: "Some message.",
+        details: { a: 1 },
+      });
+    },
+  );
+
+  it.each([
+    [
+      "a success body that breaks the contract",
+      200,
+      JSON.stringify({ projects: "x" }),
+    ],
+    [
+      "an error body that breaks the contract",
+      404,
+      JSON.stringify({ message: "x" }),
+    ],
+    ["a body that is not JSON", 200, "not json"],
+  ])("rejects %s", async (_description, status, body) => {
+    const { client } = await serve(status, body);
+
+    const error = await failureOf(client.listProjects());
+
+    expect(error).toBeInstanceOf(InvalidResponseError);
+    expect(error).toHaveProperty("status", status);
+  });
+
+  it("reports an unreachable daemon without the token", async () => {
+    const { port } = await serve(200, "{}");
+    await new Promise((resolve) => servers.splice(0)[0]?.close(resolve));
+    const client = new VelltricClient({
+      baseUrl: `http://127.0.0.1:${String(port)}/api/v1`,
+      token,
+    });
+
+    const error = await failureOf(client.listProjects());
+
+    expect(error).toBeInstanceOf(DaemonUnreachableError);
+    expect(String(error)).not.toContain(token);
+  });
+
+  it.each(["", "with space", "line\nbreak"])(
+    "refuses the token %j without repeating it",
+    (value) => {
+      const create = () =>
+        new VelltricClient({
+          baseUrl: "http://127.0.0.1:1/api/v1",
+          token: value,
+        });
+
+      expect(create).toThrow(TypeError);
+      expect(create).toThrow(
+        "The token is empty or contains characters that are not allowed in an HTTP header.",
+      );
+    },
+  );
+
+  it("never puts the token in an error message", async () => {
+    const { client } = await serve(
+      401,
+      JSON.stringify({
+        error: {
+          code: "unauthorized",
+          message: "A valid bearer token is required.",
+        },
+      }),
+    );
+
+    const error = await failureOf(client.listProjects());
+
+    expect(String(error)).not.toContain(token);
+  });
+});

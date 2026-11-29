@@ -1,0 +1,238 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { daemonStateSchema } from "@velltric/contracts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+// Both entry points are built before tests by `pnpm run check`.
+const cliEntry = fileURLToPath(new URL("../dist/main.js", import.meta.url));
+const daemonEntry = fileURLToPath(
+  new URL("../../daemon/dist/main.js", import.meta.url),
+);
+
+let root: string;
+const daemons: ChildProcess[] = [];
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "velltric-cli-process-"));
+});
+
+afterEach(async () => {
+  for (const daemon of daemons.splice(0)) {
+    if (daemon.exitCode === null && daemon.signalCode === null) {
+      const exited = new Promise((resolve) => daemon.once("exit", resolve));
+      daemon.kill();
+      await exited;
+    }
+  }
+
+  rmSync(root, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 200,
+  });
+});
+
+interface CliResult {
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+function velltric(
+  dataDirectory: string,
+  ...args: string[]
+): Promise<CliResult> {
+  return new Promise((resolve) => {
+    const child = spawn(
+      process.execPath,
+      [cliEntry, "--data-dir", dataDirectory, ...args],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout
+      .setEncoding("utf8")
+      .on("data", (chunk: string) => (stdout += chunk));
+    child.stderr
+      .setEncoding("utf8")
+      .on("data", (chunk: string) => (stderr += chunk));
+    child.once("exit", (code) => {
+      resolve({ code, stdout, stderr });
+    });
+  });
+}
+
+async function startDaemon(dataDirectory: string): Promise<string> {
+  const daemon = spawn(
+    process.execPath,
+    [daemonEntry, "--data-dir", dataDirectory],
+    {
+      stdio: "ignore",
+    },
+  );
+  daemons.push(daemon);
+
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    try {
+      return daemonStateSchema.parse(
+        JSON.parse(readFileSync(join(dataDirectory, "daemon.json"), "utf8")),
+      ).token;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
+  throw new Error("The daemon did not start in time.");
+}
+
+describe("velltric command against a real daemon", () => {
+  it("runs every command in human and JSON output", async () => {
+    const dataDirectory = join(root, "data");
+    const token = await startDaemon(dataDirectory);
+    const results: CliResult[] = [];
+    const run = async (...args: string[]): Promise<CliResult> => {
+      const result = await velltric(dataDirectory, ...args);
+      results.push(result);
+      return result;
+    };
+
+    const status = await run("status");
+    expect(status.code).toBe(0);
+    expect(status.stdout).toMatch(/^Velltric daemon is running: version /);
+    const statusJson = await run("--json", "status");
+    expect(JSON.parse(statusJson.stdout)).toMatchObject({ status: "ok" });
+
+    const created = await run("project", "create", "Checkout");
+    expect(created.code).toBe(0);
+    expect(created.stdout).toMatch(/^Created project \S+ {2}Checkout\n$/);
+    const createdJson = await run("--json", "project", "create", "Storefront");
+    const storefront = JSON.parse(createdJson.stdout) as {
+      id: string;
+      name: string;
+    };
+    expect(storefront.name).toBe("Storefront");
+
+    const listed = await run("project", "list");
+    expect(listed.code).toBe(0);
+    expect(listed.stdout.trimEnd().split("\n").toSorted()).toHaveLength(2);
+    expect(listed.stdout).toContain(`${storefront.id}  Storefront\n`);
+    const listedJson = await run("--json", "project", "list");
+    expect(
+      (
+        JSON.parse(listedJson.stdout) as { projects: { name: string }[] }
+      ).projects
+        .map((project) => project.name)
+        .toSorted(),
+    ).toStrictEqual(["Checkout", "Storefront"]);
+
+    const found = await run("project", "get", storefront.id);
+    expect(found.stdout).toBe(`${storefront.id}  Storefront\n`);
+    const foundJson = await run("--json", "project", "get", storefront.id);
+    expect(JSON.parse(foundJson.stdout)).toStrictEqual(storefront);
+
+    for (const result of results) {
+      expect(result.code).toBe(0);
+      expect(result.stderr).toBe("");
+      expect(result.stdout).not.toContain(token);
+    }
+  }, 60_000);
+
+  it("exits with 5 for an API error and 2 for a usage error", async () => {
+    const dataDirectory = join(root, "data");
+    await startDaemon(dataDirectory);
+
+    const missing = await velltric(
+      dataDirectory,
+      "project",
+      "get",
+      "01890000-0000-7000-8000-000000000009",
+    );
+    expect(missing.code).toBe(5);
+    expect(missing.stdout).toBe("");
+    expect(missing.stderr).toBe(
+      "The project does not exist. (project_not_found)\n",
+    );
+
+    const blank = await velltric(dataDirectory, "project", "create", "   ");
+    expect(blank.code).toBe(5);
+    expect(blank.stderr).toContain("(invalid_project_name)");
+
+    expect((await velltric(dataDirectory, "project", "create")).code).toBe(2);
+    expect((await velltric(dataDirectory)).code).toBe(2);
+  }, 30_000);
+
+  it("exits with 4 and explains how to start the daemon when none runs", async () => {
+    const result = await velltric(join(root, "empty"), "status");
+
+    expect(result.code).toBe(4);
+    expect(result.stderr).toContain("No Velltric daemon is running");
+    expect(result.stderr).toContain("Start it with");
+  }, 30_000);
+
+  it("exits with 4 when the recorded daemon was killed", async () => {
+    const dataDirectory = join(root, "data");
+    await startDaemon(dataDirectory);
+    const [daemon] = daemons;
+    const exited = new Promise((resolve) => daemon?.once("exit", resolve));
+    daemon?.kill("SIGKILL");
+    await exited;
+
+    const result = await velltric(dataDirectory, "project", "list");
+
+    expect(result.code).toBe(4);
+    expect(result.stderr).toContain("not reachable");
+    expect(result.stderr).toContain("Start it with");
+  }, 30_000);
+
+  it("exits with 1 when the recorded port answers outside the contract", async () => {
+    const dataDirectory = join(root, "data");
+    const server = createServer((_request, response) => {
+      response.writeHead(502, { "content-type": "text/html" });
+      response.end("<html>Bad Gateway</html>");
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    try {
+      const { port } = server.address() as AddressInfo;
+      mkdirSync(dataDirectory);
+      writeFileSync(
+        join(dataDirectory, "daemon.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          instanceId: "stub",
+          pid: process.pid,
+          port,
+          token: "stub-token",
+          startedAt: "2026-11-29T12:00:00.000Z",
+          version: "0.0.0",
+        }),
+      );
+
+      const result = await velltric(dataDirectory, "project", "list");
+
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe(
+        "The Velltric daemon sent a response that does not match the API contract.\n",
+      );
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }, 30_000);
+});

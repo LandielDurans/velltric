@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 
 import { startDaemon } from "./daemon.js";
-import { resolveDataDirectory } from "./runtime/data-directory.js";
+import { resolveDataDirectory } from "@velltric/client/node";
 import { DaemonAlreadyRunningError } from "./runtime/instance-lock.js";
 import type { DaemonState } from "./runtime/state-file.js";
 

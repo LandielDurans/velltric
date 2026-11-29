@@ -9,7 +9,7 @@ import {
 } from "@velltric/infrastructure";
 
 import { buildServer } from "./http/server.js";
-import { dataFiles } from "./runtime/data-directory.js";
+import { dataFiles } from "@velltric/client/node";
 import {
   acquireInstanceLock,
   DaemonAlreadyRunningError,

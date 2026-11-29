@@ -2,22 +2,10 @@ import { randomBytes } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { z } from "zod";
+import { type DaemonState, daemonStateSchema } from "@velltric/contracts";
+import { dataFiles } from "@velltric/client/node";
 
-import { dataFiles } from "./data-directory.js";
-
-/** Content of `daemon.json`, schema version 1. */
-export const daemonStateSchema = z.strictObject({
-  schemaVersion: z.literal(1),
-  instanceId: z.string().min(1),
-  pid: z.number().int().positive(),
-  port: z.number().int().min(1).max(65535),
-  token: z.string().min(1),
-  startedAt: z.iso.datetime(),
-  version: z.string().min(1),
-});
-
-export type DaemonState = z.infer<typeof daemonStateSchema>;
+export type { DaemonState };
 
 /** File mode used on Linux. Windows ignores it and relies on the profile ACL. */
 const privateFileMode = 0o600;

@@ -5,7 +5,7 @@ import {
 } from "@velltric/core";
 import { z } from "zod";
 
-import type { ErrorBody } from "./wire-schemas.js";
+import type { ErrorBody } from "@velltric/contracts";
 
 /**
  * Builds the 400 failure for a request body that does not match its schema.

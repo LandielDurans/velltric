@@ -1,9 +1,8 @@
 import { z } from "zod";
 
 /**
- * Wire contract of the project API, version 1. These shapes are separate from
- * the domain entities; they move to a shared contracts package when a second
- * consumer exists.
+ * Wire contract of the HTTP API, version 1 (`/api/v1`). These shapes are
+ * separate from the domain entities.
  */
 
 export const projectBody = z.strictObject({
@@ -34,4 +33,7 @@ export const errorBody = z.strictObject({
 });
 
 export type ProjectBody = z.infer<typeof projectBody>;
+export type CreateProjectRequest = z.infer<typeof createProjectRequest>;
+export type ProjectListBody = z.infer<typeof projectListBody>;
+export type HealthBody = z.infer<typeof healthBody>;
 export type ErrorBody = z.infer<typeof errorBody>;
