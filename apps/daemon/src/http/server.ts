@@ -9,19 +9,19 @@ import {
   type ProjectIdSource,
   type ProjectStore,
 } from "@velltric/core";
-import type { IncomingHttpHeaders } from "node:http";
-import type { Socket } from "node:net";
-
-import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
-
-import { HttpError, invalidRequest, mapError } from "./http-errors.js";
 import {
   createProjectRequest,
   healthBody,
   type ProjectBody,
   projectBody,
   projectListBody,
-} from "./wire-schemas.js";
+} from "@velltric/contracts";
+import type { IncomingHttpHeaders } from "node:http";
+import type { Socket } from "node:net";
+
+import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
+
+import { HttpError, invalidRequest, mapError } from "./http-errors.js";
 
 export interface ServerDependencies {
   readonly projectStore: ProjectStore;

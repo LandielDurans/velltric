@@ -14,6 +14,7 @@
     "typecheck": "tsc --project tsconfig.json"
   },
   "dependencies": {
+    "@velltric/contracts": "workspace:*",
     "@velltric/core": "workspace:*",
     "@velltric/infrastructure": "workspace:*",
     "fastify": "5.12.8",
