@@ -18,3 +18,14 @@ export {
   NodeDnsHostResolver,
 } from "./workspace/node-dns-host-resolver.js";
 export { WhatwgUrlParser } from "./workspace/whatwg-url-parser.js";
+export {
+  blockedHeader,
+  defaultConnectTimeout,
+  NetworkGuard,
+} from "./capture/network-guard.js";
+export {
+  browserInstallCommand,
+  defaultNavigationTimeout,
+  PlaywrightBrowser,
+} from "./capture/playwright-browser.js";
+export { RandomUuidV7SessionIdSource } from "./capture/random-uuid-v7-session-id-source.js";

@@ -1,0 +1,644 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  type HostResolver,
+  Project,
+  ProjectId,
+  ProjectName,
+  ProjectNotFoundError,
+  type ProjectStore,
+  ScopeGrant,
+  ScopeGrantId,
+  type ScopeGrantStore,
+  ScopeOrigin,
+  ScopePathPrefix,
+  type UrlParser,
+  type UrlParts,
+} from "../../workspace/index.js";
+import { SessionId } from "../domain/session-id.js";
+import type {
+  Browser,
+  BrowserSession,
+  NavigationOutcome,
+  ScopeGate,
+} from "./browser.js";
+import {
+  NavigationBlockedError,
+  NavigationFailedError,
+  SessionLimitReachedError,
+  SessionNotFoundError,
+} from "./capture-errors.js";
+import {
+  SessionManager,
+  sessionIdleTimeout,
+  sessionLimit,
+} from "./session-manager.js";
+
+const projectA = "01890000-0000-7000-8000-00000000000a";
+const projectB = "01890000-0000-7000-8000-00000000000b";
+const missing = "01890000-0000-7000-8000-00000000000f";
+
+/** Parses http(s)://host[:port]/path[?query][#fragment], enough for these tests. */
+const parser: UrlParser = {
+  parse(text: string): UrlParts | undefined {
+    const match =
+      /^([a-z]+):\/\/(\[[^\]]+\]|[^/:?#]+)(?::(\d+))?(\/[^?#]*)?(\?[^#]*)?(#.*)?$/i.exec(
+        text,
+      );
+    if (match === null) return undefined;
+    const scheme = (match[1] ?? "").toLowerCase();
+    const port = match[3] ?? "";
+    return {
+      scheme,
+      username: "",
+      password: "",
+      host: (match[2] ?? "").toLowerCase(),
+      port:
+        (scheme === "https" && port === "443") ||
+        (scheme === "http" && port === "80")
+          ? ""
+          : port,
+      path: match[4] ?? "/",
+      hasQuery: match[5] !== undefined,
+      hasFragment: match[6] !== undefined,
+    };
+  },
+};
+
+const projects: ProjectStore = {
+  add() {
+    throw new Error("unused");
+  },
+  findById: (id) =>
+    [projectA, projectB].includes(id.value)
+      ? Project.create({ id, name: ProjectName.from("P") })
+      : undefined,
+  list: () => [],
+};
+
+class Grants implements ScopeGrantStore {
+  grants: ScopeGrant[] = [];
+  #next = 1;
+
+  add(
+    project: string,
+    origin: string,
+    pathPrefix = "/",
+    privateNetwork = false,
+  ) {
+    const grant = ScopeGrant.create({
+      id: ScopeGrantId.from(
+        `01890000-0000-7000-8000-${String(this.#next).padStart(12, "0")}`,
+      ),
+      projectId: ProjectId.from(project),
+      origin: ScopeOrigin.from(origin, parser.parse(origin)),
+      pathPrefix: ScopePathPrefix.from(pathPrefix),
+      allowPrivateNetwork: privateNetwork,
+    });
+    this.#next += 1;
+    this.grants.push(grant);
+    return grant;
+  }
+  addGrant(): void {
+    throw new Error("unused");
+  }
+  listGrants(projectId: ProjectId) {
+    return this.grants.filter((grant) => grant.projectId.equals(projectId));
+  }
+  removeGrant(_projectId: ProjectId, grantId: ScopeGrantId): boolean {
+    const before = this.grants.length;
+    this.grants = this.grants.filter((grant) => !grant.id.equals(grantId));
+    return this.grants.length < before;
+  }
+}
+
+/** A scripted browser that records what the manager asks of it. */
+class FakeBrowser implements Browser {
+  readonly gates: ScopeGate[] = [];
+  readonly calls: string[] = [];
+  outcome: (url: string) => NavigationOutcome = (url) => ({
+    kind: "loaded",
+    url,
+    status: 200,
+    redirects: [],
+    blockedRequests: 0,
+  });
+  /** When set, navigations wait for it before answering. */
+  hold: Promise<void> | undefined;
+  failOpen = false;
+
+  open({ gate }: { gate: ScopeGate }): Promise<BrowserSession> {
+    if (this.failOpen) {
+      return Promise.reject(new Error("launch failed"));
+    }
+    const index = this.gates.length;
+    this.gates.push(gate);
+    this.calls.push(`open ${String(index)}`);
+    return Promise.resolve({
+      navigate: async (url) => {
+        this.calls.push(`navigate ${String(index)} start`);
+        await this.hold;
+        this.calls.push(`navigate ${String(index)} end`);
+        return this.outcome(url);
+      },
+      clear: () => {
+        this.calls.push(`clear ${String(index)}`);
+        return Promise.resolve();
+      },
+      revalidate: () => {
+        this.calls.push(`revalidate ${String(index)}`);
+        return index === 0
+          ? Promise.reject(new Error("browser gone"))
+          : Promise.resolve();
+      },
+      close: () => {
+        this.calls.push(`close ${String(index)}`);
+        return Promise.resolve();
+      },
+    });
+  }
+}
+
+function setup(dns: Record<string, string[]> = {}) {
+  const grants = new Grants();
+  const browser = new FakeBrowser();
+  let now = 1_000_000;
+  let nextId = 1;
+  const resolver: HostResolver = {
+    resolve: (host) => Promise.resolve(dns[host] ?? []),
+  };
+  const manager = new SessionManager({
+    projectStore: projects,
+    scopeGrantStore: grants,
+    urlParser: parser,
+    hostResolver: resolver,
+    browser,
+    clock: { now: () => now },
+    sessionIdSource: {
+      nextSessionId: () => {
+        const id = SessionId.from(
+          `01890000-0000-7000-9000-${String(nextId).padStart(12, "0")}`,
+        );
+        nextId += 1;
+        return id;
+      },
+    },
+  });
+  return {
+    manager,
+    grants,
+    browser,
+    advance: (ms: number) => {
+      now += ms;
+    },
+  };
+}
+
+async function rejection(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("Expected a rejection.");
+}
+
+const a = ProjectId.from(projectA);
+const b = ProjectId.from(projectB);
+const publicDns = { "app.example": ["93.184.216.34"] };
+
+describe("SessionManager sessions", () => {
+  it("opens sessions per project and lists only that project's", async () => {
+    const { manager } = setup();
+
+    const first = await manager.open(a);
+    await manager.open(b);
+
+    expect(first.projectId.equals(a)).toBe(true);
+    expect(manager.list(a).map((session) => session.id.value)).toStrictEqual([
+      first.id.value,
+    ]);
+    expect(manager.list(b)).toHaveLength(1);
+  });
+
+  it("refuses a missing project without starting a browser", async () => {
+    const { manager, browser } = setup();
+
+    expect(
+      await rejection(manager.open(ProjectId.from(missing))),
+    ).toBeInstanceOf(ProjectNotFoundError);
+    expect(() => manager.list(ProjectId.from(missing))).toThrow(
+      ProjectNotFoundError,
+    );
+    expect(browser.calls).toStrictEqual([]);
+  });
+
+  it(`opens at most ${String(sessionLimit)} sessions, counting those still starting`, async () => {
+    const { manager } = setup();
+
+    const opening = Array.from({ length: sessionLimit }, () => manager.open(a));
+    const extra = await rejection(manager.open(b));
+    await Promise.all(opening);
+
+    expect(extra).toBeInstanceOf(SessionLimitReachedError);
+    expect(await rejection(manager.open(a))).toBeInstanceOf(
+      SessionLimitReachedError,
+    );
+
+    await manager.close(manager.list(a)[0]?.id ?? SessionId.from(missing));
+    await manager.open(a);
+  });
+
+  it("counts a session that is still stopping against the limit", async () => {
+    const { manager, grants, browser } = setup(publicDns);
+    grants.add(projectA, "https://app.example");
+    const sessions = [];
+    for (let index = 0; index < sessionLimit; index += 1) {
+      sessions.push(await manager.open(a));
+    }
+    let release = (): void => undefined;
+    browser.hold = new Promise((resolve) => {
+      release = resolve;
+    });
+    const first = sessions[0];
+    if (first === undefined) throw new Error("no session");
+    const navigation = manager.navigate(first.id, "https://app.example/");
+    const closing = manager.close(first.id);
+
+    expect(await rejection(manager.open(a))).toBeInstanceOf(
+      SessionLimitReachedError,
+    );
+
+    release();
+    await navigation;
+    await closing;
+    await manager.open(a);
+  });
+
+  it("frees the slot when a browser fails to start", async () => {
+    const { manager, browser } = setup();
+    browser.failOpen = true;
+
+    await rejection(manager.open(a));
+    browser.failOpen = false;
+
+    for (let index = 0; index < sessionLimit; index += 1) {
+      await manager.open(a);
+    }
+  });
+
+  it("closes a session, which then no longer exists", async () => {
+    const { manager, browser } = setup();
+    const session = await manager.open(a);
+
+    await manager.close(session.id);
+
+    expect(browser.calls).toContain("close 0");
+    expect(manager.list(a)).toStrictEqual([]);
+    expect(await rejection(manager.close(session.id))).toBeInstanceOf(
+      SessionNotFoundError,
+    );
+    expect(
+      await rejection(manager.navigate(session.id, "https://app.example/")),
+    ).toBeInstanceOf(SessionNotFoundError);
+  });
+
+  it("closes idle sessions only after the timeout, and not while busy", async () => {
+    const { manager, grants, browser, advance } = setup(publicDns);
+    grants.add(projectA, "https://app.example");
+    const idle = await manager.open(a);
+    const busy = await manager.open(a);
+    let release = (): void => undefined;
+    browser.hold = new Promise((resolve) => {
+      release = resolve;
+    });
+    const navigation = manager.navigate(busy.id, "https://app.example/");
+
+    advance(sessionIdleTimeout - 1);
+    await manager.expireIdle();
+    expect(manager.list(a)).toHaveLength(2);
+
+    advance(1);
+    await manager.expireIdle();
+    expect(manager.list(a).map((session) => session.id.value)).toStrictEqual([
+      busy.id.value,
+    ]);
+    expect(browser.calls).toContain("close 0");
+
+    release();
+    await navigation;
+    advance(sessionIdleTimeout - 1);
+    await manager.expireIdle();
+    expect(manager.list(a)).toHaveLength(1);
+    advance(1);
+    await manager.expireIdle();
+    expect(manager.list(a)).toHaveLength(0);
+    expect(idle.id.equals(busy.id)).toBe(false);
+  });
+
+  it("revalidates the open sessions of one project only, even if one fails", async () => {
+    const { manager, browser } = setup();
+    await manager.open(a);
+    await manager.open(b);
+    await manager.open(a);
+
+    await manager.revalidate(a);
+
+    expect(
+      browser.calls.filter((call) => call.startsWith("revalidate")),
+    ).toStrictEqual(["revalidate 0", "revalidate 2"]);
+  });
+
+  it("revalidates without waiting for a navigation in progress", async () => {
+    const { manager, grants, browser } = setup(publicDns);
+    grants.add(projectA, "https://app.example");
+    const session = await manager.open(a);
+    let release = (): void => undefined;
+    browser.hold = new Promise((resolve) => {
+      release = resolve;
+    });
+    const navigation = manager.navigate(session.id, "https://app.example/");
+
+    await manager.revalidate(a);
+    expect(browser.calls).toContain("revalidate 0");
+    expect(browser.calls).not.toContain("navigate 0 end");
+
+    release();
+    await navigation;
+  });
+
+  it("closes every session at once", async () => {
+    const { manager, browser } = setup();
+    await manager.open(a);
+    await manager.open(b);
+
+    await manager.closeAll();
+
+    expect(manager.list(a)).toStrictEqual([]);
+    expect(manager.list(b)).toStrictEqual([]);
+    expect(
+      browser.calls.filter((call) => call.startsWith("close")),
+    ).toHaveLength(2);
+  });
+});
+
+describe("SessionManager navigation", () => {
+  it("navigates within the scope and reports the URL without query", async () => {
+    const { manager, grants, browser } = setup(publicDns);
+    grants.add(projectA, "https://app.example", "/app");
+    const session = await manager.open(a);
+    browser.outcome = () => ({
+      kind: "loaded",
+      url: "https://app.example/app/home?token=secret#frag",
+      status: 200,
+      redirects: ["https://app.example/app/start?x=1"],
+      blockedRequests: 3,
+    });
+
+    expect(
+      await manager.navigate(session.id, "https://app.example/app/start?x=1"),
+    ).toStrictEqual({
+      url: "https://app.example/app/home",
+      status: 200,
+      redirected: true,
+      blockedRequests: 3,
+    });
+  });
+
+  it.each([
+    ["an ungranted origin", "https://other.example/", "no_matching_grant"],
+    [
+      "a path outside the prefix",
+      "https://app.example/admin",
+      "no_matching_grant",
+    ],
+    [
+      "a metadata literal",
+      "http://169.254.169.254/",
+      "always_denied_destination",
+    ],
+    ["text that is not a URL", "nope", "invalid_url"],
+  ])(
+    "blocks %s before the browser is touched",
+    async (_description, url, reason) => {
+      const { manager, grants, browser } = setup(publicDns);
+      grants.add(projectA, "https://app.example", "/app");
+      const session = await manager.open(a);
+
+      const error = await rejection(manager.navigate(session.id, url));
+
+      expect(error).toBeInstanceOf(NavigationBlockedError);
+      expect(error).toHaveProperty("reason", reason);
+      expect(String(error)).not.toContain(url);
+      expect(browser.calls.some((call) => call.startsWith("navigate"))).toBe(
+        false,
+      );
+    },
+  );
+
+  it("blocks a granted name that now resolves privately, before the browser", async () => {
+    const dns: Record<string, string[]> = { ...publicDns };
+    const { manager, grants, browser } = setup(dns);
+    grants.add(projectA, "https://app.example");
+    const session = await manager.open(a);
+    dns["app.example"] = ["10.0.0.1"];
+
+    const error = await rejection(
+      manager.navigate(session.id, "https://app.example/"),
+    );
+
+    expect(error).toHaveProperty("reason", "private_destination_not_granted");
+    expect(browser.calls.some((call) => call.startsWith("navigate"))).toBe(
+      false,
+    );
+  });
+
+  it.each([
+    [
+      "a redirect hop",
+      ["https://app.example/app/x", "https://app.example/admin"],
+      "https://app.example/app/y",
+    ],
+    [
+      "the final URL",
+      ["https://app.example/app/x"],
+      "https://app.example/admin",
+    ],
+    [
+      "a hop to another origin",
+      ["https://other.example/"],
+      "https://app.example/app",
+    ],
+  ])(
+    "clears the page when %s left the scope",
+    async (_description, redirects, finalUrl) => {
+      const { manager, grants, browser } = setup(publicDns);
+      grants.add(projectA, "https://app.example", "/app");
+      const session = await manager.open(a);
+      browser.outcome = () => ({
+        kind: "loaded",
+        url: finalUrl,
+        status: 200,
+        redirects,
+        blockedRequests: 0,
+      });
+
+      const error = await rejection(
+        manager.navigate(session.id, "https://app.example/app/x"),
+      );
+
+      expect(error).toBeInstanceOf(NavigationBlockedError);
+      expect(error).toHaveProperty("reason", "no_matching_grant");
+      expect(browser.calls).toContain("clear 0");
+    },
+  );
+
+  it("reports a refusal by the browser's gate and a network failure", async () => {
+    const { manager, grants, browser } = setup(publicDns);
+    grants.add(projectA, "https://app.example");
+    const session = await manager.open(a);
+
+    browser.outcome = () => ({
+      kind: "blocked",
+      reason: "always_denied_destination",
+      blockedRequests: 1,
+    });
+    const blocked = await rejection(
+      manager.navigate(session.id, "https://app.example/"),
+    );
+    browser.outcome = () => ({
+      kind: "blocked",
+      reason: undefined,
+      blockedRequests: 1,
+    });
+    const unknown = await rejection(
+      manager.navigate(session.id, "https://app.example/"),
+    );
+    browser.outcome = () => ({ kind: "failed", blockedRequests: 0 });
+    const failed = await rejection(
+      manager.navigate(session.id, "https://app.example/"),
+    );
+
+    expect(blocked).toHaveProperty("reason", "always_denied_destination");
+    expect(unknown).toHaveProperty("reason", "no_matching_grant");
+    expect(failed).toBeInstanceOf(NavigationFailedError);
+  });
+
+  it("runs the calls of one session one at a time, and closes after them", async () => {
+    const { manager, grants, browser } = setup(publicDns);
+    grants.add(projectA, "https://app.example");
+    const session = await manager.open(a);
+    let release = (): void => undefined;
+    browser.hold = new Promise((resolve) => {
+      release = resolve;
+    });
+
+    const first = manager.navigate(session.id, "https://app.example/1");
+    const second = manager.navigate(session.id, "https://app.example/2");
+    const closing = manager.close(session.id);
+    const late = await rejection(
+      manager.navigate(session.id, "https://app.example/3"),
+    );
+    for (let tick = 0; tick < 20; tick += 1) {
+      await Promise.resolve();
+    }
+    expect(browser.calls).toStrictEqual(["open 0", "navigate 0 start"]);
+    release();
+    await Promise.all([first, second, closing]);
+
+    expect(late).toBeInstanceOf(SessionNotFoundError);
+    expect(browser.calls).toStrictEqual([
+      "open 0",
+      "navigate 0 start",
+      "navigate 0 end",
+      "navigate 0 start",
+      "navigate 0 end",
+      "close 0",
+    ]);
+  });
+
+  it("keeps a session's navigation within its own project's grants", async () => {
+    const { manager, grants } = setup(publicDns);
+    grants.add(projectB, "https://app.example");
+    const session = await manager.open(a);
+
+    expect(
+      await rejection(manager.navigate(session.id, "https://app.example/")),
+    ).toHaveProperty("reason", "no_matching_grant");
+  });
+});
+
+describe("the gate given to the browser", () => {
+  it("decides URLs and connections with the project's current grants", async () => {
+    const { manager, grants, browser } = setup(publicDns);
+    const grant = grants.add(projectA, "https://app.example", "/app");
+    grants.add(projectB, "https://b.example");
+    await manager.open(a);
+    const gate = browser.gates[0];
+    if (gate === undefined) throw new Error("no gate");
+
+    expect(await gate.checkUrl("https://app.example/app/x")).toStrictEqual({
+      allowed: true,
+      reason: "granted",
+      addresses: ["93.184.216.34"],
+    });
+    expect(await gate.checkUrl("https://app.example/admin")).toHaveProperty(
+      "allowed",
+      false,
+    );
+    expect(await gate.checkConnection("app.example", 443)).toHaveProperty(
+      "allowed",
+      true,
+    );
+    expect(await gate.checkConnection("app.example", 8443)).toHaveProperty(
+      "allowed",
+      false,
+    );
+    expect(await gate.checkConnection("b.example", 443)).toHaveProperty(
+      "allowed",
+      false,
+    );
+    expect(gate.covers("https://app.example/app/y")).toBe(true);
+    expect(gate.covers("https://app.example/apples")).toBe(false);
+
+    grants.removeGrant(a, grant.id);
+
+    expect(await gate.checkConnection("app.example", 443)).toHaveProperty(
+      "allowed",
+      false,
+    );
+    expect(gate.covers("https://app.example/app/y")).toBe(false);
+  });
+
+  it("allows a tunnel to a granted http origin and refuses odd hosts and ports", async () => {
+    const { manager, grants, browser } = setup();
+    grants.add(projectA, "http://127.0.0.1:3000", "/", true);
+    grants.add(projectA, "http://[::1]:3000", "/", true);
+    await manager.open(a);
+    const gate = browser.gates[0];
+    if (gate === undefined) throw new Error("no gate");
+
+    expect(await gate.checkConnection("127.0.0.1", 3000)).toStrictEqual({
+      allowed: true,
+      reason: "granted",
+      addresses: ["127.0.0.1"],
+    });
+    expect(await gate.checkConnection("[::1]", 3000)).toHaveProperty(
+      "allowed",
+      true,
+    );
+    for (const [host, port] of [
+      ["127.0.0.1", 0],
+      ["127.0.0.1", 70000],
+      ["127.0.0.1/x", 3000],
+      ["user@127.0.0.1", 3000],
+      ["", 3000],
+      ["169.254.169.254", 80],
+    ] as const) {
+      expect(await gate.checkConnection(host, port)).toHaveProperty(
+        "allowed",
+        false,
+      );
+    }
+  });
+});

@@ -32,16 +32,19 @@ The adapter reads `daemon.json` again at every tool call, so the daemon can rest
 
 ## Tools
 
-| Tool                      | Input                                                                                             | Structured result                 | Annotations                                    |
-| ------------------------- | ------------------------------------------------------------------------------------------------- | --------------------------------- | ---------------------------------------------- |
-| `velltric_status`         | none                                                                                              | `{ status, instanceId, version }` | read-only                                      |
-| `velltric_project_create` | `{ name: string }`                                                                                | `{ id, name }`                    | not read-only, not destructive, not idempotent |
-| `velltric_project_list`   | none                                                                                              | `{ projects: [{ id, name }] }`    | read-only                                      |
-| `velltric_project_get`    | `{ id: string }`                                                                                  | `{ id, name }`                    | read-only                                      |
-| `velltric_reference_add`  | `{ projectId: string, url: string, role?: "primary" \| "complementary" }` (default complementary) | `{ id, projectId, role, url }`    | not read-only, not destructive, not idempotent |
-| `velltric_reference_list` | `{ projectId: string }`                                                                           | `{ references }`                  | read-only                                      |
-| `velltric_scope_list`     | `{ projectId: string }`                                                                           | `{ grants }`                      | read-only                                      |
-| `velltric_scope_check`    | `{ projectId: string, url: string }`                                                              | `{ allowed, reason, addresses? }` | read-only                                      |
+| Tool                      | Input                                                                                             | Structured result                              | Annotations                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------- | ---------------------------------------------- |
+| `velltric_status`         | none                                                                                              | `{ status, instanceId, version }`              | read-only                                      |
+| `velltric_project_create` | `{ name: string }`                                                                                | `{ id, name }`                                 | not read-only, not destructive, not idempotent |
+| `velltric_project_list`   | none                                                                                              | `{ projects: [{ id, name }] }`                 | read-only                                      |
+| `velltric_project_get`    | `{ id: string }`                                                                                  | `{ id, name }`                                 | read-only                                      |
+| `velltric_reference_add`  | `{ projectId: string, url: string, role?: "primary" \| "complementary" }` (default complementary) | `{ id, projectId, role, url }`                 | not read-only, not destructive, not idempotent |
+| `velltric_reference_list` | `{ projectId: string }`                                                                           | `{ references }`                               | read-only                                      |
+| `velltric_scope_list`     | `{ projectId: string }`                                                                           | `{ grants }`                                   | read-only                                      |
+| `velltric_scope_check`    | `{ projectId: string, url: string }`                                                              | `{ allowed, reason, addresses? }`              | read-only                                      |
+| `velltric_session_open`   | `{ projectId: string }`                                                                           | `{ id, projectId, state }`                     | not read-only, not destructive, not idempotent |
+| `velltric_session_close`  | `{ sessionId: string }`                                                                           | `{ sessionId, closed: true }`                  | not read-only, not destructive, idempotent     |
+| `velltric_navigate`       | `{ sessionId: string, url: string }`                                                              | `{ url, status, redirected, blockedRequests }` | not read-only, not destructive, open world     |
 
 Each result carries the API body as `structuredContent`, validated by the output schema from `@velltric/contracts`, and the same JSON as a text block. MCP requires an object schema, so `velltric_scope_check` declares the decision as one object in which `addresses` is present only when navigation is allowed.
 
@@ -51,15 +54,15 @@ No tool grants or revokes scope. The adapter connects with the ordinary token, w
 
 Every business failure is a tool error (`isError: true`), never a protocol error, so the model can read it:
 
-| Failure                                                 | Text                                                                                |
-| ------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| The API answered an error                               | `<message> (<code>)`, for example `The project does not exist. (project_not_found)` |
-| No daemon is running                                    | The data directory and how to start the daemon                                      |
-| The recorded daemon is unreachable                      | The same hint                                                                       |
-| The API answered outside the contract                   | A constant message                                                                  |
-| Unsupported platform, or Windows without `LOCALAPPDATA` | The same message as the CLI                                                         |
-| Anything else                                           | `The tool failed unexpectedly.`                                                     |
-| Arguments that do not match the input schema            | The SDK's validation message; the daemon is not called                              |
+| Failure                                                 | Text                                                                                                                                                                 |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The API answered an error                               | `<message> (<code>)`, for example `The project does not exist. (project_not_found)`; a blocked navigation adds its reason: `(navigation_blocked: no_matching_grant)` |
+| No daemon is running                                    | The data directory and how to start the daemon                                                                                                                       |
+| The recorded daemon is unreachable                      | The same hint                                                                                                                                                        |
+| The API answered outside the contract                   | A constant message                                                                                                                                                   |
+| Unsupported platform, or Windows without `LOCALAPPDATA` | The same message as the CLI                                                                                                                                          |
+| Anything else                                           | `The tool failed unexpectedly.`                                                                                                                                      |
+| Arguments that do not match the input schema            | The SDK's validation message; the daemon is not called                                                                                                               |
 
 The token never appears in a result or an error.
 
@@ -78,7 +81,7 @@ stdout carries only MCP messages. The adapter writes one start line to stderr, a
 
 ## Limitations
 
-- Only the project, reference and read-only scope tools exist; sessions, navigation, scans, jobs, blueprints and evidence come later. A registered reference grants no scope.
+- Navigation returns no page content; scans, jobs, blueprints and evidence come later. A registered reference grants no scope.
 - No resources, prompts, sampling or elicitation; no HTTP or remote MCP.
 - The start hint assumes the workspace layout (`apps/daemon/dist/main.js` next to `apps/mcp`).
 - The packages are not published; the `velltric-mcp` binary is declared for a future installation.

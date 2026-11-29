@@ -212,6 +212,64 @@ describe("VelltricClient", () => {
     });
   });
 
+  it("opens, lists, navigates and closes sessions with encoded identifiers", async () => {
+    const session = { id: "s/1", projectId: "a/b", state: "open" };
+    const opened = await serve(201, JSON.stringify(session));
+    expect(await opened.client.openSession("a/b")).toStrictEqual(session);
+    expect(opened.requests[0]).toMatchObject({
+      method: "POST",
+      url: "/api/v1/projects/a%2Fb/sessions",
+      contentType: undefined,
+      body: "",
+    });
+
+    const listed = await serve(200, JSON.stringify({ sessions: [session] }));
+    expect(await listed.client.listSessions("a/b")).toStrictEqual({
+      sessions: [session],
+    });
+    expect(listed.requests[0]?.url).toBe("/api/v1/projects/a%2Fb/sessions");
+
+    const navigation = {
+      url: "https://a.example/app",
+      status: 200,
+      redirected: true,
+      blockedRequests: 2,
+    };
+    const navigated = await serve(200, JSON.stringify(navigation));
+    expect(
+      await navigated.client.navigate("s/1", "https://a.example/app?x=1"),
+    ).toStrictEqual(navigation);
+    expect(navigated.requests[0]).toMatchObject({
+      method: "POST",
+      url: "/api/v1/sessions/s%2F1/navigate",
+      body: JSON.stringify({ url: "https://a.example/app?x=1" }),
+    });
+
+    const closed = await serve(204, "");
+    await closed.client.closeSession("s/1");
+    expect(closed.requests[0]).toMatchObject({
+      method: "DELETE",
+      url: "/api/v1/sessions/s%2F1",
+    });
+  });
+
+  it("refuses a navigation result that carries page content", async () => {
+    const { client } = await serve(
+      200,
+      JSON.stringify({
+        url: "u",
+        status: 200,
+        redirected: false,
+        blockedRequests: 0,
+        html: "<p>",
+      }),
+    );
+
+    expect(await failureOf(client.navigate("s", "u"))).toBeInstanceOf(
+      InvalidResponseError,
+    );
+  });
+
   it("refuses a revocation answered with anything but 204", async () => {
     const { client } = await serve(200, JSON.stringify({ revoked: true }));
 

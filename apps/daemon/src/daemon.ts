@@ -3,11 +3,14 @@ import { mkdir } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 
+import { SessionManager } from "@velltric/core";
 import {
   NodeDnsHostResolver,
+  PlaywrightBrowser,
   RandomUuidV7ProjectIdSource,
   RandomUuidV7ReferenceIdSource,
   RandomUuidV7ScopeGrantIdSource,
+  RandomUuidV7SessionIdSource,
   SqliteWorkspaceDatabase,
   WhatwgUrlParser,
 } from "@velltric/infrastructure";
@@ -102,6 +105,29 @@ export async function startDaemon(
       database.close();
     });
 
+    const urlParser = new WhatwgUrlParser();
+    const hostResolver = new NodeDnsHostResolver();
+    const sessionManager = new SessionManager({
+      projectStore: database.projects,
+      scopeGrantStore: database.scopeGrants,
+      urlParser,
+      hostResolver,
+      browser: new PlaywrightBrowser(),
+      sessionIdSource: new RandomUuidV7SessionIdSource(),
+      clock: { now: () => Date.now() },
+    });
+    // Browser sessions end before the store closes, and idle ones are closed
+    // every minute.
+    const idleCheck = setInterval(() => {
+      // A browser that fails to stop must not end the daemon.
+      sessionManager.expireIdle().catch(() => undefined);
+    }, 60_000);
+    idleCheck.unref();
+    cleanups.push(async () => {
+      clearInterval(idleCheck);
+      await sessionManager.closeAll();
+    });
+
     const token = randomBytes(32).toString("base64url");
     // A separate credential, new at every start, is required to grant or
     // revoke navigation scope. Only clients run by a person read it.
@@ -111,10 +137,11 @@ export async function startDaemon(
       projectIdSource: new RandomUuidV7ProjectIdSource(),
       referenceStore: database.references,
       referenceIdSource: new RandomUuidV7ReferenceIdSource(),
-      urlParser: new WhatwgUrlParser(),
+      urlParser,
       scopeGrantStore: database.scopeGrants,
       scopeGrantIdSource: new RandomUuidV7ScopeGrantIdSource(),
-      hostResolver: new NodeDnsHostResolver(),
+      hostResolver,
+      sessionManager,
       token,
       adminToken,
       instanceId: lock.instanceId,

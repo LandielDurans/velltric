@@ -22,6 +22,9 @@ import {
   ScopeGrantId,
   type ScopeGrantIdSource,
   type ScopeGrantStore,
+  SessionId,
+  type SessionManager,
+  type SessionView,
   type UrlParser,
 } from "@velltric/core";
 import {
@@ -40,6 +43,11 @@ import {
   type ScopeGrantBody,
   scopeGrantBody,
   scopeGrantListBody,
+  navigateRequest,
+  navigationBody,
+  type SessionBody,
+  sessionBody,
+  sessionListBody,
 } from "@velltric/contracts";
 import type { IncomingHttpHeaders } from "node:http";
 import type { Socket } from "node:net";
@@ -57,6 +65,7 @@ export interface ServerDependencies {
   readonly scopeGrantStore: ScopeGrantStore;
   readonly scopeGrantIdSource: ScopeGrantIdSource;
   readonly hostResolver: HostResolver;
+  readonly sessionManager: SessionManager;
   /** Bearer token required by every route except health. */
   readonly token: string;
   /**
@@ -305,12 +314,16 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
 
     projects.delete<{ Params: { id: string; grantId: string } }>(
       "/api/v1/projects/:id/scope/grants/:grantId",
-      (request, reply) => {
+      async (request, reply) => {
         requireAdmin(request.headers.authorization);
+        const projectId = ProjectId.from(request.params.id);
         revokeScopeGrant(scopePorts, {
-          projectId: ProjectId.from(request.params.id),
+          projectId,
           grantId: ScopeGrantId.from(request.params.grantId),
         });
+        // Connections the open sessions already hold must follow the
+        // narrower scope at once.
+        await dependencies.sessionManager.revalidate(projectId);
 
         return reply.code(204).send();
       },
@@ -335,10 +348,71 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
       },
     );
 
+    // Browser sessions. Navigating stays within the granted scope, so the
+    // ordinary token is accepted.
+    projects.post<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/sessions",
+      async (request, reply) => {
+        const session = await dependencies.sessionManager.open(
+          ProjectId.from(request.params.id),
+        );
+        return reply.code(201).send(toSessionBody(session));
+      },
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/sessions",
+      (request, reply) =>
+        reply.send(
+          sessionListBody.parse({
+            sessions: dependencies.sessionManager
+              .list(ProjectId.from(request.params.id))
+              .map(toSessionBody),
+          }),
+        ),
+    );
+
+    projects.delete<{ Params: { id: string } }>(
+      "/api/v1/sessions/:id",
+      async (request, reply) => {
+        await dependencies.sessionManager.close(
+          SessionId.from(request.params.id),
+        );
+        return reply.code(204).send();
+      },
+    );
+
+    projects.post<{ Params: { id: string } }>(
+      "/api/v1/sessions/:id/navigate",
+      async (request, reply) => {
+        const sessionId = SessionId.from(request.params.id);
+        const parsed = navigateRequest.safeParse(request.body);
+
+        if (!parsed.success) {
+          throw invalidRequest(parsed.error);
+        }
+
+        const result = await dependencies.sessionManager.navigate(
+          sessionId,
+          parsed.data.url,
+        );
+
+        return reply.send(navigationBody.parse(result));
+      },
+    );
+
     registered();
   });
 
   return server;
+}
+
+function toSessionBody(session: SessionView): SessionBody {
+  return sessionBody.parse({
+    id: session.id.value,
+    projectId: session.projectId.value,
+    state: "open",
+  });
 }
 
 function toScopeGrantBody(grant: ScopeGrant): ScopeGrantBody {

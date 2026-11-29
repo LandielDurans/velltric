@@ -58,7 +58,13 @@ export { revokeScopeGrant } from "./application/revoke-scope-grant.js";
 export { listScopeGrants } from "./application/list-scope-grants.js";
 export {
   checkScope,
+  checkScopeConnection,
   type CheckScopePorts,
+  matchScope,
+  type MatchScopePorts,
   type ScopeDecision,
   type ScopeDecisionReason,
+  type ScopeMatch,
+  type ScopeMismatchReason,
 } from "./application/check-scope.js";
+export { isCanonicalUuidV7 } from "./domain/canonical-uuid-v7.js";

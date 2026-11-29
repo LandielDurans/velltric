@@ -439,6 +439,93 @@ describe("velltric scope", () => {
   });
 });
 
+describe("velltric session", () => {
+  const session = {
+    id: "01890000-0000-7000-9000-000000000001",
+    projectId: project.id,
+    state: "open",
+  };
+
+  it("opens, lists, navigates and closes sessions with the ordinary connection", async () => {
+    const output = recorder();
+    const sent: Sent[] = [];
+    const run = (argv: string[], status: number, body: unknown) =>
+      runCli(argv, output, recording(sent, "secret-token", status, body), {
+        connectAsAdmin: refuseOrdinary,
+        terminal: terminal(false),
+      });
+
+    const codes = [
+      await run(["session", "open", project.id], 201, session),
+      await run(["session", "list", project.id], 200, { sessions: [session] }),
+      await run(["session", "list", project.id], 200, { sessions: [] }),
+      await run(
+        ["session", "navigate", session.id, "https://app.example/app?x=1"],
+        200,
+        {
+          url: "https://app.example/app",
+          status: 200,
+          redirected: true,
+          blockedRequests: 2,
+        },
+      ),
+      await run(
+        ["session", "navigate", session.id, "https://app.example/app"],
+        200,
+        {
+          url: "https://app.example/app",
+          status: null,
+          redirected: false,
+          blockedRequests: 0,
+        },
+      ),
+      await run(["session", "close", session.id], 204, undefined),
+    ];
+
+    expect(codes).toStrictEqual(Array(6).fill(exitCodes.success));
+    expect(
+      sent.map((request) => `${request.method} ${request.url}`),
+    ).toStrictEqual([
+      `POST http://127.0.0.1:43210/api/v1/projects/${project.id}/sessions`,
+      `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/sessions`,
+      `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/sessions`,
+      `POST http://127.0.0.1:43210/api/v1/sessions/${session.id}/navigate`,
+      `POST http://127.0.0.1:43210/api/v1/sessions/${session.id}/navigate`,
+      `DELETE http://127.0.0.1:43210/api/v1/sessions/${session.id}`,
+    ]);
+    expect(sent[3]?.body).toStrictEqual({ url: "https://app.example/app?x=1" });
+    expect(output.stdout).toStrictEqual([
+      `Opened session ${session.id}  project ${project.id}`,
+      `${session.id}  project ${project.id}`,
+      "No open sessions.",
+      "Loaded https://app.example/app (status 200, after a redirect); 2 requests outside the scope blocked.",
+      "Loaded https://app.example/app (no response); no request blocked.",
+      `Closed session ${session.id}.`,
+    ]);
+  });
+
+  it("prints the scope reason of a blocked navigation and exits with 5", async () => {
+    const output = recorder();
+
+    const code = await runCli(
+      ["session", "navigate", session.id, "https://other.example/"],
+      output,
+      recording([], "secret-token", 422, {
+        error: {
+          code: "navigation_blocked",
+          message: "The navigation was blocked.",
+          details: { reason: "no_matching_grant" },
+        },
+      }),
+    );
+
+    expect(code).toBe(exitCodes.apiError);
+    expect(output.stderr).toStrictEqual([
+      "The navigation was blocked. (navigation_blocked: no_matching_grant)",
+    ]);
+  });
+});
+
 describe("velltric", () => {
   it("creates a project and prints it", async () => {
     const output = recorder();
@@ -651,6 +738,8 @@ describe("velltric", () => {
     ["scope without a subcommand", ["scope"]],
     ["scope grant without an origin", ["scope", "grant", "p"]],
     ["scope revoke without a grant", ["scope", "revoke", "p"]],
+    ["session without a subcommand", ["session"]],
+    ["session navigate without a URL", ["session", "navigate", "s"]],
   ])("exits with 2 for %s", async (_description, argv) => {
     const code = await runCli(
       argv,

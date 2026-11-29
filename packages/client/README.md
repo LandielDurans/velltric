@@ -26,6 +26,10 @@ const project = await client.createProject("Checkout redesign");
 | `listScopeGrants(projectId)`                                           | `GET /projects/:id/scope/grants`                                                             |
 | `revokeScopeGrant(projectId, grantId)`                                 | `DELETE /projects/:id/scope/grants/:grantId`, which must answer `204`; needs the admin token |
 | `checkScope(projectId, url)`                                           | `POST /projects/:id/scope/check`                                                             |
+| `openSession(projectId)`                                               | `POST /projects/:id/sessions`, without a body                                                |
+| `listSessions(projectId)`                                              | `GET /projects/:id/sessions`                                                                 |
+| `closeSession(sessionId)`                                              | `DELETE /sessions/:id`, which must answer `204`                                              |
+| `navigate(sessionId, url)`                                             | `POST /sessions/:id/navigate`                                                                |
 
 Every response is validated against `@velltric/contracts`. Failures:
 
