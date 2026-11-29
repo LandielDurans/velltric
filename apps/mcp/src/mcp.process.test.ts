@@ -75,8 +75,16 @@ async function startDaemon(
   throw new Error("The daemon did not start in time.");
 }
 
-async function connectAdapter(dataDirectory: string): Promise<Client> {
-  const client = new Client({ name: "process-test", version: "0.0.0" });
+async function connectAdapter(
+  dataDirectory: string,
+  era: "2025" | "2026-07-28" = "2025",
+): Promise<Client> {
+  const client = new Client(
+    { name: "process-test", version: "0.0.0" },
+    era === "2025"
+      ? {}
+      : { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+  );
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
@@ -86,6 +94,11 @@ async function connectAdapter(dataDirectory: string): Promise<Client> {
   );
   clients.push(client);
   return client;
+}
+
+function textOf(result: { content?: unknown }): string {
+  const blocks = (result.content ?? []) as { text?: string }[];
+  return blocks.map((block) => block.text ?? "").join("\n");
 }
 
 describe("velltric-mcp over STDIO against a real daemon", () => {
@@ -133,6 +146,20 @@ describe("velltric-mcp over STDIO against a real daemon", () => {
     }
   }, 60_000);
 
+  it("serves the 2026-07-28 protocol revision over STDIO", async () => {
+    const dataDirectory = join(root, "data");
+    await startDaemon(dataDirectory);
+    const client = await connectAdapter(dataDirectory, "2026-07-28");
+
+    const result = await client.callTool({
+      name: "velltric_project_list",
+      arguments: {},
+    });
+
+    expect(client.getProtocolEra()).toBe("modern");
+    expect(result.structuredContent).toStrictEqual({ projects: [] });
+  }, 60_000);
+
   it("keeps working after the daemon restarts with a new port and token", async () => {
     const dataDirectory = join(root, "data");
     const first = await startDaemon(dataDirectory);
@@ -165,8 +192,9 @@ describe("velltric-mcp over STDIO against a real daemon", () => {
     });
   }, 60_000);
 
-  it("reports a missing daemon as a tool error", async () => {
-    const client = await connectAdapter(join(root, "empty"));
+  it("reports a missing daemon as a tool error with the start command", async () => {
+    const dataDirectory = join(root, "empty");
+    const client = await connectAdapter(dataDirectory);
 
     const result = await client.callTool({
       name: "velltric_status",
@@ -174,15 +202,17 @@ describe("velltric-mcp over STDIO against a real daemon", () => {
     });
 
     expect(result.isError).toBe(true);
-    expect(JSON.stringify(result.content)).toContain(
-      "No Velltric daemon is running",
+    expect(textOf(result)).toBe(
+      `No Velltric daemon is running with the data directory ${dataDirectory}. Start it with: node "${daemonEntry}" --data-dir "${dataDirectory}"`,
     );
   }, 30_000);
 
-  it("writes only protocol messages to stdout and a start line to stderr", async () => {
+  it("writes only protocol messages to stdout, tool calls included", async () => {
+    const dataDirectory = join(root, "data");
+    const state = await startDaemon(dataDirectory);
     const adapter = spawn(
       process.execPath,
-      [mcpEntry, "--data-dir", join(root, "empty")],
+      [mcpEntry, "--data-dir", dataDirectory],
       {
         stdio: ["pipe", "pipe", "pipe"],
       },
@@ -212,10 +242,22 @@ describe("velltric-mcp over STDIO against a real daemon", () => {
     });
     send({ jsonrpc: "2.0", method: "notifications/initialized" });
     send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    send({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "velltric_project_create", arguments: { name: "Raw" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "velltric_project_get", arguments: { id: "NOPE" } },
+    });
 
     for (
       let attempt = 0;
-      attempt < 200 && !stdout.includes('"id":2');
+      attempt < 400 && !stdout.includes('"id":4');
       attempt += 1
     ) {
       await new Promise((resolve) => setTimeout(resolve, 25));
@@ -224,11 +266,24 @@ describe("velltric-mcp over STDIO against a real daemon", () => {
     adapter.stdin.end();
     await exited;
 
-    const lines = stdout.split("\n").filter((line) => line.length > 0);
-    expect(lines.length).toBeGreaterThanOrEqual(2);
-    for (const line of lines) {
-      expect(JSON.parse(line)).toMatchObject({ jsonrpc: "2.0" });
+    const messages = stdout
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            jsonrpc: string;
+            id?: number;
+            result?: { isError?: boolean };
+          },
+      );
+    for (const message of messages) {
+      expect(message.jsonrpc).toBe("2.0");
     }
+    expect(messages.map((message) => message.id)).toStrictEqual([1, 2, 3, 4]);
+    expect(messages[2]?.result?.isError ?? false).toBe(false);
+    expect(messages[3]?.result?.isError).toBe(true);
     expect(stderr).toMatch(/^Velltric MCP adapter \S+ serving on stdio\.\n$/);
+    expect(stdout + stderr).not.toContain(state.token);
   }, 30_000);
 });
