@@ -492,7 +492,9 @@ describe("PlaywrightBrowser, each barrier on its own", () => {
     );
 
     expect(loaded).toMatchObject({ kind: "loaded", status: 200 });
-    expect(loaded.blockedRequests).toBeGreaterThanOrEqual(2);
+    // The frame's hop is part of the load event; the fetch and the worker may
+    // run after it, so only the hits below show that they were held too.
+    expect(loaded.blockedRequests).toBeGreaterThanOrEqual(1);
     expect(redirected).toMatchObject({
       kind: "blocked",
       reason: "no_matching_grant",
