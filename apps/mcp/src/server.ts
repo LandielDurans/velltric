@@ -6,10 +6,22 @@ import {
   projectListBody,
   referenceBody,
   referenceListBody,
+  scopeDenialReason,
+  scopeGrantListBody,
 } from "@velltric/contracts";
 import { z } from "zod";
 
 import { failure, success, type ToolResult } from "./tool-results.js";
+
+/**
+ * A scope decision as one object, as MCP requires for structured results:
+ * `addresses` is present exactly when navigation is allowed.
+ */
+const scopeDecisionOutput = z.strictObject({
+  allowed: z.boolean(),
+  reason: z.union([z.literal("granted"), scopeDenialReason]),
+  addresses: z.array(z.string()).optional(),
+});
 
 /** Finds the daemon for one tool call. */
 export type ConnectToDaemon = () => Promise<{
@@ -159,6 +171,39 @@ export function createVelltricMcpServer(
       annotations: { readOnlyHint: true },
     },
     ({ projectId }) => call((client) => client.listReferences(projectId)),
+  );
+
+  // Scope is read-only here: only a person at the velltric CLI can grant or
+  // revoke it, with a credential this adapter never reads.
+  server.registerTool(
+    "velltric_scope_list",
+    {
+      title: "List Velltric scope grants",
+      description:
+        "List where Velltric may navigate for a project: each grant is an exact origin and path prefix, possibly allowing private network destinations. Grants can only be added or revoked by a person with the velltric CLI, never through this server.",
+      inputSchema: z.strictObject({
+        projectId: z.string().describe("Project identifier"),
+      }),
+      outputSchema: scopeGrantListBody,
+      annotations: { readOnlyHint: true },
+    },
+    ({ projectId }) => call((client) => client.listScopeGrants(projectId)),
+  );
+
+  server.registerTool(
+    "velltric_scope_check",
+    {
+      title: "Check a URL against the Velltric scope",
+      description:
+        "Check whether navigating to a URL is within a project's authorized scope. The host name is resolved and every address checked; the URL itself is never contacted. An allowed decision lists the checked addresses. This cannot grant scope; ask the person to run `velltric scope grant` if needed.",
+      inputSchema: z.strictObject({
+        projectId: z.string().describe("Project identifier"),
+        url: z.string().describe("URL to check"),
+      }),
+      outputSchema: scopeDecisionOutput,
+      annotations: { readOnlyHint: true },
+    },
+    ({ projectId, url }) => call((client) => client.checkScope(projectId, url)),
   );
 
   return server;
