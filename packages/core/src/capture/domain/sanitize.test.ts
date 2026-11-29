@@ -161,6 +161,24 @@ describe("sanitizeCss", () => {
   });
 });
 
+describe("sanitizeCss on unquoted URLs", () => {
+  it.each([
+    ["whitespace inside", "a{b:url(http://e.example/h7 x?s=7)}"],
+    ["an escape after whitespace", "a{b:url(/a.png \\62)}"],
+    ["a non-printable character", "a{b:url(/a\u0001b.png)}"],
+    ["a delete character", "a{b:url(/a\u007fb.png)}"],
+  ])(
+    "writes an invalid one with %s as a redacted URL, never a valid one",
+    (_description, input) => {
+      expect(sanitizeCss(input)).toBe('a{b:url("[redacted-url]")}');
+    },
+  );
+
+  it("keeps a valid one with whitespace around its target", () => {
+    expect(sanitizeCss("a{b:url(  /a.png?q=1\t )}")).toBe('a{b:url("/a.png")}');
+  });
+});
+
 describe("sanitizeCss against inputs that once got past it", () => {
   const leak = "background-image:url(http://e.example/leak?secret=1)";
   it.each([

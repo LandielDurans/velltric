@@ -658,18 +658,40 @@ export function sanitizeCss(text: string): string {
           position = next + 1;
           continue;
         }
-        // An unquoted URL token runs to its ")"; escapes are decoded.
+        // An unquoted URL token runs to its ")"; escapes are decoded. As in
+        // browsers, it is invalid if it holds a quote, a parenthesis, a
+        // lone backslash, a non-printable character, or anything after
+        // whitespace other than the ")".
         let target = "";
         let end = cursor;
         let valid = true;
+        let spaced = false;
         while (end < length && css.charAt(end) !== ")") {
+          const at = css.charAt(end);
+          const atCode = css.charCodeAt(end);
+          if (isCssSpace(atCode)) {
+            spaced = true;
+            end += 1;
+            continue;
+          }
+          if (spaced) {
+            valid = false;
+          }
           if (escapeAt(end)) {
             const [escaped, after] = readEscape(end);
             target += escaped;
             end = after;
           } else {
-            const at = css.charAt(end);
-            if (at === '"' || at === "'" || at === "(" || at === "\\") {
+            if (
+              at === '"' ||
+              at === "'" ||
+              at === "(" ||
+              at === "\\" ||
+              atCode <= 0x08 ||
+              atCode === 0x0b ||
+              (atCode >= 0x0e && atCode <= 0x1f) ||
+              atCode === 0x7f
+            ) {
               valid = false;
             }
             target += at;
@@ -678,7 +700,7 @@ export function sanitizeCss(text: string): string {
         }
         output.push(
           valid
-            ? `url(${cssString(sanitizeUrl(target.trim()))})`
+            ? `url(${cssString(sanitizeUrl(target))})`
             : `url("${redactedUrl}")`,
         );
         importPending = false;
