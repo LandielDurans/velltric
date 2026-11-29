@@ -53,6 +53,8 @@ export default defineConfig(
                 "@velltric/client/*",
                 "@velltric/cli",
                 "@velltric/cli/*",
+                "@velltric/mcp",
+                "@velltric/mcp/*",
               ],
               message:
                 "The core package must not depend on transports, infrastructure, UI frameworks or platform APIs.",
@@ -81,6 +83,8 @@ export default defineConfig(
                 "@velltric/daemon/*",
                 "@velltric/cli",
                 "@velltric/cli/*",
+                "@velltric/mcp",
+                "@velltric/mcp/*",
               ],
               message: "Packages must not depend on applications.",
             },
@@ -92,7 +96,11 @@ export default defineConfig(
   {
     // The daemon is the composition root: it uses packages only through their
     // public entry points.
-    files: ["apps/daemon/src/**/*.ts", "apps/cli/src/**/*.ts"],
+    files: [
+      "apps/daemon/src/**/*.ts",
+      "apps/cli/src/**/*.ts",
+      "apps/mcp/src/**/*.ts",
+    ],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -144,6 +152,7 @@ export default defineConfig(
                 "**/client/src/**",
                 "**/daemon/**",
                 "**/cli/**",
+                "**/mcp/**",
               ],
               message:
                 "Browser-compatible code must not use Node.js APIs, native code, the Node entry of the client or Velltric packages other than the contracts.",

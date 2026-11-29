@@ -1,0 +1,341 @@
+import {
+  Client,
+  InMemoryTransport,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import { DaemonUnreachableError, VelltricClient } from "@velltric/client";
+import {
+  DaemonNotRunningError,
+  DataDirectoryUnavailableError,
+  UnsupportedPlatformError,
+} from "@velltric/client/node";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { type ConnectToDaemon, createVelltricMcpServer } from "./server.js";
+
+const token = "mcp-test-token-0123456789";
+const project = { id: "01890000-0000-7000-8000-000000000001", name: "Demo" };
+const closers: (() => Promise<unknown>)[] = [];
+
+afterEach(async () => {
+  for (const close of closers.splice(0).reverse()) {
+    await close();
+  }
+});
+
+const json = (status: number, body: unknown): Promise<Response> =>
+  Promise.resolve(
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    }),
+  );
+
+/** A connection whose HTTP answers are scripted; records each request. */
+function scripted(
+  respond: (method: string, url: string) => Promise<Response>,
+  calls: string[] = [],
+): ConnectToDaemon {
+  return () =>
+    Promise.resolve({
+      dataDirectory: "/data",
+      client: new VelltricClient({
+        baseUrl: "http://127.0.0.1:43210/api/v1",
+        token,
+        fetch: (input, init) => {
+          const url = input instanceof Request ? input.url : String(input);
+          calls.push(`${init?.method ?? "GET"} ${url}`);
+          return respond(init?.method ?? "GET", url);
+        },
+      }),
+    });
+}
+
+const startHint = (dataDirectory: string | undefined): string =>
+  `Start it with: velltric-daemon --data-dir "${dataDirectory ?? ""}"`;
+
+type Era = "2025 (initialize)" | "2026-07-28 (server/discover)";
+
+/** Connects an official client to a fresh server, in memory, for one era. */
+async function connect(
+  era: Era,
+  connectToDaemon: ConnectToDaemon,
+): Promise<Client> {
+  const factory = () =>
+    createVelltricMcpServer({
+      version: "1.2.3",
+      connect: connectToDaemon,
+      startHint,
+    });
+
+  if (era === "2025 (initialize)") {
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+    const server = factory();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await client.connect(clientTransport);
+    closers.push(
+      () => server.close(),
+      () => client.close(),
+    );
+    return client;
+  }
+
+  const handler = createMcpHandler(factory);
+  const client = new Client(
+    { name: "test", version: "0.0.0" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+  );
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
+      fetch: (url, init) => handler.fetch(new Request(url, init)),
+    }),
+  );
+  closers.push(
+    () => handler.close(),
+    () => client.close(),
+  );
+  return client;
+}
+
+function textOf(result: { content?: unknown }): string {
+  const blocks = (result.content ?? []) as { type: string; text?: string }[];
+  return blocks.map((block) => block.text ?? "").join("\n");
+}
+
+describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
+  "Velltric MCP server, protocol era %s",
+  (era) => {
+    it("lists the four tools with their schemas and annotations", async () => {
+      const client = await connect(
+        era,
+        scripted(() => json(200, {})),
+      );
+
+      const { tools } = await client.listTools();
+      const byName = new Map(tools.map((tool) => [tool.name, tool]));
+
+      expect([...byName.keys()].toSorted()).toStrictEqual([
+        "velltric_project_create",
+        "velltric_project_get",
+        "velltric_project_list",
+        "velltric_status",
+      ]);
+      expect(
+        byName.get("velltric_project_create")?.inputSchema.required,
+      ).toStrictEqual(["name"]);
+      expect(
+        byName.get("velltric_project_get")?.inputSchema.required,
+      ).toStrictEqual(["id"]);
+      const outputs = Object.fromEntries(
+        tools.map((tool) => [
+          tool.name,
+          {
+            required: tool.outputSchema?.["required"],
+            additionalProperties: tool.outputSchema?.["additionalProperties"],
+          },
+        ]),
+      );
+      expect(outputs).toStrictEqual({
+        velltric_status: {
+          required: ["status", "instanceId", "version"],
+          additionalProperties: false,
+        },
+        velltric_project_create: {
+          required: ["id", "name"],
+          additionalProperties: false,
+        },
+        velltric_project_list: {
+          required: ["projects"],
+          additionalProperties: false,
+        },
+        velltric_project_get: {
+          required: ["id", "name"],
+          additionalProperties: false,
+        },
+      });
+      for (const name of ["velltric_project_create", "velltric_project_get"]) {
+        expect(byName.get(name)?.inputSchema["additionalProperties"]).toBe(
+          false,
+        );
+      }
+      expect(client.getServerCapabilities()?.tools?.listChanged).not.toBe(true);
+      expect(byName.get("velltric_project_create")?.annotations).toMatchObject({
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+      });
+      for (const name of [
+        "velltric_status",
+        "velltric_project_list",
+        "velltric_project_get",
+      ]) {
+        expect(byName.get(name)?.annotations?.readOnlyHint).toBe(true);
+      }
+    });
+
+    it("returns each API body as structured content and as JSON text", async () => {
+      const calls: string[] = [];
+      const client = await connect(
+        era,
+        scripted((method, url) => {
+          if (url.endsWith("/health")) {
+            return json(200, { status: "ok", instanceId: "i", version: "v" });
+          }
+          if (method === "POST") {
+            return json(201, project);
+          }
+          return url.endsWith("/projects")
+            ? json(200, { projects: [project] })
+            : json(200, project);
+        }, calls),
+      );
+
+      const results = [
+        await client.callTool({ name: "velltric_status", arguments: {} }),
+        await client.callTool({
+          name: "velltric_project_create",
+          arguments: { name: "Demo" },
+        }),
+        await client.callTool({ name: "velltric_project_list", arguments: {} }),
+        await client.callTool({
+          name: "velltric_project_get",
+          arguments: { id: project.id },
+        }),
+      ];
+
+      expect(results.map((result) => result.structuredContent)).toStrictEqual([
+        { status: "ok", instanceId: "i", version: "v" },
+        project,
+        { projects: [project] },
+        project,
+      ]);
+      for (const result of results) {
+        expect(result.isError ?? false).toBe(false);
+        expect(JSON.parse(textOf(result))).toStrictEqual(
+          result.structuredContent,
+        );
+      }
+      expect(calls).toStrictEqual([
+        "GET http://127.0.0.1:43210/api/v1/health",
+        "POST http://127.0.0.1:43210/api/v1/projects",
+        "GET http://127.0.0.1:43210/api/v1/projects",
+        `GET http://127.0.0.1:43210/api/v1/projects/${project.id}`,
+      ]);
+    });
+
+    it("connects again at every call", async () => {
+      let connections = 0;
+      const connectToDaemon: ConnectToDaemon = () => {
+        connections += 1;
+        return scripted(() => json(200, { projects: [] }))();
+      };
+      const client = await connect(era, connectToDaemon);
+
+      await client.callTool({ name: "velltric_project_list", arguments: {} });
+      await client.callTool({ name: "velltric_project_list", arguments: {} });
+
+      expect(connections).toBe(2);
+    });
+
+    it.each([
+      [
+        "an API error",
+        scripted(() =>
+          json(404, {
+            error: {
+              code: "project_not_found",
+              message: "The project does not exist.",
+            },
+          }),
+        ),
+        "The project does not exist. (project_not_found)",
+      ],
+      [
+        "a response that breaks the contract",
+        scripted(() => json(200, { unexpected: true })),
+        "The Velltric daemon sent a response that does not match the API contract.",
+      ],
+      [
+        "an unreachable daemon",
+        scripted(() => Promise.reject(new DaemonUnreachableError())),
+        'The Velltric daemon recorded in the data directory is not reachable; it may have stopped. Start it with: velltric-daemon --data-dir "/data"',
+      ],
+      [
+        "no running daemon",
+        () => Promise.reject(new DaemonNotRunningError("/data")),
+        'No Velltric daemon is running with the data directory /data. Start it with: velltric-daemon --data-dir "/data"',
+      ],
+      [
+        "an unexpected failure",
+        scripted(() => Promise.reject(new Error(`boom with ${token}`))),
+        // fetch rejections are reported as an unreachable daemon by the client
+        'The Velltric daemon recorded in the data directory is not reachable; it may have stopped. Start it with: velltric-daemon --data-dir "/data"',
+      ],
+      [
+        "an unsupported platform",
+        () => Promise.reject(new UnsupportedPlatformError()),
+        "The daemon supports Linux and Windows only.",
+      ],
+      [
+        "a missing LOCALAPPDATA on Windows",
+        () => Promise.reject(new DataDirectoryUnavailableError()),
+        "LOCALAPPDATA is not set; give a data directory with --data-dir or VELLTRIC_DATA_DIR.",
+      ],
+      [
+        "a failure outside the client",
+        () => Promise.reject(new Error(`boom with ${token}`)),
+        "The tool failed unexpectedly.",
+      ],
+    ])(
+      "reports %s as a tool error",
+      async (_description, connectToDaemon, text) => {
+        const client = await connect(era, connectToDaemon);
+
+        const result = await client.callTool({
+          name: "velltric_project_get",
+          arguments: { id: project.id },
+        });
+
+        expect(result.isError).toBe(true);
+        expect(textOf(result)).toBe(text);
+        expect(JSON.stringify(result)).not.toContain(token);
+      },
+    );
+
+    it("rejects unknown arguments before calling the daemon", async () => {
+      const calls: string[] = [];
+      const client = await connect(
+        era,
+        scripted(() => json(201, project), calls),
+      );
+
+      const result = await client.callTool({
+        name: "velltric_project_create",
+        arguments: { name: "Demo", extra: 1 },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(calls).toStrictEqual([]);
+    });
+
+    it("rejects invalid arguments before calling the daemon", async () => {
+      const calls: string[] = [];
+      const client = await connect(
+        era,
+        scripted(() => json(201, project), calls),
+      );
+
+      const result = await client.callTool({
+        name: "velltric_project_create",
+        arguments: { name: 42 },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain("Input validation error");
+      expect(calls).toStrictEqual([]);
+    });
+  },
+);

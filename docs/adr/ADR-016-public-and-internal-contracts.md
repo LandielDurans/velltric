@@ -14,6 +14,8 @@ Decided for the project HTTP API:
 - One error body: `{ "error": { "code", "message", "details"? } }`. Request schema failures and `WorkspaceValidationError` map to `400`, `ProjectNotFoundError` to `404`, `DuplicateProjectIdError` to `409`; unknown routes to `404`, oversized bodies to `413`, non-JSON bodies to `415`; everything else, including stored-data integrity failures, to `500` with a constant message.
 - Request and response bodies are validated with Zod. The wire schemas live in `packages/contracts`, shared by the daemon and its clients.
 - The `velltric` command prints short human-readable lines by default and exactly the API response body with `--json`. Its exit codes are 0 success, 1 unexpected failure, 2 usage error, 4 daemon not running or unreachable, and 5 an error answered by the API. It never starts the daemon.
+- MCP tools: `velltric_status`, `velltric_project_create` (`{ name }`), `velltric_project_list` and `velltric_project_get` (`{ id }`). Each returns the API body as structured content, validated by the output schema from `@velltric/contracts`, and the same JSON as text. Status, list and get are annotated read-only; create is not read-only, not destructive and not idempotent.
+- Every business failure of a tool is a tool error (`isError: true`) whose text the model can act on: an API error as "message (code)", a missing or unreachable daemon with the hint to start it. Failures outside the client get a constant message. The adapter offers tools only.
 
 ## Consequences
 

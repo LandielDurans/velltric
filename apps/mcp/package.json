@@ -1,0 +1,31 @@
+{
+  "name": "@velltric/mcp",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Velltric MCP adapter: exposes the daemon's project operations as MCP tools over STDIO.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "bin": {
+    "velltric-mcp": "./dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --project tsconfig.json"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "@velltric/client": "workspace:*",
+    "@velltric/contracts": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@types/node": "26.6.11",
+    "typescript": "catalog:",
+    "vitest": "5.1.2"
+  }
+}

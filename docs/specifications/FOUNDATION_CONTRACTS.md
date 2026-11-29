@@ -20,6 +20,8 @@ External transport is STDIO; the adapter forwards authorized operations through 
 | velltric_blueprint_get  | Read a bounded blueprint             |
 | velltric_evidence_get   | Retrieve selected sanitized evidence |
 
+Implemented: `velltric_status`, `velltric_project_create`, `velltric_project_list` and `velltric_project_get`, in `apps/mcp`; see its README for their schemas and errors.
+
 Project and object IDs must be checked against granted scope. The scan request carries project, session, profile and target; unsupported capabilities must be rejected or disclosed, not silently reported as complete.
 
 ## HTTP
