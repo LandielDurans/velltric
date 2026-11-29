@@ -35,3 +35,30 @@ export {
   type AddReferencePorts,
 } from "./application/add-reference.js";
 export { listReferences } from "./application/list-references.js";
+export {
+  classifyAddress,
+  classifyHost,
+  type DestinationClass,
+} from "./domain/destination-class.js";
+export { ScopeGrant } from "./domain/scope-grant.js";
+export { ScopeGrantId } from "./domain/scope-grant-id.js";
+export { ScopeOrigin } from "./domain/scope-origin.js";
+export { ScopePathPrefix } from "./domain/scope-path-prefix.js";
+export type { HostResolver } from "./application/host-resolver.js";
+export type { ScopeGrantIdSource } from "./application/scope-grant-id-source.js";
+export type { ScopeGrantStore } from "./application/scope-grant-store.js";
+export {
+  ScopeGrantExistsError,
+  ScopeGrantNotFoundError,
+  type ScopeGrantRefusal,
+  ScopeGrantRefusedError,
+} from "./application/scope-errors.js";
+export { grantScope, type GrantScopePorts } from "./application/grant-scope.js";
+export { revokeScopeGrant } from "./application/revoke-scope-grant.js";
+export { listScopeGrants } from "./application/list-scope-grants.js";
+export {
+  checkScope,
+  type CheckScopePorts,
+  type ScopeDecision,
+  type ScopeDecisionReason,
+} from "./application/check-scope.js";

@@ -9,7 +9,10 @@ export type WorkspaceValidationErrorCode =
   | "invalid_project_name"
   | "invalid_reference_id"
   | "invalid_reference_role"
-  | "invalid_reference_url";
+  | "invalid_reference_url"
+  | "invalid_scope_grant_id"
+  | "invalid_scope_origin"
+  | "invalid_scope_path_prefix";
 
 /**
  * Raised when an input cannot become a valid Workspace domain value.
