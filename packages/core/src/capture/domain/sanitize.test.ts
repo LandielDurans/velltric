@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  documentSize,
   type DomNode,
   encodeUtf8,
   evidencePolicy,
@@ -167,6 +168,67 @@ describe("sanitizeCss against inputs that once got past it", () => {
     ],
   ])("removes the query string after %s", (_description, input) => {
     expect(sanitizeCss(input)).not.toContain("secret");
+  });
+
+  it.each([
+    [
+      "a var() fallback",
+      'a{b:image-set(var(--u, "http://e.example/a?secret=1") 1x)}',
+    ],
+    ["a custom property", ':root{--u:"http://e.example/a?secret=1"}'],
+    [
+      "an if() branch",
+      'a{b:image-set(if(else: "http://e.example/a?secret=1") 1x)}',
+    ],
+    [
+      "an @property initial value",
+      '@property --u{syntax:"*";inherits:false;initial-value:"http://e.example/a?secret=1"}',
+    ],
+    [
+      "a block in an @property initial value",
+      '@property --u{syntax:"*";initial-value:{content:"http://e.example/a?secret=1"}}',
+    ],
+    [
+      "a var() fallback in content",
+      'a{content:image-set(var(--u, "http://e.example/a?secret=1") 1x)}',
+    ],
+    [
+      "a block in a custom property",
+      ':root{--u:{content:"http://e.example/a?secret=1"}}',
+    ],
+    [
+      "a commented custom property",
+      'a{--u/**/ :"http://e.example/a?secret=1"}',
+    ],
+    [
+      "an escaped custom property",
+      'a{\\2d\\2du:"http://e.example/a?secret=1"}',
+    ],
+  ])(
+    "removes the query string of a string that %s could make a URL",
+    (_description, input) => {
+      expect(sanitizeCss(input)).not.toContain("secret");
+    },
+  );
+
+  it("keeps text strings, selector strings and strings a URL check leaves alone", () => {
+    const input = [
+      'a[href^="#"]{content:"Why? #1";quotes:"«" "»"}',
+      'li::marker{content:counter(c, ". ")}',
+      '@font-face{font-family:"Open Sans";src:local("Open Sans") format("woff2")}',
+      ':root{--gap:"  "}',
+    ].join("");
+
+    expect(sanitizeCss(input)).toBe(input);
+  });
+
+  it("ends a custom property at its own semicolon or block end, not at one in its blocks", () => {
+    expect(
+      sanitizeCss(':root{--u:{a:b;"x?1"};content:"y?2"}p{content:"z?3"}'),
+    ).toBe(':root{--u:{a:b;"x"};content:"y?2"}p{content:"z?3"}');
+    expect(sanitizeCss(':root{--u:"x?1"}p{content:"z?3"}')).toBe(
+      ':root{--u:"x"}p{content:"z?3"}',
+    );
   });
 
   it("does not rebuild a comment by removing another: what follows stays a string", () => {
@@ -474,6 +536,16 @@ describe("sanitizeDocument", () => {
     );
   });
 
+  it("ends srcset descriptors at a comma outside parentheses, as browsers do", () => {
+    expect(
+      html(
+        element("IMG", [
+          ["srcset", "a (,x),http://user:pw@127.0.0.1/s1?q=1 1x"],
+        ]),
+      ),
+    ).toBe('<img srcset="a (,x), http://127.0.0.1/s1 1x">');
+  });
+
   it.each([
     ["0; https://user:pw@evil.example/p?token=abc#f", "0"],
     ["0;javascript:alert(1)", "0"],
@@ -497,6 +569,8 @@ describe("sanitizeDocument", () => {
     }).html;
 
     expect(output).toBe(`<!DOCTYPE html>${evidencePolicy}<html></html>`);
+    expect(evidencePolicy).toContain("default-src 'none'");
+    expect(evidencePolicy).toContain("form-action 'none'");
     expect(sanitizeDocument(element("P")).html).toBe(
       `${evidencePolicy}<p></p>`,
     );
@@ -643,6 +717,9 @@ describe("sanitization of hostile input", () => {
     ["many @import strings", '@import "x";'.repeat(size / 12)],
     ["many escapes", "\\75 ".repeat(size / 4)],
     ["deeply nested image-set", "image-set(".repeat(size / 10)],
+    ["many custom properties", '--a:"x";'.repeat(size / 8)],
+    ["names before comments", "a/**/".repeat(size / 5)],
+    ["names before spaces", `a${" ".repeat(size)}:`],
   ])("sanitizes CSS with %s in linear time", (_description, input) => {
     expect(timed(() => sanitizeCss(input))).toBeLessThan(3_000);
   });
@@ -666,6 +743,17 @@ describe("sanitization of hostile input", () => {
     ).toBeLessThan(3_000);
   });
 
+  it("measures and sanitizes an element with a million children", () => {
+    const wide = element(
+      "DIV",
+      [],
+      Array.from({ length: 1_000_000 }, () => element("B")),
+    );
+
+    expect(documentSize(wide)).toBe(1_000_003);
+    expect(timed(() => sanitizeDocument(wide))).toBeLessThan(5_000);
+  });
+
   it("sanitizes huge srcset, refresh and attribute values in linear time", () => {
     const document = element(
       "DIV",
@@ -679,6 +767,7 @@ describe("sanitization of hostile input", () => {
           ["http-equiv", "refresh"],
           ["content", `0; url=${"url=".repeat(size / 4)}`],
         ]),
+        element("IMG", [["srcset", `a ${"(,".repeat(size / 2)}`]]),
         text("x@".repeat(size / 2)),
       ],
     );

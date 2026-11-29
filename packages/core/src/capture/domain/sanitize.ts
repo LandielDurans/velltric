@@ -282,7 +282,7 @@ function sanitizeUrlList(value: string): string {
  * Sanitizes each URL of a `srcset` and redacts its descriptors. Candidates
  * are read as browsers read them: a URL runs to the next ASCII whitespace,
  * so a comma inside it (as in a `data:` URL) does not split it; descriptors
- * run to the next comma.
+ * run to the next comma outside parentheses.
  */
 function sanitizeSrcset(value: string): string {
   const candidates: string[] = [];
@@ -316,8 +316,20 @@ function sanitizeSrcset(value: string): string {
       continue;
     }
 
-    const comma = value.indexOf(",", position);
-    const descriptorEnd = comma === -1 ? value.length : comma;
+    // Descriptors run to the next comma outside parentheses.
+    let descriptorEnd = position;
+    let inParens = false;
+    while (descriptorEnd < value.length) {
+      const at = value.charAt(descriptorEnd);
+      if (inParens) {
+        inParens = at !== ")";
+      } else if (at === ",") {
+        break;
+      } else if (at === "(") {
+        inParens = true;
+      }
+      descriptorEnd += 1;
+    }
     const descriptors = redactSecrets(
       value.slice(position, descriptorEnd).trim(),
     );
@@ -359,13 +371,56 @@ function asciiLower(text: string): string {
 const urlFunctions = new Set(["url", "src", "image-set", "-webkit-image-set"]);
 
 /**
+ * Properties and descriptors whose own strings are text and can never become
+ * a URL: no other value can refer to them. Strings anywhere else, inside a
+ * function, in a custom property or in `initial-value`, may be substituted
+ * into `image-set()` and are sanitized as URLs.
+ */
+const textStringProperties = new Set([
+  "content",
+  "quotes",
+  "font",
+  "font-family",
+  "font-feature-settings",
+  "font-variation-settings",
+  "font-language-override",
+  "grid",
+  "grid-template",
+  "grid-template-areas",
+  "list-style",
+  "list-style-type",
+  "text-emphasis",
+  "text-emphasis-style",
+  "text-overflow",
+  "hyphenate-character",
+  "symbols",
+  "additive-symbols",
+  "prefix",
+  "suffix",
+  "pad",
+  "negative",
+  "syntax",
+]);
+
+/**
+ * A string outside a URL function that may still become a URL: sanitized as
+ * one, but written as it was when that changes nothing but its spacing.
+ */
+function cssStringAsUrl(raw: string, value: string): string {
+  const clean = sanitizeUrl(value);
+  return clean === redactSecrets(normalizeUrl(value)) ? raw : cssString(clean);
+}
+
+/**
  * Sanitizes style sheet text with a single-pass tokenizer that reads CSS the
  * way browsers do (CSS Syntax Level 3): line breaks and form feeds are
  * normalized first; comments, strings and escapes are recognized in the same
  * pass; names are decoded and compared in ASCII lowercase. Comments become a
  * space. The targets of `url(...)` and `src(...)`, the strings of
- * `image-set()` and the target of `@import` are sanitized like page URLs.
- * Secrets are redacted in the result. Linear in its input.
+ * `image-set()` and the target of `@import` are sanitized like page URLs; so
+ * is every other string a page could turn into a URL, which is any string
+ * but those of selectors and of text properties like `content`. Secrets are
+ * redacted in the result. Linear in its input.
  */
 export function sanitizeCss(text: string): string {
   const css = text
@@ -376,6 +431,14 @@ export function sanitizeCss(text: string): string {
   // The functions the scanner is inside, innermost last; "" for a plain (.
   const functions: string[] = [];
   let importPending = false;
+  // The property or descriptor whose value the scanner is in, lowercase; ""
+  // in a selector or an at-rule prelude.
+  let declaration = "";
+  // Block depth, and the depth of the custom property or `initial-value`
+  // whose value the scanner is in (-1 outside one): its value may hold
+  // blocks and names of its own, and it ends only at its own ";" or "}".
+  let depth = 0;
+  let customDepth = -1;
   let position = 0;
 
   /** Whether an escape starts at `at`: a backslash not before a newline. */
@@ -455,6 +518,22 @@ export function sanitizeCss(text: string): string {
     return [value, next, false];
   };
 
+  /** The first character at or after `at` that is not a space or in a comment. */
+  const nextSignificant = (at: number) => {
+    let next = at;
+    while (next < length) {
+      if (isCssSpace(css.charCodeAt(next))) {
+        next += 1;
+      } else if (css.charAt(next) === "/" && css.charAt(next + 1) === "*") {
+        const close = css.indexOf("*/", next + 2);
+        next = close === -1 ? length : close + 2;
+      } else {
+        return css.charAt(next);
+      }
+    }
+    return "";
+  };
+
   const inUrlFunction = () => {
     const current = functions.at(-1);
     return current !== undefined && urlFunctions.has(current);
@@ -477,6 +556,13 @@ export function sanitizeCss(text: string): string {
         // An unterminated target is dropped; browsers ignore it too.
         output.push(closed ? cssString(sanitizeUrl(value)) : '""');
         importPending = false;
+      } else if (
+        functions.length > 0 ||
+        (declaration !== "" && !textStringProperties.has(declaration))
+      ) {
+        output.push(
+          closed ? cssStringAsUrl(css.slice(position, next), value) : '""',
+        );
       } else {
         output.push(css.slice(position, next));
       }
@@ -499,6 +585,16 @@ export function sanitizeCss(text: string): string {
       const lower = asciiLower(name);
 
       if (css.charAt(next) !== "(") {
+        if (
+          customDepth === -1 &&
+          functions.length === 0 &&
+          nextSignificant(next) === ":"
+        ) {
+          declaration = lower;
+          if (lower.startsWith("--") || lower === "initial-value") {
+            customDepth = depth;
+          }
+        }
         output.push(css.slice(position, next));
         position = next;
         continue;
@@ -555,8 +651,24 @@ export function sanitizeCss(text: string): string {
       functions.push("");
     } else if (character === ")") {
       functions.pop();
-    } else if (character === ";" || character === "{" || character === "}") {
+    } else if (character === "{") {
       importPending = false;
+      depth += 1;
+      if (customDepth === -1) {
+        declaration = "";
+      }
+    } else if (character === "}" || character === ";") {
+      importPending = false;
+      depth -= character === "}" ? 1 : 0;
+      if (
+        depth < customDepth ||
+        (character === ";" && depth === customDepth && functions.length === 0)
+      ) {
+        customDepth = -1;
+      }
+      if (customDepth === -1) {
+        declaration = "";
+      }
     }
     output.push(character);
     position += 1;
@@ -589,7 +701,7 @@ const urlListAttributes = new Set(["ping", "attributionsrc"]);
  * may fetch nothing and run nothing, whatever the sanitization missed.
  */
 export const evidencePolicy =
-  "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:\">";
+  "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'\">";
 const removedAttributes = new Set(["nonce", "integrity", "srcdoc"]);
 // Attributes that would make a browser fetch code or another document when
 // the evidence is opened: removed outright, by element.
@@ -695,9 +807,13 @@ export function documentSize(document: DomNode): number {
       for (const [name, value] of node.attributes) {
         size += name.length + value.length;
       }
-      pending.push(...node.children);
+      for (const child of node.children) {
+        pending.push(child);
+      }
     } else if (node.kind === "document") {
-      pending.push(...node.children);
+      for (const child of node.children) {
+        pending.push(child);
+      }
     }
   }
 
