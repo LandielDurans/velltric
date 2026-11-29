@@ -16,6 +16,14 @@ Decided for identifiers:
 
 The identifier format of entities other than projects remains undecided.
 
+Decided for references:
+
+- A reference identifier follows the same rules as a project identifier: a canonical lowercase UUID version 7, supplied through a port.
+- A reference has the role `primary` or `complementary`; a project has at most one primary reference.
+- A reference URL is absolute `http` or `https`, with a host, no user name or password, no query string and no fragment, at most 2048 characters, stored in normalized form. A URL is a mutable attribute, never an identity.
+- The core does not parse URL text: a `UrlParser` port splits it into parts, and the domain applies the rules to them.
+- Registering a reference grants no scope and never contacts the URL.
+
 ## Consequences
 
 Balances integrity and evolution; schema and revision handling required.
