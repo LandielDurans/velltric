@@ -1,8 +1,5 @@
+import { isCanonicalUuidV7 } from "./canonical-uuid-v7.js";
 import { WorkspaceValidationError } from "./workspace-validation-error.js";
-
-/** Same textual form as project identifiers: see `ProjectId`. */
-const canonicalUuidV7Pattern =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /**
  * Logical identity of a reference: a UUID version 7 (RFC 9562) in canonical
@@ -17,7 +14,7 @@ export class ReferenceId {
   }
 
   static from(value: string): ReferenceId {
-    if (!canonicalUuidV7Pattern.test(value)) {
+    if (!isCanonicalUuidV7(value)) {
       throw new WorkspaceValidationError(
         "invalid_reference_id",
         "A reference identifier must be a UUID version 7 in canonical lowercase form.",

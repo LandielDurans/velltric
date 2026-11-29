@@ -1,15 +1,5 @@
+import { isCanonicalUuidV7 } from "./canonical-uuid-v7.js";
 import { WorkspaceValidationError } from "./workspace-validation-error.js";
-
-/**
- * Textual form accepted for a project identifier: a UUID version 7 in the
- * 8-4-4-4-12 layout of RFC 9562, with the version digit `7` and the RFC 9562
- * variant, which makes the first digit of the fourth group `8`, `9`, `a` or
- * `b`.
- *
- * Accepting lowercase only is a project rule. RFC 9562 allows any letter case.
- */
-const canonicalUuidV7Pattern =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /**
  * Logical identity of a project: a UUID version 7 (RFC 9562).
@@ -31,7 +21,7 @@ export class ProjectId {
   }
 
   static from(value: string): ProjectId {
-    if (!canonicalUuidV7Pattern.test(value)) {
+    if (!isCanonicalUuidV7(value)) {
       throw new WorkspaceValidationError(
         "invalid_project_id",
         "A project identifier must be a UUID version 7 in canonical lowercase form.",
