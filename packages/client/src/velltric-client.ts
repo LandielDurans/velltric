@@ -6,6 +6,10 @@ import {
   projectBody,
   type ProjectListBody,
   projectListBody,
+  type ReferenceBody,
+  referenceBody,
+  type ReferenceListBody,
+  referenceListBody,
 } from "@velltric/contracts";
 
 import {
@@ -61,6 +65,30 @@ export class VelltricClient {
 
   listProjects(): Promise<ProjectListBody> {
     return this.#request("GET", "/projects", projectListBody);
+  }
+
+  /** Registers a reference; it grants no scope and the daemon never contacts it. */
+  addReference(
+    projectId: string,
+    reference: {
+      readonly url: string;
+      readonly role: "primary" | "complementary";
+    },
+  ): Promise<ReferenceBody> {
+    return this.#request(
+      "POST",
+      `/projects/${encodeURIComponent(projectId)}/references`,
+      referenceBody,
+      { url: reference.url, role: reference.role },
+    );
+  }
+
+  listReferences(projectId: string): Promise<ReferenceListBody> {
+    return this.#request(
+      "GET",
+      `/projects/${encodeURIComponent(projectId)}/references`,
+      referenceListBody,
+    );
   }
 
   getProject(id: string): Promise<ProjectBody> {

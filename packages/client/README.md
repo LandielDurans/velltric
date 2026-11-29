@@ -14,12 +14,14 @@ const client = new VelltricClient({
 const project = await client.createProject("Checkout redesign");
 ```
 
-| Method                | Request                                             |
-| --------------------- | --------------------------------------------------- |
-| `health()`            | `GET /health`                                       |
-| `createProject(name)` | `POST /projects`                                    |
-| `listProjects()`      | `GET /projects`                                     |
-| `getProject(id)`      | `GET /projects/:id` (the identifier is URL-encoded) |
+| Method                                   | Request                                             |
+| ---------------------------------------- | --------------------------------------------------- |
+| `health()`                               | `GET /health`                                       |
+| `createProject(name)`                    | `POST /projects`                                    |
+| `listProjects()`                         | `GET /projects`                                     |
+| `getProject(id)`                         | `GET /projects/:id` (the identifier is URL-encoded) |
+| `addReference(projectId, { url, role })` | `POST /projects/:id/references`                     |
+| `listReferences(projectId)`              | `GET /projects/:id/references`                      |
 
 Every response is validated against `@velltric/contracts`. Failures:
 

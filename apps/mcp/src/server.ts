@@ -1,6 +1,12 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import type { VelltricClient } from "@velltric/client";
-import { healthBody, projectBody, projectListBody } from "@velltric/contracts";
+import {
+  healthBody,
+  projectBody,
+  projectListBody,
+  referenceBody,
+  referenceListBody,
+} from "@velltric/contracts";
 import { z } from "zod";
 
 import { failure, success, type ToolResult } from "./tool-results.js";
@@ -107,6 +113,52 @@ export function createVelltricMcpServer(
       annotations: { readOnlyHint: true },
     },
     ({ id }) => call((client) => client.getProject(id)),
+  );
+
+  server.registerTool(
+    "velltric_reference_add",
+    {
+      title: "Register a Velltric reference",
+      description:
+        "Register an application to observe for a project: its entry URL and whether it is the primary reference. Registering grants no navigation scope and does not contact the URL. A project has at most one primary reference.",
+      inputSchema: z.strictObject({
+        projectId: z.string().describe("Project identifier"),
+        url: z
+          .string()
+          .describe(
+            "Entry URL: absolute http or https, without credentials, query string or fragment",
+          ),
+        role: z
+          .enum(["primary", "complementary"])
+          .default("complementary")
+          .describe(
+            "primary for the main application, complementary otherwise",
+          ),
+      }),
+      outputSchema: referenceBody,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+      },
+    },
+    ({ projectId, url, role }) =>
+      call((client) => client.addReference(projectId, { url, role })),
+  );
+
+  server.registerTool(
+    "velltric_reference_list",
+    {
+      title: "List Velltric references",
+      description:
+        "List the references registered for a project, in no particular order. References grant no navigation scope.",
+      inputSchema: z.strictObject({
+        projectId: z.string().describe("Project identifier"),
+      }),
+      outputSchema: referenceListBody,
+      annotations: { readOnlyHint: true },
+    },
+    ({ projectId }) => call((client) => client.listReferences(projectId)),
   );
 
   return server;

@@ -152,6 +152,64 @@ describe("velltric command against a real daemon", () => {
     }
   }, 60_000);
 
+  it("registers and lists references", async () => {
+    const dataDirectory = join(root, "data");
+    await startDaemon(dataDirectory);
+    const created = await velltric(
+      dataDirectory,
+      "--json",
+      "project",
+      "create",
+      "Site",
+    );
+    const projectId = (JSON.parse(created.stdout) as { id: string }).id;
+
+    const primary = await velltric(
+      dataDirectory,
+      "--json",
+      "reference",
+      "add",
+      "--primary",
+      projectId,
+      "https://App.Example.com/home",
+    );
+    const complementary = await velltric(
+      dataDirectory,
+      "reference",
+      "add",
+      projectId,
+      "http://docs.example.com/",
+    );
+    const secondPrimary = await velltric(
+      dataDirectory,
+      "reference",
+      "add",
+      "--primary",
+      projectId,
+      "https://b.example/",
+    );
+    const listed = await velltric(
+      dataDirectory,
+      "reference",
+      "list",
+      projectId,
+    );
+
+    expect(JSON.parse(primary.stdout)).toMatchObject({
+      role: "primary",
+      url: "https://app.example.com/home",
+    });
+    expect(complementary.code).toBe(0);
+    expect(complementary.stdout).toMatch(
+      /^Added \S+ {2}complementary {2}http:\/\/docs\.example\.com\/\n$/,
+    );
+    expect(secondPrimary.code).toBe(5);
+    expect(secondPrimary.stderr).toBe(
+      "The project already has a primary reference. (primary_reference_exists)\n",
+    );
+    expect(listed.stdout.trimEnd().split("\n")).toHaveLength(2);
+  }, 60_000);
+
   it("exits with 5 for an API error and 2 for a usage error", async () => {
     const dataDirectory = join(root, "data");
     await startDaemon(dataDirectory);

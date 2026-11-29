@@ -44,3 +44,16 @@ export class StoredProjectIntegrityError extends Error {
     this.name = "StoredProjectIntegrityError";
   }
 }
+
+/**
+ * Raised when a stored reference row is not a valid domain value, or its URL
+ * is not in normalized form. It is never one of the Workspace failures. Its
+ * message never includes the stored values; the domain failure, when there is
+ * one, is kept as `cause`.
+ */
+export class StoredReferenceIntegrityError extends Error {
+  constructor(options?: { readonly cause?: unknown }) {
+    super("A stored reference is not a valid domain value.", options);
+    this.name = "StoredReferenceIntegrityError";
+  }
+}

@@ -1,5 +1,12 @@
 export { type DaemonState, daemonStateSchema } from "./daemon-state.js";
 export {
+  type AddReferenceRequest,
+  addReferenceRequest,
+  type ReferenceBody,
+  referenceBody,
+  type ReferenceListBody,
+  referenceListBody,
+  referenceRole,
   type CreateProjectRequest,
   createProjectRequest,
   type ErrorBody,

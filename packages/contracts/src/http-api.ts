@@ -24,6 +24,24 @@ export const healthBody = z.strictObject({
   version: z.string(),
 });
 
+export const referenceRole = z.enum(["primary", "complementary"]);
+
+export const referenceBody = z.strictObject({
+  id: z.string(),
+  projectId: z.string(),
+  role: referenceRole,
+  url: z.string(),
+});
+
+export const addReferenceRequest = z.strictObject({
+  url: z.string(),
+  role: referenceRole,
+});
+
+export const referenceListBody = z.strictObject({
+  references: z.array(referenceBody),
+});
+
 export const errorBody = z.strictObject({
   error: z.strictObject({
     code: z.string(),
@@ -37,3 +55,6 @@ export type CreateProjectRequest = z.infer<typeof createProjectRequest>;
 export type ProjectListBody = z.infer<typeof projectListBody>;
 export type HealthBody = z.infer<typeof healthBody>;
 export type ErrorBody = z.infer<typeof errorBody>;
+export type ReferenceBody = z.infer<typeof referenceBody>;
+export type AddReferenceRequest = z.infer<typeof addReferenceRequest>;
+export type ReferenceListBody = z.infer<typeof referenceListBody>;

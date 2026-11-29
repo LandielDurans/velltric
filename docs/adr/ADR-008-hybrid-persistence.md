@@ -21,6 +21,11 @@ Decided for the data directory:
 - Resolution, first match wins: the `--data-dir` option; the `VELLTRIC_DATA_DIR` environment variable; on Linux `$XDG_DATA_HOME/velltric`, or `~/.local/share/velltric` when `XDG_DATA_HOME` is unset or not absolute; on Windows `%LOCALAPPDATA%\Velltric`. Relative explicit values resolve against the current directory. Other platforms are refused.
 - Fixed file names inside it: `velltric.db` (project store), `daemon.json` (daemon state), `daemon.lock` (instance lock).
 
+Decided for schema version 2:
+
+- Schema version 2 adds a `STRICT` `project_references` table, with a foreign key to `projects` and a partial unique index that allows one primary reference per project. Foreign keys are enforced.
+- A version 1 database is upgraded to version 2 in the same immediate transaction that checks it, and only when it holds exactly the version 1 schema and no application identifier; anything else is refused unmodified. An empty database is created directly at version 2. The refusal rules for newer and foreign databases are unchanged.
+
 ## Consequences
 
 Flexible storage; cross-store consistency and cleanup require design.

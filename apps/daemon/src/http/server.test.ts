@@ -5,8 +5,10 @@ import {
   type ProjectStore,
 } from "@velltric/core";
 import {
-  SqliteProjectStore,
+  RandomUuidV7ReferenceIdSource,
+  SqliteWorkspaceDatabase,
   StoredProjectIntegrityError,
+  WhatwgUrlParser,
 } from "@velltric/infrastructure";
 import { connect } from "node:net";
 
@@ -51,17 +53,15 @@ function serverWith(
     projectIdSource?: ProjectIdSource;
   } = {},
 ): FastifyInstance {
-  let projectStore = options.projectStore;
-
-  if (projectStore === undefined) {
-    const store = SqliteProjectStore.open(":memory:");
-    openHandles.push(store);
-    projectStore = store;
-  }
+  const database = SqliteWorkspaceDatabase.open(":memory:");
+  openHandles.push(database);
 
   const server = buildServer({
-    projectStore,
+    projectStore: options.projectStore ?? database.projects,
     projectIdSource: options.projectIdSource ?? idsInOrder(firstId, secondId),
+    referenceStore: database.references,
+    referenceIdSource: new RandomUuidV7ReferenceIdSource(),
+    urlParser: new WhatwgUrlParser(),
     token,
     instanceId: "instance-under-test",
     version: "0.0.0-test",
@@ -265,10 +265,13 @@ describe("failures detected before routing", () => {
   });
 
   it("refuses every request while the bound port is unknown", async () => {
-    const store = SqliteProjectStore.open(":memory:");
-    openHandles.push(store);
+    const database = SqliteWorkspaceDatabase.open(":memory:");
+    openHandles.push(database);
     const server = buildServer({
-      projectStore: store,
+      projectStore: database.projects,
+      referenceStore: database.references,
+      referenceIdSource: new RandomUuidV7ReferenceIdSource(),
+      urlParser: new WhatwgUrlParser(),
       projectIdSource: idsInOrder(firstId),
       token,
       instanceId: "instance-under-test",
@@ -472,4 +475,171 @@ describe("error mapping", () => {
       });
     },
   );
+});
+
+describe("references", () => {
+  async function withProject(): Promise<{
+    server: FastifyInstance;
+    projectId: string;
+  }> {
+    const server = serverWith();
+    const created = await server.inject({
+      method: "POST",
+      url: "/api/v1/projects",
+      headers: authorized,
+      payload: { name: "Checkout" },
+    });
+    return { server, projectId: created.json<{ id: string }>().id };
+  }
+
+  const add = (server: FastifyInstance, projectId: string, payload: unknown) =>
+    server.inject({
+      method: "POST",
+      url: `/api/v1/projects/${projectId}/references`,
+      headers: authorized,
+      payload: payload as Record<string, unknown>,
+    });
+
+  it("registers references with a normalized URL and lists them", async () => {
+    const { server, projectId } = await withProject();
+
+    const primary = await add(server, projectId, {
+      url: "HTTPS://App.Example.com:443/home",
+      role: "primary",
+    });
+    const complementary = await add(server, projectId, {
+      url: "http://docs.example.com/",
+      role: "complementary",
+    });
+    const listed = await server.inject({
+      url: `/api/v1/projects/${projectId}/references`,
+      headers: authorized,
+    });
+
+    expect(primary.statusCode).toBe(201);
+    expect(primary.json()).toMatchObject({
+      projectId,
+      role: "primary",
+      url: "https://app.example.com/home",
+    });
+    expect(complementary.statusCode).toBe(201);
+    const references = listed.json<{ references: { url: string }[] }>()
+      .references;
+    expect(
+      references.map((reference) => reference.url).toSorted(),
+    ).toStrictEqual([
+      "http://docs.example.com/",
+      "https://app.example.com/home",
+    ]);
+  });
+
+  it("answers 409 for a second primary reference", async () => {
+    const { server, projectId } = await withProject();
+    await add(server, projectId, {
+      url: "https://a.example/",
+      role: "primary",
+    });
+
+    const response = await add(server, projectId, {
+      url: "https://b.example/",
+      role: "primary",
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(errorOf(response.body).code).toBe("primary_reference_exists");
+  });
+
+  it.each([
+    ["a query string", "https://a.example/?token=secret-value"],
+    ["credentials", "https://user:secret-value@a.example/"],
+    ["a fragment", "https://a.example/#secret-value"],
+    ["another scheme", "ftp://a.example/secret-value"],
+    ["text that is not a URL", "secret-value"],
+  ])(
+    "answers 400 invalid_reference_url for %s without echoing it",
+    async (_d, url) => {
+      const { server, projectId } = await withProject();
+
+      const response = await add(server, projectId, {
+        url,
+        role: "complementary",
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(errorOf(response.body).code).toBe("invalid_reference_url");
+      expect(response.body).not.toContain("secret-value");
+    },
+  );
+
+  it.each([
+    ["a missing role", { url: "https://a.example/" }],
+    ["an unknown role", { url: "https://a.example/", role: "secondary" }],
+    [
+      "an extra field",
+      { url: "https://a.example/", role: "primary", scope: "all" },
+    ],
+  ])("answers 400 invalid_request for %s", async (_d, payload) => {
+    const { server, projectId } = await withProject();
+
+    const response = await add(server, projectId, payload);
+
+    expect(response.statusCode).toBe(400);
+    expect(errorOf(response.body).code).toBe("invalid_request");
+  });
+
+  it("answers 404 for references of a missing project", async () => {
+    const server = serverWith();
+
+    const added = await add(server, secondId, {
+      url: "https://a.example/",
+      role: "primary",
+    });
+    const listed = await server.inject({
+      url: `/api/v1/projects/${secondId}/references`,
+      headers: authorized,
+    });
+
+    expect(added.statusCode).toBe(404);
+    expect(errorOf(added.body).code).toBe("project_not_found");
+    expect(listed.statusCode).toBe(404);
+  });
+
+  it("keeps the references of each project apart", async () => {
+    const server = serverWith();
+    const create = async (name: string) =>
+      (
+        await server.inject({
+          method: "POST",
+          url: "/api/v1/projects",
+          headers: authorized,
+          payload: { name },
+        })
+      ).json<{ id: string }>().id;
+    const first = await create("First");
+    const second = await create("Second");
+    await add(server, first, {
+      url: "https://first.example/",
+      role: "primary",
+    });
+
+    const listed = await server.inject({
+      url: `/api/v1/projects/${second}/references`,
+      headers: authorized,
+    });
+
+    expect(listed.json()).toStrictEqual({ references: [] });
+  });
+
+  it("requires the token", async () => {
+    const { server, projectId } = await withProject();
+
+    const response = await server.inject({
+      method: "POST",
+      url: `/api/v1/projects/${projectId}/references`,
+      headers: { host },
+      payload: { url: "https://a.example/", role: "primary" },
+    });
+
+    expect(response.statusCode).toBe(401);
+  });
 });

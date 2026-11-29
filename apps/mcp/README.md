@@ -32,12 +32,14 @@ The adapter reads `daemon.json` again at every tool call, so the daemon can rest
 
 ## Tools
 
-| Tool                      | Input              | Structured result                 | Annotations                                    |
-| ------------------------- | ------------------ | --------------------------------- | ---------------------------------------------- |
-| `velltric_status`         | none               | `{ status, instanceId, version }` | read-only                                      |
-| `velltric_project_create` | `{ name: string }` | `{ id, name }`                    | not read-only, not destructive, not idempotent |
-| `velltric_project_list`   | none               | `{ projects: [{ id, name }] }`    | read-only                                      |
-| `velltric_project_get`    | `{ id: string }`   | `{ id, name }`                    | read-only                                      |
+| Tool                      | Input                                                                                             | Structured result                 | Annotations                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------------- | --------------------------------- | ---------------------------------------------- |
+| `velltric_status`         | none                                                                                              | `{ status, instanceId, version }` | read-only                                      |
+| `velltric_project_create` | `{ name: string }`                                                                                | `{ id, name }`                    | not read-only, not destructive, not idempotent |
+| `velltric_project_list`   | none                                                                                              | `{ projects: [{ id, name }] }`    | read-only                                      |
+| `velltric_project_get`    | `{ id: string }`                                                                                  | `{ id, name }`                    | read-only                                      |
+| `velltric_reference_add`  | `{ projectId: string, url: string, role?: "primary" \| "complementary" }` (default complementary) | `{ id, projectId, role, url }`    | not read-only, not destructive, not idempotent |
+| `velltric_reference_list` | `{ projectId: string }`                                                                           | `{ references }`                  | read-only                                      |
 
 Each result carries the API body as `structuredContent`, validated by the output schema from `@velltric/contracts`, and the same JSON as a text block.
 
@@ -72,7 +74,7 @@ stdout carries only MCP messages. The adapter writes one start line to stderr, a
 
 ## Limitations
 
-- Only the four project tools exist; references, sessions, navigation, scans, jobs, blueprints and evidence come later.
+- Only the project and reference tools exist; authorized scope, sessions, navigation, scans, jobs, blueprints and evidence come later. A registered reference grants no scope.
 - No resources, prompts, sampling or elicitation; no HTTP or remote MCP.
 - The start hint assumes the workspace layout (`apps/daemon/dist/main.js` next to `apps/mcp`).
 - The packages are not published; the `velltric-mcp` binary is declared for a future installation.

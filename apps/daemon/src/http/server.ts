@@ -1,20 +1,30 @@
 import { timingSafeEqual } from "node:crypto";
 
 import {
+  addReference,
   createProject,
   getProject,
   listProjects,
+  listReferences,
   type Project,
   ProjectId,
   type ProjectIdSource,
   type ProjectStore,
+  type Reference,
+  type ReferenceIdSource,
+  type ReferenceStore,
+  type UrlParser,
 } from "@velltric/core";
 import {
+  addReferenceRequest,
   createProjectRequest,
   healthBody,
   type ProjectBody,
   projectBody,
   projectListBody,
+  type ReferenceBody,
+  referenceBody,
+  referenceListBody,
 } from "@velltric/contracts";
 import type { IncomingHttpHeaders } from "node:http";
 import type { Socket } from "node:net";
@@ -26,6 +36,9 @@ import { HttpError, invalidRequest, mapError } from "./http-errors.js";
 export interface ServerDependencies {
   readonly projectStore: ProjectStore;
   readonly projectIdSource: ProjectIdSource;
+  readonly referenceStore: ReferenceStore;
+  readonly referenceIdSource: ReferenceIdSource;
+  readonly urlParser: UrlParser;
   /** Bearer token required by every route except health. */
   readonly token: string;
   readonly instanceId: string;
@@ -162,10 +175,61 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
         ),
     );
 
+    // A reference records what will be observed; it grants no scope and the
+    // daemon never contacts its URL.
+    projects.post<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/references",
+      (request, reply) => {
+        const projectId = ProjectId.from(request.params.id);
+        const parsed = addReferenceRequest.safeParse(request.body);
+
+        if (!parsed.success) {
+          throw invalidRequest(parsed.error);
+        }
+
+        const reference = addReference(
+          {
+            projectStore: dependencies.projectStore,
+            referenceIdSource: dependencies.referenceIdSource,
+            referenceStore: dependencies.referenceStore,
+            urlParser: dependencies.urlParser,
+          },
+          { projectId, url: parsed.data.url, role: parsed.data.role },
+        );
+
+        return reply.code(201).send(toReferenceBody(reference));
+      },
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/references",
+      (request, reply) =>
+        reply.send(
+          referenceListBody.parse({
+            references: listReferences(
+              {
+                projectStore: dependencies.projectStore,
+                referenceStore: dependencies.referenceStore,
+              },
+              ProjectId.from(request.params.id),
+            ).map(toReferenceBody),
+          }),
+        ),
+    );
+
     registered();
   });
 
   return server;
+}
+
+function toReferenceBody(reference: Reference): ReferenceBody {
+  return referenceBody.parse({
+    id: reference.id.value,
+    projectId: reference.projectId.value,
+    role: reference.role,
+    url: reference.url.value,
+  });
 }
 
 function toBody(project: Project): ProjectBody {

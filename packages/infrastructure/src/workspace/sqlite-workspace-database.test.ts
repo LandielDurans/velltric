@@ -21,9 +21,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   IncompatibleProjectDatabaseError,
   StoredProjectIntegrityError,
+  StoredReferenceIntegrityError,
 } from "./project-database-errors.js";
 import { describeProjectStoreContract } from "./project-store-contract.test-support.js";
-import { SqliteProjectStore } from "./sqlite-project-store.js";
+import { describeReferenceStoreContract } from "./reference-store-contract.test-support.js";
+import type { SqliteProjectStore } from "./sqlite-project-store.js";
+import { SqliteWorkspaceDatabase } from "./sqlite-workspace-database.js";
 
 const firstId = "01890000-0000-7000-8000-000000000001";
 const secondId = "01890000-0000-7000-8000-000000000002";
@@ -42,8 +45,8 @@ function databasePath(): string {
   return join(directory, "projects.db");
 }
 
-function openStore(location: string): SqliteProjectStore {
-  return track(SqliteProjectStore.open(location));
+function openDatabase(location: string): SqliteWorkspaceDatabase {
+  return track(SqliteWorkspaceDatabase.open(location));
 }
 
 function openRaw(location: string): Database.Database {
@@ -93,19 +96,34 @@ afterEach(() => {
   }
 });
 
-describeProjectStoreContract("SQLite in memory", () => openStore(":memory:"));
+describeProjectStoreContract(
+  "SQLite in memory",
+  () => openDatabase(":memory:").projects,
+);
 
 describeProjectStoreContract("SQLite file", () => {
   const location = databasePath();
   rmSync(location, { force: true });
-  return openStore(location);
+  return openDatabase(location).projects;
 });
 
-describe("SqliteProjectStore", () => {
+describeReferenceStoreContract("SQLite in memory", () => {
+  const database = openDatabase(":memory:");
+  return { projects: database.projects, references: database.references };
+});
+
+describeReferenceStoreContract("SQLite file", () => {
+  const location = databasePath();
+  rmSync(location, { force: true });
+  const database = openDatabase(location);
+  return { projects: database.projects, references: database.references };
+});
+
+describe("SqliteWorkspaceDatabase", () => {
   it("keeps projects after the database is closed and opened again", () => {
     const location = databasePath();
-    const first = openStore(location);
-    first.add(
+    const first = openDatabase(location);
+    first.projects.add(
       Project.create({
         id: ProjectId.from(firstId),
         name: ProjectName.from("Checkout redesign"),
@@ -113,37 +131,119 @@ describe("SqliteProjectStore", () => {
     );
     first.close();
 
-    const reopened = openStore(location);
+    const reopened = openDatabase(location);
 
-    expect(reopened.findById(ProjectId.from(firstId))?.name.value).toBe(
-      "Checkout redesign",
-    );
+    expect(
+      reopened.projects.findById(ProjectId.from(firstId))?.name.value,
+    ).toBe("Checkout redesign");
   });
 
-  it("creates the schema and schema version 1 in an empty database", () => {
+  it("creates the whole schema at version 2 in an empty database", () => {
     const location = databasePath();
-    openStore(location).close();
+    openDatabase(location).close();
 
     const raw = openRaw(location);
 
-    expect(raw.pragma("user_version", { simple: true })).toBe(1);
+    expect(raw.pragma("user_version", { simple: true })).toBe(2);
     expect(
       raw
-        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
+        .prepare(
+          "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name",
+        )
         .pluck()
         .all(),
-    ).toStrictEqual(["projects"]);
+    ).toStrictEqual(["project_references", "projects"]);
+  });
+
+  it("upgrades a version 1 database to version 2 and keeps its projects", () => {
+    const location = databasePath();
+    const raw = new Database(location);
+    raw.exec(
+      "CREATE TABLE projects (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL) STRICT",
+    );
+    raw
+      .prepare("INSERT INTO projects (id, name) VALUES (?, ?)")
+      .run(firstId, "Kept");
+    raw.pragma("user_version = 1");
+    raw.close();
+
+    const database = openDatabase(location);
+
+    expect(
+      database.projects.findById(ProjectId.from(firstId))?.name.value,
+    ).toBe("Kept");
+    expect(
+      database.references.listReferences(ProjectId.from(firstId)),
+    ).toStrictEqual([]);
+    database.close();
+    const check = openRaw(location);
+    expect(check.pragma("user_version", { simple: true })).toBe(2);
+  });
+
+  it.each([
+    ["only an unrelated table", ["CREATE TABLE notes (body TEXT)"], ""],
+    [
+      "a projects table with other columns",
+      ["CREATE TABLE projects (id TEXT PRIMARY KEY, title TEXT)"],
+      "",
+    ],
+    [
+      "the version 1 table and another object",
+      [
+        "CREATE TABLE projects (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL) STRICT",
+        "CREATE TABLE notes (body TEXT)",
+      ],
+      "",
+    ],
+    [
+      "the version 1 table and an application identifier",
+      [
+        "CREATE TABLE projects (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL) STRICT",
+      ],
+      "application_id = 1234",
+    ],
+  ])(
+    "refuses a version 1 database with %s and leaves it unmodified",
+    (_description, statements, pragma) => {
+      const location = databasePath();
+      const raw = new Database(location);
+      for (const statement of statements) {
+        raw.exec(statement);
+      }
+      if (pragma !== "") {
+        raw.pragma(pragma);
+      }
+      raw.pragma("user_version = 1");
+      raw.close();
+      const before = fileDigest(location);
+
+      const error = thrownBy(() => openDatabase(location));
+
+      expect(error).toBeInstanceOf(IncompatibleProjectDatabaseError);
+      expect(error).toHaveProperty("reason", "not_a_project_database");
+      expect(fileDigest(location)).toBe(before);
+    },
+  );
+
+  it("opens a version 2 database without modifying it", () => {
+    const location = databasePath();
+    openDatabase(location).close();
+    const before = fileDigest(location);
+
+    openDatabase(location).close();
+
+    expect(fileDigest(location)).toBe(before);
   });
 
   it("refuses a newer schema version and leaves the database unmodified", () => {
     const location = databasePath();
     const raw = openRaw(location);
     raw.exec("CREATE TABLE projects (id TEXT, name TEXT, extra TEXT)");
-    raw.pragma("user_version = 2");
+    raw.pragma("user_version = 3");
     raw.close();
     const before = fileDigest(location);
 
-    const error = thrownBy(() => openStore(location));
+    const error = thrownBy(() => openDatabase(location));
 
     expect(error).toBeInstanceOf(IncompatibleProjectDatabaseError);
     expect(error).toHaveProperty("reason", "newer_schema_version");
@@ -158,7 +258,7 @@ describe("SqliteProjectStore", () => {
     raw.close();
     const before = fileDigest(location);
 
-    const error = thrownBy(() => openStore(location));
+    const error = thrownBy(() => openDatabase(location));
 
     expect(error).toBeInstanceOf(IncompatibleProjectDatabaseError);
     expect(error).toHaveProperty("reason", "not_a_project_database");
@@ -177,7 +277,9 @@ describe("SqliteProjectStore", () => {
       raw.close();
       const before = fileDigest(location);
 
-      const error = thrownBy(() => track(SqliteProjectStore.open(location)));
+      const error = thrownBy(() =>
+        track(SqliteWorkspaceDatabase.open(location)),
+      );
 
       expect(error).toBeInstanceOf(IncompatibleProjectDatabaseError);
       expect(error).toHaveProperty("reason", "not_a_project_database");
@@ -186,12 +288,14 @@ describe("SqliteProjectStore", () => {
   );
 
   it.each(["", "  "])("rejects the blank location %j", (location) => {
-    expect(() => track(SqliteProjectStore.open(location))).toThrow(TypeError);
+    expect(() => track(SqliteWorkspaceDatabase.open(location))).toThrow(
+      TypeError,
+    );
   });
 
   it("stores the display name in a STRICT text column", () => {
     const location = databasePath();
-    openStore(location).close();
+    openDatabase(location).close();
     const raw = openRaw(location);
 
     expect(() =>
@@ -206,10 +310,10 @@ describe("SqliteProjectStore", () => {
     () => {
       const location = databasePath();
       const raw = openRaw(location);
-      raw.pragma("user_version = 2");
+      raw.pragma("user_version = 3");
       raw.close();
 
-      thrownBy(() => track(SqliteProjectStore.open(location)));
+      thrownBy(() => track(SqliteWorkspaceDatabase.open(location)));
 
       const openFiles = readdirSync("/proc/self/fd").map((descriptor) => {
         try {
@@ -225,10 +329,10 @@ describe("SqliteProjectStore", () => {
   it("does not leave the database file open after refusing it", () => {
     const location = databasePath();
     const raw = openRaw(location);
-    raw.pragma("user_version = 2");
+    raw.pragma("user_version = 3");
     raw.close();
 
-    thrownBy(() => track(SqliteProjectStore.open(location)));
+    thrownBy(() => track(SqliteWorkspaceDatabase.open(location)));
 
     // On Windows, removing a file that is still open fails.
     rmSync(location);
@@ -262,7 +366,7 @@ describe("SqliteProjectStore", () => {
       rows: readonly [string, string][],
     ): SqliteProjectStore {
       const location = databasePath();
-      openStore(location).close();
+      openDatabase(location).close();
       const raw = openRaw(location);
       const insert = raw.prepare(
         "INSERT INTO projects (id, name) VALUES (?, ?)",
@@ -271,7 +375,7 @@ describe("SqliteProjectStore", () => {
         insert.run(id, name);
       }
       raw.close();
-      return openStore(location);
+      return openDatabase(location).projects;
     }
 
     it("reports an invalid identifier when listing instead of skipping it", () => {
@@ -310,10 +414,89 @@ describe("SqliteProjectStore", () => {
   });
 
   it("cannot be used after it is closed", () => {
-    const store = openStore(":memory:");
+    const database = openDatabase(":memory:");
 
-    store.close();
+    database.close();
 
-    expect(() => store.list()).toThrow();
+    expect(() => database.projects.list()).toThrow();
+    expect(() =>
+      database.references.listReferences(ProjectId.from(firstId)),
+    ).toThrow();
+  });
+
+  describe("with a corrupted reference row", () => {
+    function referencesWithRow(row: [string, string, string, string]) {
+      const location = databasePath();
+      openDatabase(location).close();
+      const raw = new Database(location);
+      raw
+        .prepare("INSERT INTO projects (id, name) VALUES (?, ?)")
+        .run(firstId, "P");
+      raw
+        .prepare(
+          "INSERT INTO project_references (id, project_id, role, url) VALUES (?, ?, ?, ?)",
+        )
+        .run(...row);
+      raw.close();
+      return openDatabase(location).references;
+    }
+
+    it.each([
+      [
+        "an invalid identifier",
+        ["corrupted-reference-id", firstId, "primary", "https://a.example/"],
+      ],
+      [
+        "a URL that is not normalized",
+        [secondId, firstId, "primary", "https://A.example/"],
+      ],
+      [
+        "a URL with a query string",
+        [
+          secondId,
+          firstId,
+          "primary",
+          "https://a.example/?secret=corrupted-value",
+        ],
+      ],
+      [
+        "a value that is not a URL",
+        [secondId, firstId, "primary", "corrupted-url-value"],
+      ],
+    ] as const)(
+      "reports %s instead of skipping it, without echoing it",
+      (_description, row) => {
+        const references = referencesWithRow([...row]);
+
+        const error = thrownBy(() =>
+          references.listReferences(ProjectId.from(firstId)),
+        );
+
+        expect(error).toBeInstanceOf(StoredReferenceIntegrityError);
+        expect(error).not.toBeInstanceOf(WorkspaceValidationError);
+        expect(error).toHaveProperty(
+          "message",
+          "A stored reference is not a valid domain value.",
+        );
+        expect(String(error)).not.toContain("corrupted");
+      },
+    );
+  });
+
+  it("refuses a role other than primary or complementary at the database level", () => {
+    const location = databasePath();
+    openDatabase(location).close();
+    const raw = openRaw(location);
+    raw
+      .prepare("INSERT INTO projects (id, name) VALUES (?, ?)")
+      .run(firstId, "P");
+
+    expect(() =>
+      raw
+        .prepare(
+          "INSERT INTO project_references (id, project_id, role, url) VALUES (?, ?, ?, ?)",
+        )
+        .run(secondId, firstId, "secondary", "https://a.example/"),
+    ).toThrow();
   });
 });

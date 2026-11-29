@@ -69,34 +69,41 @@ The request and response shapes are defined in `@velltric/contracts`, shared wit
 
 Base URL: `http://127.0.0.1:<port>/api/v1` (or `localhost:<port>`).
 
-| Method | Path            | Authentication | Success                                                            |
-| ------ | --------------- | -------------- | ------------------------------------------------------------------ |
-| `GET`  | `/health`       | None           | `200 { "status": "ok", "instanceId": string, "version": string }`  |
-| `POST` | `/projects`     | Bearer         | `201 { "id": string, "name": string }`, body `{ "name": string }`  |
-| `GET`  | `/projects`     | Bearer         | `200 { "projects": [{ "id", "name" }] }`, unordered, not paginated |
-| `GET`  | `/projects/:id` | Bearer         | `200 { "id": string, "name": string }`                             |
+| Method | Path                       | Authentication | Success                                                                                                    |
+| ------ | -------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------- |
+| `GET`  | `/health`                  | None           | `200 { "status": "ok", "instanceId": string, "version": string }`                                          |
+| `POST` | `/projects`                | Bearer         | `201 { "id": string, "name": string }`, body `{ "name": string }`                                          |
+| `GET`  | `/projects`                | Bearer         | `200 { "projects": [{ "id", "name" }] }`, unordered, not paginated                                         |
+| `GET`  | `/projects/:id`            | Bearer         | `200 { "id": string, "name": string }`                                                                     |
+| `POST` | `/projects/:id/references` | Bearer         | `201 { "id", "projectId", "role", "url" }`, body `{ "url": string, "role": "primary" \| "complementary" }` |
+| `GET`  | `/projects/:id/references` | Bearer         | `200 { "references": [...] }`, only that project's references, unordered, not paginated                    |
 
 Request bodies must be JSON objects with exactly the listed fields, at most 16 KiB.
+
+A reference records what will be observed. Registering it grants no navigation scope, and the daemon never contacts its URL. The URL is stored in normalized form: scheme and host in lowercase, default port removed.
 
 ### Errors
 
 Every failure answers `{ "error": { "code": string, "message": string, "details"?: unknown } }`.
 
-| Status    | Code                                         | When                                                                                                                                           |
-| --------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400       | `invalid_request`                            | Malformed JSON, a malformed URL or request, or a body that does not match the schema (`details.issues` lists paths and messages, never values) |
-| 400       | `invalid_project_name`, `invalid_project_id` | A value rejected by the domain                                                                                                                 |
-| 401       | `unauthorized`                               | Missing or wrong bearer token; the response carries `WWW-Authenticate: Bearer`                                                                 |
-| 403       | `forbidden`                                  | Unexpected `Host` header, or any `Origin` header                                                                                               |
-| 404       | `project_not_found`                          | No project with that identifier                                                                                                                |
-| 404       | `not_found`                                  | Unknown route                                                                                                                                  |
-| 409       | `project_already_exists`                     | The identifier is already stored                                                                                                               |
-| 431       | `headers_too_large`                          | Request headers over the server limit                                                                                                          |
-| 413       | `payload_too_large`                          | Body over 16 KiB                                                                                                                               |
-| 414       | `uri_too_long`                               | A route parameter longer than 100 characters, rejected before routing                                                                          |
-| 415       | `unsupported_media_type`                     | Body that is not JSON                                                                                                                          |
-| other 4xx | `invalid_request`                            | Any other client error reported by the HTTP framework, with its own status                                                                     |
-| 500       | `internal_error`                             | Anything else, including corrupted stored data; the message is constant                                                                        |
+| Status    | Code                                         | When                                                                                                                                                         |
+| --------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 400       | `invalid_request`                            | Malformed JSON, a malformed URL or request, or a body that does not match the schema (`details.issues` lists paths and messages, never values)               |
+| 400       | `invalid_project_name`, `invalid_project_id` | A value rejected by the domain                                                                                                                               |
+| 400       | `invalid_reference_url`                      | A reference URL that is not absolute `http` or `https`, has credentials, a query string or a fragment, or is longer than 2048 characters; it is never echoed |
+| 401       | `unauthorized`                               | Missing or wrong bearer token; the response carries `WWW-Authenticate: Bearer`                                                                               |
+| 403       | `forbidden`                                  | Unexpected `Host` header, or any `Origin` header                                                                                                             |
+| 404       | `project_not_found`                          | No project with that identifier                                                                                                                              |
+| 404       | `not_found`                                  | Unknown route                                                                                                                                                |
+| 409       | `project_already_exists`                     | The identifier is already stored                                                                                                                             |
+| 409       | `primary_reference_exists`                   | The project already has a primary reference                                                                                                                  |
+| 409       | `reference_already_exists`                   | The reference identifier is already stored                                                                                                                   |
+| 431       | `headers_too_large`                          | Request headers over the server limit                                                                                                                        |
+| 413       | `payload_too_large`                          | Body over 16 KiB                                                                                                                                             |
+| 414       | `uri_too_long`                               | A route parameter longer than 100 characters, rejected before routing                                                                                        |
+| 415       | `unsupported_media_type`                     | Body that is not JSON                                                                                                                                        |
+| other 4xx | `invalid_request`                            | Any other client error reported by the HTTP framework, with its own status                                                                                   |
+| 500       | `internal_error`                             | Anything else, including corrupted stored data; the message is constant                                                                                      |
 
 Failures that Fastify detects before routing, such as a malformed URL, go through the same `Host` and `Origin` checks and the same body. Requests that cannot be parsed at all are answered on the socket with the same body and the connection is closed. A response that fails its own schema is a server fault (`500`).
 

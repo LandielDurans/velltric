@@ -5,7 +5,9 @@ import { join } from "node:path";
 
 import {
   RandomUuidV7ProjectIdSource,
-  SqliteProjectStore,
+  RandomUuidV7ReferenceIdSource,
+  SqliteWorkspaceDatabase,
+  WhatwgUrlParser,
 } from "@velltric/infrastructure";
 
 import { buildServer } from "./http/server.js";
@@ -83,17 +85,20 @@ export async function startDaemon(
   };
 
   try {
-    const projectStore = SqliteProjectStore.open(
+    const database = SqliteWorkspaceDatabase.open(
       join(dataDirectory, dataFiles.database),
     );
     cleanups.push(() => {
-      projectStore.close();
+      database.close();
     });
 
     const token = randomBytes(32).toString("base64url");
     const server = buildServer({
-      projectStore,
+      projectStore: database.projects,
       projectIdSource: new RandomUuidV7ProjectIdSource(),
+      referenceStore: database.references,
+      referenceIdSource: new RandomUuidV7ReferenceIdSource(),
+      urlParser: new WhatwgUrlParser(),
       token,
       instanceId: lock.instanceId,
       version: options.version,

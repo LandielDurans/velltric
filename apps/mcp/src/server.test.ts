@@ -108,7 +108,7 @@ function textOf(result: { content?: unknown }): string {
 describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
   "Velltric MCP server, protocol era %s",
   (era) => {
-    it("lists the four tools with their schemas and annotations", async () => {
+    it("lists the six tools with their schemas and annotations", async () => {
       const client = await connect(
         era,
         scripted(() => json(200, {})),
@@ -121,8 +121,16 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         "velltric_project_create",
         "velltric_project_get",
         "velltric_project_list",
+        "velltric_reference_add",
+        "velltric_reference_list",
         "velltric_status",
       ]);
+      expect(
+        byName.get("velltric_reference_add")?.inputSchema.required,
+      ).toStrictEqual(["projectId", "url"]);
+      expect(
+        byName.get("velltric_reference_list")?.inputSchema.required,
+      ).toStrictEqual(["projectId"]);
       expect(
         byName.get("velltric_project_create")?.inputSchema.required,
       ).toStrictEqual(["name"]);
@@ -155,22 +163,44 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           required: ["id", "name"],
           additionalProperties: false,
         },
+        velltric_reference_add: {
+          required: ["id", "projectId", "role", "url"],
+          additionalProperties: false,
+        },
+        velltric_reference_list: {
+          required: ["references"],
+          additionalProperties: false,
+        },
       });
-      for (const name of ["velltric_project_create", "velltric_project_get"]) {
+      for (const name of [
+        "velltric_project_create",
+        "velltric_project_get",
+        "velltric_reference_add",
+        "velltric_reference_list",
+      ]) {
         expect(byName.get(name)?.inputSchema["additionalProperties"]).toBe(
           false,
         );
       }
       expect(client.getServerCapabilities()?.tools?.listChanged).not.toBe(true);
-      expect(byName.get("velltric_project_create")?.annotations).toMatchObject({
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-      });
+      for (const name of [
+        "velltric_project_create",
+        "velltric_reference_add",
+      ]) {
+        expect(byName.get(name)?.annotations).toMatchObject({
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+        });
+      }
+      expect(byName.get("velltric_reference_add")?.description).toContain(
+        "grants no navigation scope",
+      );
       for (const name of [
         "velltric_status",
         "velltric_project_list",
         "velltric_project_get",
+        "velltric_reference_list",
       ]) {
         expect(byName.get(name)?.annotations?.readOnlyHint).toBe(true);
       }
@@ -224,6 +254,103 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         "GET http://127.0.0.1:43210/api/v1/projects",
         `GET http://127.0.0.1:43210/api/v1/projects/${project.id}`,
       ]);
+    });
+
+    it("adds a complementary reference by default and lists references", async () => {
+      const calls: string[] = [];
+      const bodies: string[] = [];
+      const reference = {
+        id: "01890000-0000-7000-8000-000000000002",
+        projectId: project.id,
+        role: "complementary",
+        url: "https://a.example/",
+      };
+      const connectToDaemon: ConnectToDaemon = () =>
+        Promise.resolve({
+          dataDirectory: "/data",
+          client: new VelltricClient({
+            baseUrl: "http://127.0.0.1:43210/api/v1",
+            token,
+            fetch: (input, init) => {
+              const url = input instanceof Request ? input.url : String(input);
+              calls.push(`${init?.method ?? "GET"} ${url}`);
+              if (typeof init?.body === "string") bodies.push(init.body);
+              return init?.method === "POST"
+                ? json(201, reference)
+                : json(200, { references: [reference] });
+            },
+          }),
+        });
+      const client = await connect(era, connectToDaemon);
+
+      const added = await client.callTool({
+        name: "velltric_reference_add",
+        arguments: { projectId: project.id, url: "https://a.example/" },
+      });
+      const listed = await client.callTool({
+        name: "velltric_reference_list",
+        arguments: { projectId: project.id },
+      });
+
+      expect(added.structuredContent).toStrictEqual(reference);
+      expect(listed.structuredContent).toStrictEqual({
+        references: [reference],
+      });
+      expect(bodies).toStrictEqual([
+        JSON.stringify({ url: "https://a.example/", role: "complementary" }),
+      ]);
+      expect(calls).toStrictEqual([
+        `POST http://127.0.0.1:43210/api/v1/projects/${project.id}/references`,
+        `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/references`,
+      ]);
+    });
+
+    it("reports a second primary reference as a tool error", async () => {
+      const client = await connect(
+        era,
+        scripted(() =>
+          json(409, {
+            error: {
+              code: "primary_reference_exists",
+              message: "The project already has a primary reference.",
+            },
+          }),
+        ),
+      );
+
+      const result = await client.callTool({
+        name: "velltric_reference_add",
+        arguments: {
+          projectId: project.id,
+          url: "https://a.example/",
+          role: "primary",
+        },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(
+        "The project already has a primary reference. (primary_reference_exists)",
+      );
+    });
+
+    it("rejects an unknown role before calling the daemon", async () => {
+      const calls: string[] = [];
+      const client = await connect(
+        era,
+        scripted(() => json(201, {}), calls),
+      );
+
+      const result = await client.callTool({
+        name: "velltric_reference_add",
+        arguments: {
+          projectId: project.id,
+          url: "https://a.example/",
+          role: "secondary",
+        },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(calls).toStrictEqual([]);
     });
 
     it("connects again at every call", async () => {

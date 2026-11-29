@@ -1,4 +1,8 @@
-import type { HealthBody, ProjectBody } from "@velltric/contracts";
+import type {
+  HealthBody,
+  ProjectBody,
+  ReferenceBody,
+} from "@velltric/contracts";
 
 /** Where the CLI writes; replaced in tests. */
 export interface Output {
@@ -17,6 +21,10 @@ export const processOutput: Output = {
 
 export function projectLine(project: ProjectBody): string {
   return `${project.id}  ${project.name}`;
+}
+
+export function referenceLine(reference: ReferenceBody): string {
+  return `${reference.id}  ${reference.role}  ${reference.url}`;
 }
 
 export function statusLine(health: HealthBody, port: number): string {

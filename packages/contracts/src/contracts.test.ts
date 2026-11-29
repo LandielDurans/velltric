@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  addReferenceRequest,
   createProjectRequest,
+  referenceBody,
+  referenceListBody,
   daemonStateSchema,
   errorBody,
   healthBody,
@@ -59,6 +62,45 @@ describe("HTTP API contract", () => {
     ],
     ["an error body without a code", errorBody, { error: { message: "m" } }],
     ["a list that is not an array", projectListBody, { projects: {} }],
+  ])("rejects %s", (_description, schema, value) => {
+    expect(schema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe("reference contract", () => {
+  const reference = {
+    id: "r",
+    projectId: "p",
+    role: "primary",
+    url: "https://a.example/",
+  };
+
+  it("accepts the documented shapes", () => {
+    expect(referenceBody.safeParse(reference).success).toBe(true);
+    expect(
+      referenceListBody.safeParse({ references: [reference] }).success,
+    ).toBe(true);
+    expect(
+      addReferenceRequest.safeParse({
+        url: "https://a.example/",
+        role: "complementary",
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    ["an unknown role", referenceBody, { ...reference, role: "secondary" }],
+    ["an extra field", referenceBody, { ...reference, scope: "all" }],
+    [
+      "a request without a role",
+      addReferenceRequest,
+      { url: "https://a.example/" },
+    ],
+    [
+      "a request with an extra field",
+      addReferenceRequest,
+      { url: "u", role: "primary", x: 1 },
+    ],
   ])("rejects %s", (_description, schema, value) => {
     expect(schema.safeParse(value).success).toBe(false);
   });
