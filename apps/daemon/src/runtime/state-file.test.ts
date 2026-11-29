@@ -1,6 +1,7 @@
 import {
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -13,7 +14,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type DaemonState,
   readDaemonState,
+  removeDaemonAdminStateOf,
   removeDaemonStateOf,
+  writeDaemonAdminState,
   writeDaemonState,
 } from "./state-file.js";
 
@@ -114,6 +117,49 @@ describe("daemon state file", () => {
 
     await removeDaemonStateOf(directory, "another-instance");
 
+    expect(readdirSync(directory)).toStrictEqual([]);
+  });
+});
+
+describe("daemon admin state file", () => {
+  const admin = {
+    schemaVersion: 1 as const,
+    instanceId: state.instanceId,
+    adminToken: "admin-token-value",
+  };
+
+  it("is written atomically, leaving only the file", async () => {
+    await writeDaemonAdminState(directory, admin);
+
+    expect(readdirSync(directory)).toStrictEqual(["daemon-admin.json"]);
+    expect(
+      JSON.parse(readFileSync(join(directory, "daemon-admin.json"), "utf8")),
+    ).toStrictEqual(admin);
+  });
+
+  it.runIf(process.platform === "linux")(
+    "is readable by its owner only on Linux",
+    async () => {
+      await writeDaemonAdminState(directory, admin);
+
+      expect(statSync(join(directory, "daemon-admin.json")).mode & 0o777).toBe(
+        0o600,
+      );
+    },
+  );
+
+  it("is removed by its own instance only, or when it is not valid", async () => {
+    await writeDaemonAdminState(directory, admin);
+
+    await removeDaemonAdminStateOf(directory, "another-instance");
+    expect(readdirSync(directory)).toStrictEqual(["daemon-admin.json"]);
+
+    await removeDaemonAdminStateOf(directory, admin.instanceId);
+    await removeDaemonAdminStateOf(directory, admin.instanceId);
+    expect(readdirSync(directory)).toStrictEqual([]);
+
+    writeFileSync(join(directory, "daemon-admin.json"), "{");
+    await removeDaemonAdminStateOf(directory, "another-instance");
     expect(readdirSync(directory)).toStrictEqual([]);
   });
 });
