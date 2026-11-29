@@ -8,6 +8,8 @@ Native Linux and Windows support is a product requirement.
 
 Use cross-platform runtime and platform adapters where needed; CI on both; Docker optional, no mandatory WSL.
 
+Decided for browser sessions (VLT-FND-011): CI installs the same headless Chromium on Linux and Windows in a workflow step, cached by the pinned Playwright version, and runs the browser tests on both systems.
+
 ## Consequences
 
 Prevents platform-specific assumptions; requires native integration tests.
