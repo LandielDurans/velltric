@@ -113,6 +113,60 @@ describe("VelltricClient", () => {
     expect(project.requests[0]?.url).toBe("/api/v1/projects/a%2Fb");
   });
 
+  it("adds and lists references of a URL-encoded project", async () => {
+    const reference = {
+      id: "r1",
+      projectId: "a/b",
+      role: "primary",
+      url: "https://a.example/",
+    };
+    const added = await serve(201, JSON.stringify(reference));
+    expect(
+      await added.client.addReference("a/b", {
+        url: "https://a.example/",
+        role: "primary",
+      }),
+    ).toStrictEqual(reference);
+    expect(added.requests[0]).toMatchObject({
+      method: "POST",
+      url: "/api/v1/projects/a%2Fb/references",
+      body: JSON.stringify({ url: "https://a.example/", role: "primary" }),
+    });
+
+    const listed = await serve(
+      200,
+      JSON.stringify({ references: [reference] }),
+    );
+    expect(await listed.client.listReferences("a/b")).toStrictEqual({
+      references: [reference],
+    });
+    expect(listed.requests[0]).toMatchObject({
+      method: "GET",
+      url: "/api/v1/projects/a%2Fb/references",
+    });
+  });
+
+  it("rejects a reference body with an unknown role", async () => {
+    const { client } = await serve(
+      201,
+      JSON.stringify({
+        id: "r1",
+        projectId: "p",
+        role: "secondary",
+        url: "https://a.example/",
+      }),
+    );
+
+    expect(
+      await failureOf(
+        client.addReference("p", {
+          url: "https://a.example/",
+          role: "primary",
+        }),
+      ),
+    ).toBeInstanceOf(InvalidResponseError);
+  });
+
   it.each([400, 401, 403, 404, 409, 413, 415, 431, 500])(
     "turns a %i error body into VelltricApiError",
     async (status) => {
