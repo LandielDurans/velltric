@@ -171,6 +171,8 @@ describe("velltric", () => {
     );
 
     expect(code).toBe(exitCodes.daemonUnavailable);
+    expect(output.stderr[0]).toContain("Start it with");
+    expect(output.stderr[0]).toContain('--data-dir "/default"');
   });
 
   it("exits with 1 on an unexpected failure", async () => {
@@ -183,13 +185,17 @@ describe("velltric", () => {
     );
 
     expect(code).toBe(exitCodes.failure);
-    expect(output.stderr[0]).toContain("InvalidResponseError");
+    expect(output.stderr).toStrictEqual([
+      "The Velltric daemon sent a response that does not match the API contract.",
+    ]);
   });
 
   it.each([
     ["an unknown command", ["unknown"]],
     ["a missing argument", ["project", "create"]],
     ["an unknown option", ["--nope", "status"]],
+    ["no command", []],
+    ["a command group without a subcommand", ["project"]],
   ])("exits with 2 for %s", async (_description, argv) => {
     const code = await runCli(
       argv,

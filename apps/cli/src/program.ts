@@ -8,6 +8,8 @@ import {
   DaemonNotRunningError,
   type LocalDaemonConnection,
 } from "@velltric/client/node";
+import { fileURLToPath } from "node:url";
+
 import { Command, CommanderError } from "commander";
 
 import { exitCodes } from "./exit-codes.js";
@@ -58,14 +60,21 @@ export async function runCli(
       const args = commandArgs.filter(
         (value): value is string => typeof value === "string",
       );
-      exitCode = await runAction(output, async () => {
-        const connection = await connect(
-          options.dataDir === undefined
-            ? {}
-            : { dataDirectory: options.dataDir },
-        );
-        await action(connection, options, args);
-      });
+      let dataDirectory = options.dataDir;
+      exitCode = await runAction(
+        output,
+        // Resolved lazily: the connection knows the final data directory.
+        () => dataDirectory,
+        async () => {
+          const connection = await connect(
+            options.dataDir === undefined
+              ? {}
+              : { dataDirectory: options.dataDir },
+          );
+          dataDirectory = connection.dataDirectory;
+          await action(connection, options, args);
+        },
+      );
     };
 
   const print = (
@@ -141,11 +150,9 @@ export async function runCli(
     await program.parseAsync([...argv], { from: "user" });
   } catch (error) {
     if (error instanceof CommanderError) {
-      const informational =
-        error.code === "commander.helpDisplayed" ||
-        error.code === "commander.help" ||
-        error.code === "commander.version";
-      return informational ? exitCodes.success : exitCodes.usage;
+      // Commander reports help it shows on request with exit code 0, and help
+      // it shows because a command is missing with a non-zero exit code.
+      return error.exitCode === 0 ? exitCodes.success : exitCodes.usage;
     }
 
     throw error;
@@ -154,8 +161,20 @@ export async function runCli(
   return exitCode;
 }
 
+/** Path of the daemon entry point next to this CLI in the workspace. */
+const daemonEntryPoint = fileURLToPath(
+  new URL("../../daemon/dist/main.js", import.meta.url),
+);
+
+function startHint(dataDirectory: string | undefined): string {
+  const dataOption =
+    dataDirectory === undefined ? "" : ` --data-dir "${dataDirectory}"`;
+  return `Start it with: node "${daemonEntryPoint}"${dataOption}`;
+}
+
 async function runAction(
   output: Output,
+  dataDirectory: () => string | undefined,
   action: () => Promise<void>,
 ): Promise<number> {
   try {
@@ -163,15 +182,13 @@ async function runAction(
     return exitCodes.success;
   } catch (error) {
     if (error instanceof DaemonNotRunningError) {
-      output.error(
-        `${error.message} Start it with: node apps/daemon/dist/main.js --data-dir "${error.dataDirectory}"`,
-      );
+      output.error(`${error.message} ${startHint(error.dataDirectory)}`);
       return exitCodes.daemonUnavailable;
     }
 
     if (error instanceof DaemonUnreachableError) {
       output.error(
-        "The Velltric daemon recorded in the data directory is not reachable. It may have stopped; start it again.",
+        `The Velltric daemon recorded in the data directory is not reachable; it may have stopped. ${startHint(dataDirectory())}`,
       );
       return exitCodes.daemonUnavailable;
     }
@@ -182,9 +199,7 @@ async function runAction(
     }
 
     output.error(
-      error instanceof Error
-        ? `${error.name}: ${error.message}`
-        : "The command failed.",
+      error instanceof Error ? error.message : "The command failed.",
     );
     return exitCodes.failure;
   }
