@@ -385,7 +385,9 @@ export function createVelltricMcpServer(
         }
         let end = Math.min(start + length, whole.length);
         if (end < whole.length && end > start && isLow(end)) {
-          end -= 1;
+          // Ending inside a pair: stop before it, unless that leaves nothing,
+          // in which case the whole pair is returned so paging moves on.
+          end = end - 1 > start ? end - 1 : end + 1;
         }
         const text = whole.slice(start, end);
         return {

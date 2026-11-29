@@ -486,6 +486,19 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         offset: 3,
         text: "b😀",
       });
+      const pair = await client.callTool({
+        name: "velltric_evidence_get",
+        arguments: {
+          evidenceId: "01890000-0000-7000-a000-000000000002",
+          offset: 1,
+          length: 1,
+        },
+      });
+      expect(pair.structuredContent).toMatchObject({
+        offset: 1,
+        text: "😀",
+        length: 2,
+      });
     });
 
     it("offers no tool that grants or revokes scope", async () => {
