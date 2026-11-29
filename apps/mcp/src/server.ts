@@ -1,0 +1,109 @@
+import { McpServer } from "@modelcontextprotocol/server";
+import type { VelltricClient } from "@velltric/client";
+import { healthBody, projectBody, projectListBody } from "@velltric/contracts";
+import { z } from "zod";
+
+import { failure, success, type ToolResult } from "./tool-results.js";
+
+/** Finds the daemon for one tool call. */
+export type ConnectToDaemon = () => Promise<{
+  readonly client: VelltricClient;
+  readonly dataDirectory: string;
+}>;
+
+export interface VelltricMcpServerOptions {
+  /** Version of the adapter, reported to MCP clients. */
+  readonly version: string;
+  /** Called at every tool call, so a daemon restart needs no adapter restart. */
+  readonly connect: ConnectToDaemon;
+  /** Explains how to start the daemon for a data directory. */
+  readonly startHint: (dataDirectory: string | undefined) => string;
+}
+
+/**
+ * Builds the MCP server of Velltric. It offers tools only, and every tool
+ * forwards to the daemon's HTTP API through the client; no business rule
+ * lives here.
+ */
+export function createVelltricMcpServer(
+  options: VelltricMcpServerOptions,
+): McpServer {
+  const server = new McpServer({ name: "velltric", version: options.version });
+
+  const call = async (
+    operation: (client: VelltricClient) => Promise<Record<string, unknown>>,
+  ): Promise<ToolResult> => {
+    let dataDirectory: string | undefined;
+    try {
+      const connection = await options.connect();
+      dataDirectory = connection.dataDirectory;
+      return success(await operation(connection.client));
+    } catch (error) {
+      return failure(error, dataDirectory, options.startHint);
+    }
+  };
+
+  server.registerTool(
+    "velltric_status",
+    {
+      title: "Velltric status",
+      description:
+        "Check whether the local Velltric daemon is running, and report its version and instance identifier.",
+      outputSchema: healthBody,
+      annotations: { readOnlyHint: true },
+    },
+    () => call((client) => client.health()),
+  );
+
+  server.registerTool(
+    "velltric_project_create",
+    {
+      title: "Create a Velltric project",
+      description:
+        "Create a Velltric project with a display name. Each call creates a new project, even with a name that already exists.",
+      inputSchema: z.object({
+        name: z
+          .string()
+          .describe(
+            "Display name of the project; surrounding spaces are removed",
+          ),
+      }),
+      outputSchema: projectBody,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+      },
+    },
+    ({ name }) => call((client) => client.createProject(name)),
+  );
+
+  server.registerTool(
+    "velltric_project_list",
+    {
+      title: "List Velltric projects",
+      description: "List every Velltric project, in no particular order.",
+      outputSchema: projectListBody,
+      annotations: { readOnlyHint: true },
+    },
+    () => call((client) => client.listProjects()),
+  );
+
+  server.registerTool(
+    "velltric_project_get",
+    {
+      title: "Get a Velltric project",
+      description: "Read one Velltric project by its identifier.",
+      inputSchema: z.object({
+        id: z
+          .string()
+          .describe("Project identifier: a lowercase UUID version 7"),
+      }),
+      outputSchema: projectBody,
+      annotations: { readOnlyHint: true },
+    },
+    ({ id }) => call((client) => client.getProject(id)),
+  );
+
+  return server;
+}
