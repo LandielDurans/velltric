@@ -9,7 +9,7 @@ node apps/cli/dist/main.js project create "Checkout redesign"
 node apps/cli/dist/main.js project list
 ```
 
-The package declares a `velltric` binary, so `pnpm exec velltric` also works inside the workspace. The packages are not published.
+The package declares a `velltric` binary for a future installation. The packages are not published, so run the entry point with `node` for now.
 
 ## Commands
 

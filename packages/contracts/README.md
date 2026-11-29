@@ -15,4 +15,4 @@ Each schema has a matching TypeScript type (`HealthBody`, `ProjectBody`, `Create
 
 The schemas are strict: unknown fields are rejected. They are separate from the domain entities of `@velltric/core`.
 
-This package depends only on `zod` and uses no Node.js or browser API, so it runs in both. ESLint enforces this.
+This package depends only on `zod` and uses no Node.js or browser API, so it runs in both. ESLint rejects Node.js modules and globals, dynamic imports and other Velltric packages here; it does not detect browser-only APIs.
