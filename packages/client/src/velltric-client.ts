@@ -10,6 +10,12 @@ import {
   referenceBody,
   type ReferenceListBody,
   referenceListBody,
+  type ScopeDecisionBody,
+  scopeDecisionBody,
+  type ScopeGrantBody,
+  scopeGrantBody,
+  type ScopeGrantListBody,
+  scopeGrantListBody,
 } from "@velltric/contracts";
 
 import {
@@ -22,6 +28,11 @@ import {
 interface ResponseSchema<T> {
   safeParse(value: unknown): { success: true; data: T } | { success: false };
 }
+
+/** Marks a request whose success is answered with 204 and no body. */
+const noContent: ResponseSchema<undefined> = {
+  safeParse: () => ({ success: false }),
+};
 
 export interface VelltricClientOptions {
   /** Base URL of the API, for example `http://127.0.0.1:43210/api/v1`. */
@@ -91,6 +102,61 @@ export class VelltricClient {
     );
   }
 
+  /**
+   * Grants navigation within an exact origin and path prefix. The daemon
+   * accepts it only with the admin token.
+   */
+  grantScope(
+    projectId: string,
+    grant: {
+      readonly origin: string;
+      readonly pathPrefix?: string;
+      readonly allowPrivateNetwork?: boolean;
+    },
+  ): Promise<ScopeGrantBody> {
+    return this.#request(
+      "POST",
+      `/projects/${encodeURIComponent(projectId)}/scope/grants`,
+      scopeGrantBody,
+      {
+        origin: grant.origin,
+        ...(grant.pathPrefix === undefined
+          ? {}
+          : { pathPrefix: grant.pathPrefix }),
+        ...(grant.allowPrivateNetwork === undefined
+          ? {}
+          : { allowPrivateNetwork: grant.allowPrivateNetwork }),
+      },
+    );
+  }
+
+  listScopeGrants(projectId: string): Promise<ScopeGrantListBody> {
+    return this.#request(
+      "GET",
+      `/projects/${encodeURIComponent(projectId)}/scope/grants`,
+      scopeGrantListBody,
+    );
+  }
+
+  /** Revokes a grant. The daemon accepts it only with the admin token. */
+  revokeScopeGrant(projectId: string, grantId: string): Promise<void> {
+    return this.#request(
+      "DELETE",
+      `/projects/${encodeURIComponent(projectId)}/scope/grants/${encodeURIComponent(grantId)}`,
+      noContent,
+    );
+  }
+
+  /** Asks whether navigating to `url` is within the project's scope. */
+  checkScope(projectId: string, url: string): Promise<ScopeDecisionBody> {
+    return this.#request(
+      "POST",
+      `/projects/${encodeURIComponent(projectId)}/scope/check`,
+      scopeDecisionBody,
+      { url },
+    );
+  }
+
   getProject(id: string): Promise<ProjectBody> {
     return this.#request(
       "GET",
@@ -100,7 +166,7 @@ export class VelltricClient {
   }
 
   async #request<T>(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "DELETE",
     path: string,
     schema: ResponseSchema<T>,
     body?: unknown,
@@ -121,6 +187,11 @@ export class VelltricClient {
       });
     } catch (error) {
       throw new DaemonUnreachableError({ cause: error });
+    }
+
+    // A successful response without content has no body to validate.
+    if (response.status === 204 && schema === noContent) {
+      return undefined as T;
     }
 
     let payload: unknown;

@@ -6,7 +6,12 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { connectToLocalDaemon, DaemonNotRunningError } from "./local-daemon.js";
+import {
+  AdminCredentialUnavailableError,
+  connectToLocalDaemon,
+  connectToLocalDaemonAsAdmin,
+  DaemonNotRunningError,
+} from "./local-daemon.js";
 
 let directory: string;
 
@@ -108,4 +113,89 @@ describe("connectToLocalDaemon", () => {
       expect(String(error)).not.toContain(validState.token);
     },
   );
+});
+
+describe("connectToLocalDaemonAsAdmin", () => {
+  const admin = {
+    schemaVersion: 1,
+    instanceId: validState.instanceId,
+    adminToken: "node-entry-admin-token",
+  };
+
+  async function authorizationSent(
+    connect: typeof connectToLocalDaemon,
+  ): Promise<string | undefined> {
+    let authorization: string | undefined;
+    const server = createServer((request, response) => {
+      authorization = request.headers.authorization;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ projects: [] }));
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    try {
+      const { port } = server.address() as AddressInfo;
+      writeFileSync(
+        join(directory, "daemon.json"),
+        JSON.stringify({ ...validState, port }),
+      );
+      const { client } = await connect({ dataDirectory: directory });
+      await client.listProjects();
+      return authorization;
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+
+  it("sends the admin token, while the ordinary connection does not", async () => {
+    writeFileSync(join(directory, "daemon-admin.json"), JSON.stringify(admin));
+
+    expect(await authorizationSent(connectToLocalDaemonAsAdmin)).toBe(
+      `Bearer ${admin.adminToken}`,
+    );
+    expect(await authorizationSent(connectToLocalDaemon)).toBe(
+      `Bearer ${validState.token}`,
+    );
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["not JSON", "{"],
+    [
+      "of another instance",
+      JSON.stringify({ ...admin, instanceId: "another-instance" }),
+    ],
+    [
+      "of another schema version",
+      JSON.stringify({ ...admin, schemaVersion: 2 }),
+    ],
+  ])(
+    "refuses when daemon-admin.json is %s, without echoing a token",
+    async (_description, content) => {
+      writeFileSync(join(directory, "daemon.json"), JSON.stringify(validState));
+      if (content !== undefined) {
+        writeFileSync(join(directory, "daemon-admin.json"), content);
+      }
+
+      const error = await connectToLocalDaemonAsAdmin({
+        dataDirectory: directory,
+      }).then(
+        () => undefined,
+        (failure: unknown) => failure,
+      );
+
+      expect(error).toBeInstanceOf(AdminCredentialUnavailableError);
+      expect(String(error)).not.toContain(validState.token);
+      expect(String(error)).not.toContain(admin.adminToken);
+    },
+  );
+
+  it("reports no running daemon when daemon.json is missing", async () => {
+    writeFileSync(join(directory, "daemon-admin.json"), JSON.stringify(admin));
+
+    await expect(
+      connectToLocalDaemonAsAdmin({ dataDirectory: directory }),
+    ).rejects.toBeInstanceOf(DaemonNotRunningError);
+  });
 });

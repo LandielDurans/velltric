@@ -14,14 +14,18 @@ const client = new VelltricClient({
 const project = await client.createProject("Checkout redesign");
 ```
 
-| Method                                   | Request                                             |
-| ---------------------------------------- | --------------------------------------------------- |
-| `health()`                               | `GET /health`                                       |
-| `createProject(name)`                    | `POST /projects`                                    |
-| `listProjects()`                         | `GET /projects`                                     |
-| `getProject(id)`                         | `GET /projects/:id` (the identifier is URL-encoded) |
-| `addReference(projectId, { url, role })` | `POST /projects/:id/references`                     |
-| `listReferences(projectId)`              | `GET /projects/:id/references`                      |
+| Method                                                                 | Request                                                                                      |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `health()`                                                             | `GET /health`                                                                                |
+| `createProject(name)`                                                  | `POST /projects`                                                                             |
+| `listProjects()`                                                       | `GET /projects`                                                                              |
+| `getProject(id)`                                                       | `GET /projects/:id` (the identifier is URL-encoded)                                          |
+| `addReference(projectId, { url, role })`                               | `POST /projects/:id/references`                                                              |
+| `listReferences(projectId)`                                            | `GET /projects/:id/references`                                                               |
+| `grantScope(projectId, { origin, pathPrefix?, allowPrivateNetwork? })` | `POST /projects/:id/scope/grants`; needs the admin token                                     |
+| `listScopeGrants(projectId)`                                           | `GET /projects/:id/scope/grants`                                                             |
+| `revokeScopeGrant(projectId, grantId)`                                 | `DELETE /projects/:id/scope/grants/:grantId`, which must answer `204`; needs the admin token |
+| `checkScope(projectId, url)`                                           | `POST /projects/:id/scope/check`                                                             |
 
 Every response is validated against `@velltric/contracts`. Failures:
 
@@ -40,5 +44,6 @@ Local discovery of the daemon:
 - `resolveDataDirectory` and `dataFiles`: the data directory rules and file names, shared with the daemon.
 - `connectToLocalDaemon({ dataDirectory? })` resolves the data directory, reads and validates `daemon.json`, and returns a `VelltricClient` for `http://127.0.0.1:<port>/api/v1` together with the data directory, port and instance identifier.
 - `DaemonNotRunningError` is raised when `daemon.json` is missing or not valid. It carries `dataDirectory`.
+- `connectToLocalDaemonAsAdmin({ dataDirectory? })` does the same, but the client carries the admin token from `daemon-admin.json`, which alone may grant or revoke navigation scope. The file must be valid and belong to the instance recorded in `daemon.json`; otherwise it raises `AdminCredentialUnavailableError`, which never repeats a token. Only commands run by a person may call it: ESLint forbids it in the MCP adapter.
 
 `connectToLocalDaemon` does not check that the recorded daemon is alive; the first request fails with `DaemonUnreachableError` if it is not.
