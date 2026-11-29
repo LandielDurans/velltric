@@ -25,10 +25,12 @@ export interface UrlParts {
 /** Longest URL text accepted, in characters. */
 export const maximumReferenceUrlLength = 2048;
 
-const defaultPorts: Readonly<Record<string, string>> = {
-  http: "80",
-  https: "443",
-};
+// A Map, not an object literal: a lookup must never reach inherited keys such
+// as "constructor".
+const defaultPorts: ReadonlyMap<string, string> = new Map([
+  ["http", "80"],
+  ["https", "443"],
+]);
 
 function rejected(): WorkspaceValidationError {
   return new WorkspaceValidationError(
@@ -63,7 +65,7 @@ export class ReferenceUrl {
 
     const scheme = parts.scheme.toLowerCase();
     const host = parts.host.toLowerCase();
-    const defaultPort = defaultPorts[scheme];
+    const defaultPort = defaultPorts.get(scheme);
 
     if (
       defaultPort === undefined ||
