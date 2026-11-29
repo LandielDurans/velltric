@@ -304,6 +304,105 @@ describe("velltric command against a real daemon", () => {
     }
   }, 60_000);
 
+  it("opens a session and navigates only within the granted scope", async () => {
+    const dataDirectory = join(root, "data");
+    await startDaemon(dataDirectory);
+    const hits: string[] = [];
+    const site = createServer((request, response) => {
+      hits.push(request.url ?? "");
+      if (request.url === "/app/to-admin") {
+        response.writeHead(302, { location: "/admin" });
+        response.end();
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/html" });
+      response.end('<img src="/outside.png"><p>app</p>');
+    });
+    await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = site.address() as AddressInfo;
+      const origin = `http://127.0.0.1:${String(port)}`;
+      const created = await velltric(
+        dataDirectory,
+        "--json",
+        "project",
+        "create",
+        "Local",
+      );
+      const projectId = (JSON.parse(created.stdout) as { id: string }).id;
+      const admin = await connectToLocalDaemonAsAdmin({ dataDirectory });
+      await admin.client.grantScope(projectId, {
+        origin,
+        pathPrefix: "/app",
+        allowPrivateNetwork: true,
+      });
+
+      const opened = await velltric(
+        dataDirectory,
+        "--json",
+        "session",
+        "open",
+        projectId,
+      );
+      const sessionId = (JSON.parse(opened.stdout) as { id: string }).id;
+      const inside = await velltric(
+        dataDirectory,
+        "session",
+        "navigate",
+        sessionId,
+        `${origin}/app/home?token=secret`,
+      );
+      const outside = await velltric(
+        dataDirectory,
+        "session",
+        "navigate",
+        sessionId,
+        `${origin}/admin`,
+      );
+      const redirected = await velltric(
+        dataDirectory,
+        "session",
+        "navigate",
+        sessionId,
+        `${origin}/app/to-admin`,
+      );
+      const closed = await velltric(
+        dataDirectory,
+        "session",
+        "close",
+        sessionId,
+      );
+      const listed = await velltric(
+        dataDirectory,
+        "session",
+        "list",
+        projectId,
+      );
+
+      expect(opened.code).toBe(0);
+      expect(inside.code).toBe(0);
+      expect(inside.stdout).toBe(
+        `Loaded ${origin}/app/home (status 200); 1 request outside the scope blocked.\n`,
+      );
+      expect(outside.code).toBe(5);
+      expect(outside.stderr).toContain(
+        "(navigation_blocked: no_matching_grant)",
+      );
+      expect(redirected.code).toBe(5);
+      expect(redirected.stderr).toContain("navigation_blocked");
+      expect(closed.code).toBe(0);
+      expect(listed.stdout).toBe("No open sessions.\n");
+      expect(hits).not.toContain("/admin");
+      expect(hits).not.toContain("/outside.png");
+      for (const result of [inside, outside, redirected]) {
+        expect(result.stdout + result.stderr).not.toContain("secret");
+      }
+    } finally {
+      site.closeAllConnections();
+      await new Promise((resolve) => site.close(resolve));
+    }
+  }, 90_000);
+
   it("exits with 5 for an API error and 2 for a usage error", async () => {
     const dataDirectory = join(root, "data");
     await startDaemon(dataDirectory);

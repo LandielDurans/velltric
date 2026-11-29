@@ -20,6 +20,8 @@ import {
   referenceLine,
   scopeDecisionLine,
   scopeGrantLine,
+  navigationLine,
+  sessionLine,
   statusLine,
 } from "./output.js";
 import { processTerminal, type Terminal } from "./terminal.js";
@@ -389,6 +391,68 @@ export async function runCli(
       }),
     );
 
+  const session = program
+    .command("session")
+    .description("open isolated browser sessions and navigate within scope");
+
+  session
+    .command("open")
+    .argument("<projectId>", "project identifier")
+    .description("open a headless browser session for a project")
+    .action(
+      withDaemon(async ({ client }, options, [projectId = ""]) => {
+        const opened = await client.openSession(projectId);
+        print(options, opened, () => {
+          output.out(`Opened session ${sessionLine(opened)}`);
+        });
+      }),
+    );
+
+  session
+    .command("list")
+    .argument("<projectId>", "project identifier")
+    .description("list the open sessions of a project")
+    .action(
+      withDaemon(async ({ client }, options, [projectId = ""]) => {
+        const listed = await client.listSessions(projectId);
+        print(options, listed, () => {
+          if (listed.sessions.length === 0) {
+            output.out("No open sessions.");
+          }
+          for (const item of listed.sessions) {
+            output.out(sessionLine(item));
+          }
+        });
+      }),
+    );
+
+  session
+    .command("close")
+    .argument("<sessionId>", "session identifier")
+    .description("close a session and its browser")
+    .action(
+      withDaemon(async ({ client }, options, [sessionId = ""]) => {
+        await client.closeSession(sessionId);
+        if (options.json !== true) {
+          output.out(`Closed session ${sessionId}.`);
+        }
+      }),
+    );
+
+  session
+    .command("navigate")
+    .argument("<sessionId>", "session identifier")
+    .argument("<url>", "URL to load; it must be within the granted scope")
+    .description("load a URL in a session; only the granted scope is reached")
+    .action(
+      withDaemon(async ({ client }, options, [sessionId = "", url = ""]) => {
+        const navigation = await client.navigate(sessionId, url);
+        print(options, navigation, () => {
+          output.out(navigationLine(navigation));
+        });
+      }),
+    );
+
   try {
     await program.parseAsync([...argv], { from: "user" });
   } catch (error) {
@@ -408,6 +472,16 @@ export async function runCli(
 const daemonEntryPoint = fileURLToPath(
   new URL("../../daemon/dist/main.js", import.meta.url),
 );
+
+/** The scope reason a blocked navigation carries, as `: <reason>`. */
+function reasonOf(details: unknown): string {
+  return typeof details === "object" &&
+    details !== null &&
+    "reason" in details &&
+    typeof details.reason === "string"
+    ? `: ${details.reason}`
+    : "";
+}
 
 function parsedUrl(text: string): URL | undefined {
   try {
@@ -454,7 +528,9 @@ async function runAction(
     }
 
     if (error instanceof VelltricApiError) {
-      output.error(`${error.message} (${error.code})`);
+      output.error(
+        `${error.message} (${error.code}${reasonOf(error.details)})`,
+      );
       return exitCodes.apiError;
     }
 
