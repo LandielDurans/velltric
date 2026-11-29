@@ -210,8 +210,14 @@ describe("NetworkGuard, plain requests", () => {
   });
 
   it("answers 502, not a refusal, when no checked address answers", async () => {
-    const target = await site();
-    const url = `http://app.invalid:${String(target.port + 1 === 65536 ? 1 : target.port + 1)}/`;
+    // A port that was free a moment ago: nothing answers there.
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const probed = probe.address();
+    await new Promise((resolve) => probe.close(resolve));
+    const port =
+      typeof probed === "object" && probed !== null ? probed.port : 0;
+    const url = `http://app.invalid:${String(port)}/`;
     const { guard } = await guardWith({ urls: { [url]: ["127.0.0.1"] } });
 
     const response = await viaGuard(guard, url);
