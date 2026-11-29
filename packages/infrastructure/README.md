@@ -96,13 +96,13 @@ Opening a database runs in one immediate transaction:
 pnpm --filter @velltric/infrastructure exec playwright-core install chromium --only-shell
 ```
 
-It goes to Playwright's per-user location (`~/.cache/ms-playwright` on Linux, `%LOCALAPPDATA%\ms-playwright` on Windows). Without it, opening a session fails with `BrowserUnavailableError`, whose message gives this command. The daemon never downloads anything.
+It goes to Playwright's per-user location (`~/.cache/ms-playwright` on Linux, `%LOCALAPPDATA%\ms-playwright` on Windows). Without it, opening a session fails with `BrowserUnavailableError`, whose message gives this command. Chromium always runs with its sandbox; where the system cannot provide it, opening a session fails with `BrowserUnavailableError` explaining it, and the browser never runs without the sandbox. The daemon never downloads anything.
 
 `PlaywrightBrowser.open` starts, for each session:
 
 - a `NetworkGuard` on `127.0.0.1`, port chosen by the system;
 - a headless Chromium process with its sandbox enabled and a temporary profile that Playwright deletes on close, its proxy set to the guard with loopback not exempted, QUIC disabled and WebRTC kept to the proxy;
-- one browser context with service workers blocked, downloads refused and no permission granted, and one tab; any other page is closed as it opens;
+- one browser context with service workers blocked, shared workers disabled, downloads refused and no permission granted, and one tab; any other page is closed as it opens;
 - a request check on every request of the page, its frames and its workers: a request that `gate.covers` refuses is aborted and counted;
 - a redirect check: every response is held (Chrome DevTools Protocol `Fetch`, response stage) until a redirect's `Location` is checked with `gate.covers`; one outside the scope is refused before the browser follows it, even inside TLS;
 - a WebSocket check: a WebSocket that `gate.covers` refuses is closed before it connects; an allowed one connects from the browser, through the guard.
@@ -131,7 +131,7 @@ A navigation waits for the `load` event, 30 seconds at most. The adapter reports
   - the role and private-network checks of the database.
 - **Adapter tests:** the URL parser, the identifier sources and the host resolver (`localhost` through the system resolver; failures and timeouts through an injected lookup).
 - **Network guard:** raw HTTP and `CONNECT` clients against a site on `127.0.0.1`: allowed and refused requests and tunnels, a name that exists only in the gate's answer (the guard never resolves it), address fallback, unreachable addresses and closing.
-- **Browser:** Playwright's Chromium behind `SessionManager`, an in-memory database and a site on `127.0.0.1`, covering subresources, `fetch` and WebSocket outside the scope, redirects to another origin, outside the prefix and to the metadata address, a redirect within the scope, a name pinned to its checked address, a resolution that turns to an always-denied address, revocation, a timeout and two projects kept apart. With a scripted gate, each barrier is tested on its own: the request check with the network allowing everything, the guard on loopback with Playwright's own loopback forcing turned off, redirects of a `fetch`, a frame, a worker and the page held as inside TLS, WebSockets outside the prefix and to a refused origin, a popup closed before it can act, an unreachable address reported as a failure, and refusal headers sent by a site ignored. These tests need the browser installed.
+- **Browser:** Playwright's Chromium behind `SessionManager`, an in-memory database and a site on `127.0.0.1`, covering subresources, `fetch` and WebSocket outside the scope, redirects to another origin, outside the prefix and to the metadata address, a redirect within the scope, a name pinned to its checked address, a resolution that turns to an always-denied address, revocation, a timeout and two projects kept apart. With a scripted gate, each barrier is tested on its own: the request check with the network allowing everything, the guard on loopback with Playwright's own loopback forcing turned off, redirects of a `fetch`, a frame, a worker and the page held as inside TLS, WebSockets outside the prefix and to a refused origin, a popup closed before it can act, an unreachable address reported as a failure, refusal headers sent by a site ignored, and no shared workers offered to pages. The classification of launch failures (missing browser, unavailable sandbox) is tested on its own. These tests need the browser installed.
 - **Clean-up.** File databases live in a temporary directory per test. Every connection a test opens, including opens expected to fail, is registered and closed in `afterEach`, before the directory is removed.
 
 ## Provisional choices
@@ -149,7 +149,6 @@ A navigation waits for the `load` event, 30 seconds at most. The adapter reports
 - The database is not designed for several processes writing the same file at once.
 - A foreign database at schema version 3 with tables of the same names is not detected: it is used as its own. At versions 1 and 2, only the exact Velltric schema is upgraded.
 - The host resolver cannot cancel a slow system lookup; after the timeout its answer is ignored.
-- Redirect hops of shared workers are not held: they run outside the tab's DevTools session. Their first request is still checked.
 - A tunnel or connection already open stays open after its grant is revoked, until the browser closes it or the session ends.
-- The Chromium sandbox must be available. On Linux distributions that restrict unprivileged user namespaces, Chromium may refuse to start; the session then fails to open instead of running without the sandbox.
+- The Chromium sandbox must be available. On Linux distributions that restrict unprivileged user namespaces, sessions cannot open until Chromium is allowed to use them.
 - Only Linux has been exercised locally. Windows is validated by CI.

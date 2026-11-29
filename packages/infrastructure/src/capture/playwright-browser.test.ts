@@ -1,5 +1,6 @@
 import {
   type BrowserSession,
+  BrowserUnavailableError,
   type HostResolver,
   type ScopeGate,
   NavigationBlockedError,
@@ -20,7 +21,7 @@ import { RandomUuidV7ProjectIdSource } from "../workspace/random-uuid-v7-project
 import { RandomUuidV7ScopeGrantIdSource } from "../workspace/random-uuid-v7-scope-grant-id-source.js";
 import { SqliteWorkspaceDatabase } from "../workspace/sqlite-workspace-database.js";
 import { WhatwgUrlParser } from "../workspace/whatwg-url-parser.js";
-import { PlaywrightBrowser } from "./playwright-browser.js";
+import { launchFailure, PlaywrightBrowser } from "./playwright-browser.js";
 import { RandomUuidV7SessionIdSource } from "./random-uuid-v7-session-id-source.js";
 
 // These tests start Playwright's Chromium, which must be installed (see the
@@ -68,6 +69,9 @@ const noisy = (other: string) => `<!doctype html><title>t</title>
     try { new WebSocket("${other.replace("http", "ws")}/app/ws"); } catch {}
   }, 10);
 </script>`;
+
+const sharedWorker = `<!doctype html><title>t</title>
+<script>fetch("/app/shared-" + typeof SharedWorker).catch(() => {});</script>`;
 
 const popup = `<!doctype html><title>t</title>
 <script>window.open("/app/popup-content");</script>`;
@@ -129,6 +133,7 @@ async function site(other = "http://127.0.0.1:9"): Promise<{
       "/app/sockets": sockets(origin, other),
       "/app/popup": popup,
       "/app/noisy": noisy(other),
+      "/app/shared": sharedWorker,
       "/app/popup-content": popupContent,
     };
     response.writeHead(200, { "content-type": "text/html" });
@@ -546,4 +551,55 @@ describe("PlaywrightBrowser, each barrier on its own", () => {
 
     expect(outcome).toMatchObject({ kind: "failed" });
   }, 60_000);
+
+  it("offers pages no shared workers", async () => {
+    const target = await site();
+    const session = await browserWith({
+      network: () => true,
+      covered: () => true,
+    });
+
+    await session.navigate(`${target.origin}/app/shared`);
+    for (
+      let wait = 0;
+      wait < 20 && !target.hits.some((hit) => hit.startsWith("/app/shared-"));
+      wait += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+
+    expect(target.hits).toContain("/app/shared-undefined");
+  }, 60_000);
+});
+
+describe("launchFailure", () => {
+  it.each([
+    [
+      "a missing browser",
+      "browserType.launch: Executable doesn't exist at /somewhere/chrome-headless-shell",
+      "No browser is installed for Velltric. Install it with: pnpm --filter @velltric/infrastructure exec playwright-core install chromium --only-shell",
+    ],
+    [
+      "an unavailable sandbox",
+      "browserType.launch: Target page, context or browser has been closed\n[pid=1][err] No usable sandbox! If you are running on Ubuntu 23.10+",
+      "The browser's sandbox is not available on this system",
+    ],
+  ])(
+    "explains %s without the browser's own output",
+    (_description, message, expected) => {
+      const failure = launchFailure(new Error(message));
+
+      expect(failure).toBeInstanceOf(BrowserUnavailableError);
+      expect(failure.message).toContain(expected);
+      expect(failure.message).not.toContain("/somewhere");
+      expect(failure.message).not.toContain("pid=");
+    },
+  );
+
+  it("returns any other failure as it is", () => {
+    const other = new Error("something else");
+
+    expect(launchFailure(other)).toBe(other);
+    expect(launchFailure("text")).toBeInstanceOf(Error);
+  });
 });

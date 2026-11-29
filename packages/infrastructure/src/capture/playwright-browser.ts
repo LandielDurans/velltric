@@ -27,12 +27,14 @@ export const defaultNavigationTimeout = 30_000;
 export const browserInstallCommand =
   "pnpm --filter @velltric/infrastructure exec playwright-core install chromium --only-shell";
 
-// Chromium flags: no QUIC, which a proxy cannot carry, and no WebRTC traffic
-// outside the proxy.
+// Chromium flags: no QUIC, which a proxy cannot carry, no WebRTC traffic
+// outside the proxy, and no shared workers, whose redirects run outside the
+// tab where they are checked.
 const launchArguments = [
   "--disable-quic",
   "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
   "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+  "--disable-shared-workers",
 ];
 
 const denialReasons: ReadonlySet<string> = new Set<ScopeDenialReason>([
@@ -90,16 +92,7 @@ export class PlaywrightBrowser implements Browser {
       });
     } catch (error) {
       await guard.close();
-      if (
-        error instanceof Error &&
-        /Executable doesn't exist/i.test(error.message)
-      ) {
-        throw new BrowserUnavailableError(
-          `No browser is installed for Velltric. Install it with: ${browserInstallCommand}`,
-          { cause: error },
-        );
-      }
-      throw error;
+      throw launchFailure(error);
     }
 
     const stop = async (): Promise<void> => {
@@ -350,6 +343,34 @@ class PlaywrightSession implements BrowserSession {
   close(): Promise<void> {
     return this.#stop();
   }
+}
+
+/**
+ * The error to report when Chromium does not start: a missing browser or an
+ * unavailable sandbox becomes `BrowserUnavailableError` with what to do; any
+ * other failure is returned as it is. The browser never runs without its
+ * sandbox.
+ */
+export function launchFailure(error: unknown): Error {
+  const message = error instanceof Error ? error.message : "";
+
+  if (/Executable doesn't exist/i.test(message)) {
+    return new BrowserUnavailableError(
+      `No browser is installed for Velltric. Install it with: ${browserInstallCommand}`,
+      { cause: error },
+    );
+  }
+
+  if (/No usable sandbox/i.test(message)) {
+    return new BrowserUnavailableError(
+      "The browser's sandbox is not available on this system, and Velltric never runs a browser without it. On Linux, allow unprivileged user namespaces for Chromium (for example through an AppArmor profile) and try again.",
+      { cause: error },
+    );
+  }
+
+  return error instanceof Error
+    ? error
+    : new Error("The browser could not be started.", { cause: error });
 }
 
 /** `host:port` of a URL as the browser asks the guard for it. */
