@@ -1,0 +1,77 @@
+# @velltric/mcp
+
+The Velltric MCP adapter. An MCP host (an IDE or a coding agent) starts it as a local process; it serves one connection over STDIO and exposes the daemon's project operations as tools. It talks to the daemon only through `@velltric/client`, contains no business rules, and never starts the daemon.
+
+It uses the official MCP TypeScript SDK, version 2 (`@modelcontextprotocol/server`), which serves both the 2025 protocol revisions (`initialize`) and the 2026-07-28 revision.
+
+## Register it in an MCP host
+
+Build the workspace and start the daemon first:
+
+```sh
+pnpm run build
+node apps/daemon/dist/main.js
+```
+
+Then register this command in the host, with absolute paths:
+
+```json
+{
+  "mcpServers": {
+    "velltric": {
+      "command": "node",
+      "args": ["/path/to/velltric/apps/mcp/dist/main.js"]
+    }
+  }
+}
+```
+
+Add `"--data-dir", "<path>"` to `args`, or set `VELLTRIC_DATA_DIR`, to use another data directory; the rules are the same as for the daemon and the CLI.
+
+The adapter reads `daemon.json` again at every tool call, so the daemon can restart (with a new port and token) without restarting the adapter.
+
+## Tools
+
+| Tool                      | Input              | Structured result                 | Annotations                                    |
+| ------------------------- | ------------------ | --------------------------------- | ---------------------------------------------- |
+| `velltric_status`         | none               | `{ status, instanceId, version }` | read-only                                      |
+| `velltric_project_create` | `{ name: string }` | `{ id, name }`                    | not read-only, not destructive, not idempotent |
+| `velltric_project_list`   | none               | `{ projects: [{ id, name }] }`    | read-only                                      |
+| `velltric_project_get`    | `{ id: string }`   | `{ id, name }`                    | read-only                                      |
+
+Each result carries the API body as `structuredContent`, validated by the output schema from `@velltric/contracts`, and the same JSON as a text block.
+
+## Errors
+
+Every business failure is a tool error (`isError: true`), never a protocol error, so the model can read it:
+
+| Failure                                      | Text                                                                                |
+| -------------------------------------------- | ----------------------------------------------------------------------------------- |
+| The API answered an error                    | `<message> (<code>)`, for example `The project does not exist. (project_not_found)` |
+| No daemon is running                         | The data directory and how to start the daemon                                      |
+| The recorded daemon is unreachable           | The same hint                                                                       |
+| The API answered outside the contract        | A constant message                                                                  |
+| Anything else                                | `The tool failed unexpectedly.`                                                     |
+| Arguments that do not match the input schema | The SDK's validation message; the daemon is not called                              |
+
+The token never appears in a result or an error.
+
+## Output streams
+
+stdout carries only MCP messages. The adapter writes one start line to stderr, and a short line if a protocol error occurs.
+
+## Tests
+
+- **In memory:** the official client is connected to the server in both protocol eras. Covered: the tool list, schemas and annotations, every success, every failure and argument validation.
+- **Process tests:** the built daemon and the built adapter run over STDIO. Covered:
+  - every tool against the real API;
+  - a daemon restart between two calls;
+  - a missing daemon;
+  - a raw JSON-RPC exchange showing that stdout carries only protocol messages.
+
+## Limitations
+
+- Only the four project tools exist; references, sessions, navigation, scans, jobs, blueprints and evidence come later.
+- No resources, prompts, sampling or elicitation; no HTTP or remote MCP.
+- The start hint assumes the workspace layout (`apps/daemon/dist/main.js` next to `apps/mcp`).
+- The packages are not published; the `velltric-mcp` binary is declared for a future installation.
