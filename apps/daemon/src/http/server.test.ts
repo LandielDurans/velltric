@@ -1,5 +1,10 @@
 import {
+  type Browser,
+  BrowserUnavailableError,
   type HostResolver,
+  type NavigationOutcome,
+  SessionId,
+  SessionManager,
   type Project,
   ProjectId,
   type ProjectIdSource,
@@ -63,6 +68,77 @@ function idsInOrder(...values: string[]): ProjectIdSource {
   };
 }
 
+/** What the scripted browser of the session routes answers. */
+const browserScript: {
+  outcome: (url: string) => NavigationOutcome;
+  unavailable: boolean;
+  calls: string[];
+} = {
+  outcome: (url) => ({
+    kind: "loaded",
+    url,
+    status: 200,
+    redirects: [],
+    blockedRequests: 0,
+  }),
+  unavailable: false,
+  calls: [],
+};
+
+afterEach(() => {
+  browserScript.outcome = (url) => ({
+    kind: "loaded",
+    url,
+    status: 200,
+    redirects: [],
+    blockedRequests: 0,
+  });
+  browserScript.unavailable = false;
+  browserScript.calls = [];
+});
+
+const scriptedBrowser: Browser = {
+  open: () => {
+    if (browserScript.unavailable) {
+      return Promise.reject(
+        new BrowserUnavailableError("No browser is installed for Velltric."),
+      );
+    }
+    return Promise.resolve({
+      navigate: (url) => {
+        browserScript.calls.push(`navigate ${url}`);
+        return Promise.resolve(browserScript.outcome(url));
+      },
+      clear: () => Promise.resolve(),
+      close: () => {
+        browserScript.calls.push("close");
+        return Promise.resolve();
+      },
+    });
+  },
+};
+
+let sessionCounter = 0;
+
+function sessionManagerFor(database: SqliteWorkspaceDatabase): SessionManager {
+  return new SessionManager({
+    projectStore: database.projects,
+    scopeGrantStore: database.scopeGrants,
+    urlParser: new WhatwgUrlParser(),
+    hostResolver: fakeDns,
+    browser: scriptedBrowser,
+    clock: { now: () => 0 },
+    sessionIdSource: {
+      nextSessionId: () => {
+        sessionCounter += 1;
+        return SessionId.from(
+          `01890000-0000-7000-9000-${String(sessionCounter).padStart(12, "0")}`,
+        );
+      },
+    },
+  });
+}
+
 function serverWith(
   options: {
     projectStore?: ProjectStore;
@@ -81,6 +157,7 @@ function serverWith(
     scopeGrantStore: database.scopeGrants,
     scopeGrantIdSource: new RandomUuidV7ScopeGrantIdSource(),
     hostResolver: fakeDns,
+    sessionManager: sessionManagerFor(database),
     token,
     adminToken,
     instanceId: "instance-under-test",
@@ -297,6 +374,7 @@ describe("failures detected before routing", () => {
       scopeGrantStore: database.scopeGrants,
       scopeGrantIdSource: new RandomUuidV7ScopeGrantIdSource(),
       hostResolver: fakeDns,
+      sessionManager: sessionManagerFor(database),
       token,
       adminToken,
       instanceId: "instance-under-test",
@@ -1043,5 +1121,188 @@ describe("scope", () => {
     expect(errorOf(invalid.body).code).toBe("invalid_scope_grant_id");
     expect(missing.statusCode).toBe(404);
     expect(errorOf(missing.body).code).toBe("project_not_found");
+  });
+});
+
+describe("sessions", () => {
+  async function withGrantedProject(): Promise<{
+    server: FastifyInstance;
+    projectId: string;
+  }> {
+    const server = serverWith();
+    const created = await server.inject({
+      method: "POST",
+      url: "/api/v1/projects",
+      headers: authorized,
+      payload: { name: "Checkout" },
+    });
+    const projectId = created.json<{ id: string }>().id;
+    await server.inject({
+      method: "POST",
+      url: `/api/v1/projects/${projectId}/scope/grants`,
+      headers: asAdmin,
+      payload: { origin: "https://app.example", pathPrefix: "/app" },
+    });
+    return { server, projectId };
+  }
+
+  const open = (server: FastifyInstance, projectId: string) =>
+    server.inject({
+      method: "POST",
+      url: `/api/v1/projects/${projectId}/sessions`,
+      headers: authorized,
+    });
+
+  const navigate = (server: FastifyInstance, sessionId: string, url: string) =>
+    server.inject({
+      method: "POST",
+      url: `/api/v1/sessions/${sessionId}/navigate`,
+      headers: authorized,
+      payload: { url },
+    });
+
+  it("opens, lists, navigates and closes a session with the ordinary token", async () => {
+    const { server, projectId } = await withGrantedProject();
+
+    const opened = await open(server, projectId);
+    const session = opened.json<{ id: string }>();
+    const listed = await server.inject({
+      url: `/api/v1/projects/${projectId}/sessions`,
+      headers: authorized,
+    });
+    const navigated = await navigate(
+      server,
+      session.id,
+      "https://app.example/app/x?token=secret",
+    );
+    const closed = await server.inject({
+      method: "DELETE",
+      url: `/api/v1/sessions/${session.id}`,
+      headers: authorized,
+    });
+
+    expect(opened.statusCode).toBe(201);
+    expect(opened.json()).toStrictEqual({
+      id: session.id,
+      projectId,
+      state: "open",
+    });
+    expect(listed.json()).toStrictEqual({ sessions: [opened.json()] });
+    expect(navigated.statusCode).toBe(200);
+    expect(navigated.json()).toStrictEqual({
+      url: "https://app.example/app/x",
+      status: 200,
+      redirected: false,
+      blockedRequests: 0,
+    });
+    expect(closed.statusCode).toBe(204);
+    expect(browserScript.calls.at(-1)).toBe("close");
+  });
+
+  it("answers 422 with the reason for a URL outside the scope, without echoing it", async () => {
+    const { server, projectId } = await withGrantedProject();
+    const session = (await open(server, projectId)).json<{ id: string }>();
+
+    const response = await navigate(
+      server,
+      session.id,
+      "https://app.example/admin-secret-path",
+    );
+
+    expect(response.statusCode).toBe(422);
+    expect(response.json()).toMatchObject({
+      error: {
+        code: "navigation_blocked",
+        details: { reason: "no_matching_grant" },
+      },
+    });
+    expect(response.body).not.toContain("admin-secret-path");
+    expect(browserScript.calls).toStrictEqual([]);
+  });
+
+  it("answers 502 when the page cannot be loaded", async () => {
+    const { server, projectId } = await withGrantedProject();
+    const session = (await open(server, projectId)).json<{ id: string }>();
+    browserScript.outcome = () => ({ kind: "failed", blockedRequests: 0 });
+
+    const response = await navigate(
+      server,
+      session.id,
+      "https://app.example/app",
+    );
+
+    expect(response.statusCode).toBe(502);
+    expect(errorOf(response.body).code).toBe("navigation_failed");
+  });
+
+  it("answers 503 when no browser is installed", async () => {
+    const { server, projectId } = await withGrantedProject();
+    browserScript.unavailable = true;
+
+    const response = await open(server, projectId);
+
+    expect(response.statusCode).toBe(503);
+    expect(errorOf(response.body).code).toBe("browser_unavailable");
+  });
+
+  it("answers 409 beyond the session limit", async () => {
+    const { server, projectId } = await withGrantedProject();
+    for (let index = 0; index < 4; index += 1) {
+      expect((await open(server, projectId)).statusCode).toBe(201);
+    }
+
+    const response = await open(server, projectId);
+
+    expect(response.statusCode).toBe(409);
+    expect(errorOf(response.body).code).toBe("session_limit_reached");
+  });
+
+  it("answers 404 for unknown sessions and projects, and 400 for invalid identifiers", async () => {
+    const { server } = await withGrantedProject();
+    const unknown = "01890000-0000-7000-9000-0000000000ff";
+
+    const responses = [
+      await navigate(server, unknown, "https://app.example/app"),
+      await server.inject({
+        method: "DELETE",
+        url: `/api/v1/sessions/${unknown}`,
+        headers: authorized,
+      }),
+      await open(server, secondId),
+      await navigate(server, "not-a-session", "https://app.example/app"),
+    ];
+
+    expect(
+      responses.map((response) => [
+        response.statusCode,
+        errorOf(response.body).code,
+      ]),
+    ).toStrictEqual([
+      [404, "session_not_found"],
+      [404, "session_not_found"],
+      [404, "project_not_found"],
+      [400, "invalid_session_id"],
+    ]);
+  });
+
+  it("requires a token and a valid navigate body", async () => {
+    const { server, projectId } = await withGrantedProject();
+    const session = (await open(server, projectId)).json<{ id: string }>();
+
+    const unauthenticated = await server.inject({
+      method: "POST",
+      url: `/api/v1/projects/${projectId}/sessions`,
+      headers: { host },
+    });
+    const invalid = await server.inject({
+      method: "POST",
+      url: `/api/v1/sessions/${session.id}/navigate`,
+      headers: authorized,
+      payload: { url: "https://app.example/app", wait: true },
+    });
+
+    expect(unauthenticated.statusCode).toBe(401);
+    expect(invalid.statusCode).toBe(400);
+    expect(errorOf(invalid.body).code).toBe("invalid_request");
   });
 });
