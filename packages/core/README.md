@@ -143,6 +143,19 @@ A session is an isolated browser, with one tab, for one project. `SessionManager
 
 Workspace offers the two functions the gate needs: `matchScope`, the grants covering a URL without resolution, and `checkScopeConnection`, the decision for a tunnel to a host and port, where a grant of an `http` or `https` origin with that host and port counts and the path prefix does not.
 
+## Capture: snapshots and sanitized evidence
+
+`SessionManager.capture` observes the page loaded in a session as it is, in the session's call queue, and stores a `Snapshot` (page URL without query string, viewport, time, completeness, limitations) with up to three `Evidence` records: `screenshot` (PNG), `dom` (HTML) and `css`.
+
+- The page must still be covered by the scope (`CaptureNotInScopeError` otherwise); nothing is stored then.
+- The `Browser` port's `capture` collects a `RawCapture` without running code in the page; it is untrusted and is sanitized here before anything is stored.
+- `sanitizeDocument` rebuilds HTML from the structured document. It removes comments, the content of scripts, `noscript` and text areas, inline event handlers, `nonce`, `integrity` and `srcdoc`, script sources, `base` targets, the sources of frames and objects, SVG animation values, and input values other than buttons. It empties attributes and `meta` contents whose names suggest a secret, sanitizes URLs (credentials, query string and fragment removed; `javascript:`, `data:`, `blob:` and similar replaced), sanitizes `style` as CSS, escapes everything it writes, and drops elements and attributes whose names HTML cannot carry. It reports frames and canvases, which the evidence does not show.
+- `sanitizeCss` removes comments, writes escaped letters plainly, and sanitizes `url(...)`, `@import` and `image-set()` targets, replacing any written with escapes; an unterminated one ends the text. Inside a `style` element, every `<` is written as `\3c `, since SVG and MathML read style content as markup.
+- `redactSecrets` replaces e-mail addresses, JSON Web Tokens, runs of 32 or more hexadecimal digits, and runs of 32 or more base64 characters mixing digits and both letter cases with `[redacted]`. It is a heuristic.
+- Each sanitization step is a single forward scan or a pattern without backtracking, and the document is serialized without recursion; tests sanitize several megabytes of hostile input, and a 100 000-level document, in well under a second each. Raw HTML or CSS over four times its evidence limit is not sanitized at all, and the page must be in scope both before and after collection.
+- Evidence over its size limit (20 MB screenshot, 10 MB HTML or CSS) is not stored and makes the snapshot partial. Content is published to the `ArtifactStore` (by SHA-256) before the `SnapshotStore` records the snapshot and its evidence.
+- `listSnapshots` (newest first, at most 100), `getSnapshot`, `getEvidence` and `readEvidence` read them back; `readEvidence` returns content that callers must present as untrusted data.
+
 ## Provisional choices
 
 These are internal modeling choices made to keep the slice usable. They are not public contracts and may change when the related decisions are taken.

@@ -8,9 +8,27 @@ import {
   type ScopeDecision,
   ScopeOrigin,
 } from "../../workspace/index.js";
-import type { SessionId } from "../domain/session-id.js";
-import type { Browser, BrowserSession, ScopeGate } from "./browser.js";
 import {
+  documentSize,
+  encodeUtf8,
+  sanitizeCss,
+  sanitizeDocument,
+  sanitizeUrl,
+} from "../domain/sanitize.js";
+import type { SessionId } from "../domain/session-id.js";
+import {
+  type CaptureLimitation,
+  type Evidence,
+  type EvidenceKind,
+  evidenceMediaTypes,
+  evidenceSizeLimits,
+  type Snapshot,
+} from "../domain/snapshot.js";
+import type { ArtifactStore } from "./artifact-store.js";
+import type { Browser, BrowserSession, ScopeGate } from "./browser.js";
+import type { CaptureIdSource } from "./capture-id-source.js";
+import {
+  CaptureNotInScopeError,
   NavigationBlockedError,
   NavigationFailedError,
   SessionLimitReachedError,
@@ -18,6 +36,24 @@ import {
 } from "./capture-errors.js";
 import type { Clock } from "./clock.js";
 import type { SessionIdSource } from "./session-id-source.js";
+import type { SnapshotStore } from "./snapshot-store.js";
+
+/** Raw content above this many times its evidence limit is not sanitized. */
+const rawSizeFactor = 4;
+
+/**
+ * The UTF-8 bytes of a text, or `undefined` when they would exceed `limit`:
+ * a text longer than the limit in UTF-16 units is longer in UTF-8 too, so it
+ * is never encoded.
+ */
+function encodedWithin(
+  text: string | undefined,
+  limit: number,
+): Uint8Array | undefined {
+  return text === undefined || text.length > limit
+    ? undefined
+    : encodeUtf8(text);
+}
 
 /** At most this many sessions are open at once. */
 export const sessionLimit = 4;
@@ -29,6 +65,15 @@ export interface SessionManagerPorts extends CheckScopePorts {
   readonly browser: Browser;
   readonly sessionIdSource: SessionIdSource;
   readonly clock: Clock;
+  readonly artifactStore: ArtifactStore;
+  readonly snapshotStore: SnapshotStore;
+  readonly captureIdSource: CaptureIdSource;
+}
+
+/** A stored capture: the snapshot and the evidence that was kept. */
+export interface CaptureResult {
+  readonly snapshot: Snapshot;
+  readonly evidence: readonly Evidence[];
 }
 
 /** An open session as callers see it. */
@@ -176,6 +221,101 @@ export class SessionManager {
         redirected: outcome.redirects.length > 0,
         blockedRequests: outcome.blockedRequests,
       };
+    });
+  }
+
+  /**
+   * Captures the page loaded in the session as a snapshot with sanitized
+   * evidence: the screenshot, the main document as HTML and its style sheets
+   * as CSS. The page must still be covered by the scope, or
+   * `CaptureNotInScopeError` is raised and nothing is stored. Evidence above
+   * its size limit is not stored and makes the snapshot partial. Content is
+   * published before the snapshot that refers to it.
+   */
+  async capture(sessionId: SessionId): Promise<CaptureResult> {
+    const entry = this.#entry(sessionId);
+
+    return this.#serialized(entry, async () => {
+      const inScope = (url: string) =>
+        matchScope(this.#ports, { projectId: entry.projectId, url }).matched;
+
+      // Checked before collecting, so nothing is read from a page outside the
+      // scope, and again after, in case the page moved meanwhile.
+      if (!inScope(entry.browserSession.url())) {
+        throw new CaptureNotInScopeError();
+      }
+      const raw = await entry.browserSession.capture();
+      if (!inScope(raw.url)) {
+        throw new CaptureNotInScopeError();
+      }
+
+      const limitations = new Set<CaptureLimitation>(raw.limitations);
+      // Raw content far beyond its limit is not even sanitized: a page must
+      // not be able to exhaust the daemon's memory or time.
+      const document =
+        documentSize(raw.document) > rawSizeFactor * evidenceSizeLimits.dom
+          ? undefined
+          : sanitizeDocument(raw.document);
+      if (document?.hasFrames === true) {
+        limitations.add("frames_not_captured");
+      }
+      if (document?.hasCanvas === true) {
+        limitations.add("canvas_not_captured");
+      }
+      const rawCss = raw.styleSheets.reduce(
+        (total, sheet) => total + sheet.text.length,
+        0,
+      );
+      const css =
+        rawCss > rawSizeFactor * evidenceSizeLimits.css
+          ? undefined
+          : raw.styleSheets
+              .map(
+                (sheet) =>
+                  `/* source: ${sanitizeUrl(sheet.sourceUrl).replace(/\*\//g, "* /")} */\n${sanitizeCss(sheet.text)}\n`,
+              )
+              .join("\n");
+
+      const contents: [EvidenceKind, Uint8Array | undefined][] = [
+        ["screenshot", raw.screenshot],
+        ["dom", encodedWithin(document?.html, evidenceSizeLimits.dom)],
+        ["css", encodedWithin(css, evidenceSizeLimits.css)],
+      ];
+      const snapshotId = this.#ports.captureIdSource.nextSnapshotId();
+      const evidence: Evidence[] = [];
+      let complete = true;
+
+      for (const [kind, bytes] of contents) {
+        if (bytes === undefined || bytes.length > evidenceSizeLimits[kind]) {
+          limitations.add(`${kind}_too_large`);
+          complete = false;
+          continue;
+        }
+
+        const stored = await this.#ports.artifactStore.publish(bytes);
+        evidence.push({
+          id: this.#ports.captureIdSource.nextEvidenceId(),
+          snapshotId,
+          projectId: entry.projectId,
+          kind,
+          mediaType: evidenceMediaTypes[kind],
+          byteSize: stored.byteSize,
+          sha256: stored.sha256,
+        });
+      }
+
+      const snapshot: Snapshot = {
+        id: snapshotId,
+        projectId: entry.projectId,
+        url: this.#withoutQuery(raw.url),
+        viewport: raw.viewport,
+        capturedAt: new Date(this.#ports.clock.now()).toISOString(),
+        complete,
+        limitations: [...limitations].toSorted(),
+      };
+      this.#ports.snapshotStore.addSnapshot(snapshot, evidence);
+
+      return { snapshot, evidence };
     });
   }
 

@@ -33,12 +33,13 @@ The rules live in `@velltric/client/node`, shared with local clients. The first 
 
 Relative values of the option or the variable are resolved against the current directory. Other platforms are refused, even with an explicit directory. On Windows without `LOCALAPPDATA`, an explicit directory is required.
 
-| File                | Content                                         |
-| ------------------- | ----------------------------------------------- |
-| `velltric.db`       | SQLite project store                            |
-| `daemon.json`       | State of the running daemon                     |
-| `daemon-admin.json` | Admin token of the running daemon               |
-| `daemon.lock`       | Single-instance lock: `{ "pid", "instanceId" }` |
+| File                | Content                                                                  |
+| ------------------- | ------------------------------------------------------------------------ |
+| `velltric.db`       | SQLite project store                                                     |
+| `daemon.json`       | State of the running daemon                                              |
+| `daemon-admin.json` | Admin token of the running daemon                                        |
+| `artifacts/`        | Evidence content, stored by SHA-256 (`sha256/<two hex digits>/<digest>`) |
+| `daemon.lock`       | Single-instance lock: `{ "pid", "instanceId" }`                          |
 
 ## State file
 
@@ -82,24 +83,31 @@ The request and response shapes are defined in `@velltric/contracts`, shared wit
 
 Base URL: `http://127.0.0.1:<port>/api/v1` (or `localhost:<port>`).
 
-| Method   | Path                                  | Authentication  | Success                                                                                                                                                         |
-| -------- | ------------------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET`    | `/health`                             | None            | `200 { "status": "ok", "instanceId": string, "version": string }`                                                                                               |
-| `POST`   | `/projects`                           | Bearer          | `201 { "id": string, "name": string }`, body `{ "name": string }`                                                                                               |
-| `GET`    | `/projects`                           | Bearer          | `200 { "projects": [{ "id", "name" }] }`, unordered, not paginated                                                                                              |
-| `GET`    | `/projects/:id`                       | Bearer          | `200 { "id": string, "name": string }`                                                                                                                          |
-| `POST`   | `/projects/:id/references`            | Bearer          | `201 { "id", "projectId", "role", "url" }`, body `{ "url": string, "role": "primary" \| "complementary" }`                                                      |
-| `GET`    | `/projects/:id/references`            | Bearer          | `200 { "references": [...] }`, only that project's references, unordered, not paginated                                                                         |
-| `POST`   | `/projects/:id/scope/grants`          | Admin bearer    | `201 { "id", "projectId", "origin", "pathPrefix", "allowPrivateNetwork" }`, body `{ "origin": string, "pathPrefix"?: string, "allowPrivateNetwork"?: boolean }` |
-| `GET`    | `/projects/:id/scope/grants`          | Bearer or admin | `200 { "grants": [...] }`, only that project's grants, unordered, not paginated                                                                                 |
-| `DELETE` | `/projects/:id/scope/grants/:grantId` | Admin bearer    | `204`, no body                                                                                                                                                  |
-| `POST`   | `/projects/:id/sessions`              | Bearer or admin | `201 { "id", "projectId", "state": "open" }`, no body                                                                                                           |
-| `GET`    | `/projects/:id/sessions`              | Bearer or admin | `200 { "sessions": [...] }`, the project's open sessions, unordered                                                                                             |
-| `DELETE` | `/sessions/:id`                       | Bearer or admin | `204`, no body                                                                                                                                                  |
-| `POST`   | `/sessions/:id/navigate`              | Bearer or admin | `200 { "url", "status", "redirected", "blockedRequests" }`, body `{ "url": string }`                                                                            |
-| `POST`   | `/projects/:id/scope/check`           | Bearer or admin | `200 { "allowed": true, "reason": "granted", "addresses": [...] }` or `200 { "allowed": false, "reason": string }`, body `{ "url": string }`                    |
+| Method   | Path                                  | Authentication  | Success                                                                                                                                                                                   |
+| -------- | ------------------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`    | `/health`                             | None            | `200 { "status": "ok", "instanceId": string, "version": string }`                                                                                                                         |
+| `POST`   | `/projects`                           | Bearer          | `201 { "id": string, "name": string }`, body `{ "name": string }`                                                                                                                         |
+| `GET`    | `/projects`                           | Bearer          | `200 { "projects": [{ "id", "name" }] }`, unordered, not paginated                                                                                                                        |
+| `GET`    | `/projects/:id`                       | Bearer          | `200 { "id": string, "name": string }`                                                                                                                                                    |
+| `POST`   | `/projects/:id/references`            | Bearer          | `201 { "id", "projectId", "role", "url" }`, body `{ "url": string, "role": "primary" \| "complementary" }`                                                                                |
+| `GET`    | `/projects/:id/references`            | Bearer          | `200 { "references": [...] }`, only that project's references, unordered, not paginated                                                                                                   |
+| `POST`   | `/projects/:id/scope/grants`          | Admin bearer    | `201 { "id", "projectId", "origin", "pathPrefix", "allowPrivateNetwork" }`, body `{ "origin": string, "pathPrefix"?: string, "allowPrivateNetwork"?: boolean }`                           |
+| `GET`    | `/projects/:id/scope/grants`          | Bearer or admin | `200 { "grants": [...] }`, only that project's grants, unordered, not paginated                                                                                                           |
+| `DELETE` | `/projects/:id/scope/grants/:grantId` | Admin bearer    | `204`, no body                                                                                                                                                                            |
+| `POST`   | `/projects/:id/sessions`              | Bearer or admin | `201 { "id", "projectId", "state": "open" }`, no body                                                                                                                                     |
+| `GET`    | `/projects/:id/sessions`              | Bearer or admin | `200 { "sessions": [...] }`, the project's open sessions, unordered                                                                                                                       |
+| `DELETE` | `/sessions/:id`                       | Bearer or admin | `204`, no body                                                                                                                                                                            |
+| `POST`   | `/sessions/:id/navigate`              | Bearer or admin | `200 { "url", "status", "redirected", "blockedRequests" }`, body `{ "url": string }`                                                                                                      |
+| `POST`   | `/sessions/:id/capture`               | Bearer or admin | `201` the snapshot with its evidence metadata                                                                                                                                             |
+| `GET`    | `/projects/:id/snapshots`             | Bearer or admin | `200 { "snapshots": [...] }`, newest first, at most 100                                                                                                                                   |
+| `GET`    | `/snapshots/:id`                      | Bearer or admin | `200` the snapshot with its evidence metadata                                                                                                                                             |
+| `GET`    | `/evidence/:id`                       | Bearer or admin | `200` the evidence metadata                                                                                                                                                               |
+| `GET`    | `/evidence/:id/content`               | Bearer or admin | `200` the sanitized bytes, with their media type, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, a `sandbox` content security policy and `Cache-Control: no-store` |
+| `POST`   | `/projects/:id/scope/check`           | Bearer or admin | `200 { "allowed": true, "reason": "granted", "addresses": [...] }` or `200 { "allowed": false, "reason": string }`, body `{ "url": string }`                                              |
 
 Request bodies must be JSON objects with exactly the listed fields, at most 16 KiB.
+
+A capture stores the page loaded in a session as a snapshot with sanitized evidence (see `@velltric/core` for the sanitization rules and ADR-012). The page must still be in scope. Evidence content is untrusted page data: it is served only as a download, never echoed elsewhere.
 
 A session is a headless Chromium for one project, held in memory: at most four are open, one unused for 15 minutes is closed (checked every minute), and all close when the daemon stops. Navigating accepts the ordinary token, because it stays within the scope the person granted: the URL is checked before loading, every connection of the browser goes through a network guard that applies the project's grants and connects only to checked addresses, every request, redirect and WebSocket of the page is checked against the path prefixes, and the browser runs with its sandbox. Revoking a grant closes at once the connections the project's open sessions hold that the narrower scope no longer allows. The browser must be installed first; see `@velltric/infrastructure`. No page content is returned.
 
@@ -125,10 +133,14 @@ Every failure answers `{ "error": { "code": string, "message": string, "details"
 | 404       | `not_found`                                                                     | Unknown route                                                                                                                                                |
 | 400       | `invalid_session_id`                                                            | A session identifier that is not a canonical UUID version 7                                                                                                  |
 | 404       | `session_not_found`                                                             | No open session with that identifier                                                                                                                         |
+| 404       | `snapshot_not_found`, `evidence_not_found`                                      | No snapshot or evidence with that identifier                                                                                                                 |
+| 400       | `invalid_snapshot_id`, `invalid_evidence_id`                                    | An identifier that is not a canonical UUID version 7                                                                                                         |
+| 422       | `capture_not_in_scope`                                                          | The page loaded in the session is outside the scope; nothing was captured                                                                                    |
 | 409       | `session_limit_reached`                                                         | Four sessions are already open                                                                                                                               |
 | 422       | `navigation_blocked`                                                            | The URL or a redirect hop is outside the scope; `details.reason` gives the scope reason, the URL is never echoed                                             |
 | 502       | `navigation_failed`                                                             | The page could not be loaded: network failure or the 30-second timeout                                                                                       |
 | 503       | `browser_unavailable`                                                           | No browser is installed, or its sandbox is not available; the message says what to do                                                                        |
+| 504       | `capture_timeout`                                                               | Capturing the page took more than 60 seconds; nothing was stored                                                                                             |
 | 404       | `scope_grant_not_found`                                                         | No grant with that identifier in the project                                                                                                                 |
 | 409       | `project_already_exists`                                                        | The identifier is already stored                                                                                                                             |
 | 409       | `primary_reference_exists`                                                      | The project already has a primary reference                                                                                                                  |

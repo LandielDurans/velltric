@@ -5,6 +5,8 @@ import { join } from "node:path";
 
 import { SessionManager } from "@velltric/core";
 import {
+  FileArtifactStore,
+  RandomUuidV7CaptureIdSource,
   NodeDnsHostResolver,
   PlaywrightBrowser,
   RandomUuidV7ProjectIdSource,
@@ -105,6 +107,10 @@ export async function startDaemon(
       database.close();
     });
 
+    const artifactStore = await FileArtifactStore.open(
+      join(dataDirectory, dataFiles.artifacts),
+      options.platform,
+    );
     const urlParser = new WhatwgUrlParser();
     const hostResolver = new NodeDnsHostResolver();
     const sessionManager = new SessionManager({
@@ -115,6 +121,9 @@ export async function startDaemon(
       browser: new PlaywrightBrowser(),
       sessionIdSource: new RandomUuidV7SessionIdSource(),
       clock: { now: () => Date.now() },
+      artifactStore,
+      snapshotStore: database.snapshots,
+      captureIdSource: new RandomUuidV7CaptureIdSource(),
     });
     // Browser sessions end before the store closes, and idle ones are closed
     // every minute.
@@ -142,6 +151,8 @@ export async function startDaemon(
       scopeGrantIdSource: new RandomUuidV7ScopeGrantIdSource(),
       hostResolver,
       sessionManager,
+      snapshotStore: database.snapshots,
+      artifactStore,
       token,
       adminToken,
       instanceId: lock.instanceId,

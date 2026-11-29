@@ -20,6 +20,7 @@ export {
 export type { Clock } from "./application/clock.js";
 export type { SessionIdSource } from "./application/session-id-source.js";
 export {
+  type CaptureResult,
   type NavigationResult,
   SessionManager,
   type SessionManagerPorts,
@@ -52,3 +53,21 @@ export {
   type SanitizedDocument,
   sanitizeUrl,
 } from "./domain/sanitize.js";
+export type { ArtifactStore } from "./application/artifact-store.js";
+export type { CaptureIdSource } from "./application/capture-id-source.js";
+export type { SnapshotStore } from "./application/snapshot-store.js";
+export type { RawCapture } from "./application/browser.js";
+export {
+  CaptureNotInScopeError,
+  CaptureTimeoutError,
+  EvidenceNotFoundError,
+  SnapshotNotFoundError,
+} from "./application/capture-errors.js";
+export {
+  getEvidence,
+  getSnapshot,
+  listSnapshots,
+  readEvidence,
+  snapshotListLimit,
+  type SnapshotWithEvidence,
+} from "./application/evidence-queries.js";
