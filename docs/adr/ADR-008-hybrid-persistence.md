@@ -24,7 +24,7 @@ Decided for the data directory:
 Decided for schema version 2:
 
 - Schema version 2 adds a `STRICT` `project_references` table, with a foreign key to `projects` and a partial unique index that allows one primary reference per project. Foreign keys are enforced.
-- A version 1 database is upgraded to version 2 in the same immediate transaction that checks it; an empty database is created directly at version 2. The refusal rules for newer and foreign databases are unchanged.
+- A version 1 database is upgraded to version 2 in the same immediate transaction that checks it, and only when it holds exactly the version 1 schema and no application identifier; anything else is refused unmodified. An empty database is created directly at version 2. The refusal rules for newer and foreign databases are unchanged.
 
 ## Consequences
 

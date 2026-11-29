@@ -47,7 +47,7 @@ CREATE INDEX project_references_by_project ON project_references (project_id);
 Opening a database runs in one immediate transaction:
 
 - An empty database receives the whole schema and `PRAGMA user_version = 2`.
-- A database at schema version 1 is upgraded to version 2 by adding the references table and its indexes. Its projects are kept.
+- A database at schema version 1 is upgraded to version 2 by adding the references table and its indexes, but only when it holds exactly the version 1 schema (the `projects` table and its primary-key index) and no application identifier; otherwise it is refused as `not_a_project_database`. Its projects are kept.
 - A database at schema version 2 is used as it is and not modified.
 - A database at a higher schema version is refused with `IncompatibleProjectDatabaseError` (`newer_schema_version`).
 - A database at schema version 0 that already holds other objects, at a negative schema version, or with an application identifier is refused with `IncompatibleProjectDatabaseError` (`not_a_project_database`).
@@ -94,5 +94,5 @@ Opening a database runs in one immediate transaction:
 
 - No test fails if the schema preparation is moved out of its transaction. Atomicity rests on the code structure and on a test showing that SQLite rolls back the schema and its version together.
 - The database is not designed for several processes writing the same file at once.
-- A foreign database that already has schema version 1 or 2 and tables with the same names is not detected: it is used as its own.
+- A foreign database at schema version 2 with tables of the same names is not detected: it is used as its own. At version 1, only the exact Velltric schema is upgraded.
 - Only Linux has been exercised locally. Windows is validated by CI.
