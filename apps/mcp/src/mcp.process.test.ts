@@ -146,6 +146,52 @@ describe("velltric-mcp over STDIO against a real daemon", () => {
     }
   }, 60_000);
 
+  it("registers and lists references through the daemon API", async () => {
+    const dataDirectory = join(root, "data");
+    await startDaemon(dataDirectory);
+    const client = await connectAdapter(dataDirectory);
+    const created = await client.callTool({
+      name: "velltric_project_create",
+      arguments: { name: "With references" },
+    });
+    const projectId = (created.structuredContent as { id: string }).id;
+
+    const primary = await client.callTool({
+      name: "velltric_reference_add",
+      arguments: {
+        projectId,
+        url: "https://App.Example.com/home",
+        role: "primary",
+      },
+    });
+    const second = await client.callTool({
+      name: "velltric_reference_add",
+      arguments: { projectId, url: "https://b.example/", role: "primary" },
+    });
+    const invalid = await client.callTool({
+      name: "velltric_reference_add",
+      arguments: { projectId, url: "https://a.example/?token=secret-value" },
+    });
+    const listed = await client.callTool({
+      name: "velltric_reference_list",
+      arguments: { projectId },
+    });
+
+    expect(primary.structuredContent).toMatchObject({
+      projectId,
+      role: "primary",
+      url: "https://app.example.com/home",
+    });
+    expect(second.isError).toBe(true);
+    expect(textOf(second)).toContain("(primary_reference_exists)");
+    expect(invalid.isError).toBe(true);
+    expect(textOf(invalid)).toContain("(invalid_reference_url)");
+    expect(textOf(invalid)).not.toContain("secret-value");
+    expect(listed.structuredContent).toMatchObject({
+      references: [{ role: "primary", url: "https://app.example.com/home" }],
+    });
+  }, 60_000);
+
   it("serves the 2026-07-28 protocol revision over STDIO", async () => {
     const dataDirectory = join(root, "data");
     await startDaemon(dataDirectory);
