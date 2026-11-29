@@ -13,7 +13,12 @@ import { fileURLToPath } from "node:url";
 import { Command, CommanderError } from "commander";
 
 import { exitCodes } from "./exit-codes.js";
-import { type Output, projectLine, statusLine } from "./output.js";
+import {
+  type Output,
+  projectLine,
+  referenceLine,
+  statusLine,
+} from "./output.js";
 
 interface GlobalOptions {
   readonly dataDir?: string;
@@ -142,6 +147,56 @@ export async function runCli(
         const found = await client.getProject(id);
         print(options, found, () => {
           output.out(projectLine(found));
+        });
+      }),
+    );
+
+  const reference = program
+    .command("reference")
+    .description("manage the references of a project (they grant no scope)");
+
+  const addReferenceCommand = reference
+    .command("add")
+    .argument("<projectId>", "project identifier")
+    .argument(
+      "<url>",
+      "entry URL: absolute http or https, no credentials, query or fragment",
+    )
+    .option(
+      "--primary",
+      "register the primary reference instead of a complementary one",
+    )
+    .description(
+      "register a reference; it grants no scope and is not contacted",
+    );
+
+  addReferenceCommand.action(
+    withDaemon(async ({ client }, options, [projectId = "", url = ""]) => {
+      const role =
+        addReferenceCommand.opts<{ primary?: boolean }>().primary === true
+          ? "primary"
+          : "complementary";
+      const added = await client.addReference(projectId, { url, role });
+      print(options, added, () => {
+        output.out(`Added ${referenceLine(added)}`);
+      });
+    }),
+  );
+
+  reference
+    .command("list")
+    .argument("<projectId>", "project identifier")
+    .description("list the references of a project")
+    .action(
+      withDaemon(async ({ client }, options, [projectId = ""]) => {
+        const listed = await client.listReferences(projectId);
+        print(options, listed, () => {
+          if (listed.references.length === 0) {
+            output.out("No references.");
+          }
+          for (const item of listed.references) {
+            output.out(referenceLine(item));
+          }
         });
       }),
     );

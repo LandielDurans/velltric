@@ -10,6 +10,12 @@ import type { Output } from "./output.js";
 import { runCli } from "./program.js";
 
 const project = { id: "01890000-0000-7000-8000-000000000001", name: "Demo" };
+const reference = {
+  id: "01890000-0000-7000-8000-000000000002",
+  projectId: project.id,
+  role: "primary",
+  url: "https://a.example/",
+};
 
 function recorder(): Output & { stdout: string[]; stderr: string[] } {
   const stdout: string[] = [];
@@ -111,6 +117,69 @@ describe("velltric", () => {
     ]);
   });
 
+  it("adds a complementary reference by default and a primary one with --primary", async () => {
+    const bodies: unknown[] = [];
+    const output = recorder();
+    const capture = () =>
+      Promise.resolve({
+        dataDirectory: "/d",
+        port: 1,
+        instanceId: "i",
+        client: new VelltricClient({
+          baseUrl: "http://127.0.0.1:43210/api/v1",
+          token: "secret-token",
+          fetch: (_input, init) => {
+            bodies.push(
+              JSON.parse(typeof init?.body === "string" ? init.body : "null"),
+            );
+            return json(201, reference);
+          },
+        }),
+      });
+
+    const codes = [
+      await runCli(
+        ["reference", "add", project.id, "https://a.example/"],
+        output,
+        capture,
+      ),
+      await runCli(
+        ["reference", "add", "--primary", project.id, "https://a.example/"],
+        output,
+        capture,
+      ),
+    ];
+
+    expect(codes).toStrictEqual([exitCodes.success, exitCodes.success]);
+    expect(bodies).toStrictEqual([
+      { url: "https://a.example/", role: "complementary" },
+      { url: "https://a.example/", role: "primary" },
+    ]);
+    expect(output.stdout[0]).toBe(
+      `Added ${reference.id}  primary  https://a.example/`,
+    );
+  });
+
+  it("lists references, or says there are none", async () => {
+    const output = recorder();
+
+    await runCli(
+      ["reference", "list", project.id],
+      output,
+      connectionWith(() => json(200, { references: [reference] })),
+    );
+    await runCli(
+      ["reference", "list", project.id],
+      output,
+      connectionWith(() => json(200, { references: [] })),
+    );
+
+    expect(output.stdout).toStrictEqual([
+      `${reference.id}  primary  https://a.example/`,
+      "No references.",
+    ]);
+  });
+
   it("passes --data-dir to the connection", async () => {
     let received: string | undefined;
 
@@ -196,6 +265,7 @@ describe("velltric", () => {
     ["an unknown option", ["--nope", "status"]],
     ["no command", []],
     ["a command group without a subcommand", ["project"]],
+    ["reference add without a URL", ["reference", "add", "p"]],
   ])("exits with 2 for %s", async (_description, argv) => {
     const code = await runCli(
       argv,
