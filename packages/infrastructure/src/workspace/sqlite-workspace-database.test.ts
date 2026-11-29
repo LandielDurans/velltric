@@ -621,7 +621,9 @@ describe("SqliteWorkspaceDatabase", () => {
     function grantsWithRow(row: [string, string, string, string, number]) {
       const location = databasePath();
       openDatabase(location).close();
-      const raw = new Database(location);
+      // Tracked, so it is closed even when the insertion throws; Windows
+      // cannot remove a file that is still open.
+      const raw = openRaw(location);
       raw
         .prepare("INSERT INTO projects (id, name) VALUES (?, ?)")
         .run(firstId, "P");
