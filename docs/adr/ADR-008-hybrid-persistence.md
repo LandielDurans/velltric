@@ -32,6 +32,12 @@ Decided for schema version 3:
 - A database at version 1 or 2 is upgraded to version 3 in the same immediate transaction that checks it, and only when it holds exactly the schema this code wrote at that version and no application identifier. The expected schema is built in an in-memory database from the same statements and compared object by object. An empty database is created directly at version 3. The refusal rules for newer and foreign databases are unchanged.
 - A stored grant whose origin or prefix is not a valid, normalized domain value is reported with `StoredScopeGrantIntegrityError`, never skipped.
 
+Decided for evidence (VLT-FND-012):
+
+- Evidence content is stored once, content-addressed by the SHA-256 of its sanitized bytes, under `artifacts/sha256/<first two hex digits>/<digest>` in the data directory, with mode `0o600` under `0o700` directories on Linux. A file is written to a temporary name, synced and renamed, and published before the database rows that refer to it are committed. Temporary files left by an interrupted publication are removed at start; content that no longer matches its digest is refused when read.
+- Schema version 4 adds `STRICT` tables `snapshots` and `evidence`; a composite foreign key keeps every evidence record in its snapshot's project. Versions 1 to 3 are upgraded only when they hold exactly the schema this code wrote at that version.
+- There is no deletion, retention or garbage collection of artifacts yet; disk usage grows with each capture.
+
 ## Consequences
 
 Flexible storage; cross-store consistency and cleanup require design.
