@@ -1,5 +1,7 @@
 import eslint from "@eslint/js";
 import { defineConfig, globalIgnores } from "eslint/config";
+import { builtinModules } from "node:module";
+
 import tseslint from "typescript-eslint";
 
 export default defineConfig(
@@ -127,12 +129,24 @@ export default defineConfig(
             {
               group: [
                 "node:*",
+                ...builtinModules,
                 "better-sqlite3",
                 "@velltric/*",
                 "!@velltric/contracts",
+                "**/node",
+                "**/node/**",
+                "**/apps/**",
+                "**/packages/*/src",
+                "**/packages/*/src/**",
+                "**/core/src/**",
+                "**/infrastructure/src/**",
+                "**/contracts/src/**",
+                "**/client/src/**",
+                "**/daemon/**",
+                "**/cli/**",
               ],
               message:
-                "Browser-compatible code must not use Node.js APIs, native code or Velltric packages other than the contracts.",
+                "Browser-compatible code must not use Node.js APIs, native code, the Node entry of the client or Velltric packages other than the contracts.",
             },
           ],
         },
@@ -144,6 +158,20 @@ export default defineConfig(
         "require",
         "__dirname",
         "__filename",
+      ],
+      "no-restricted-properties": [
+        "error",
+        { object: "globalThis", property: "process" },
+        { object: "globalThis", property: "Buffer" },
+        { object: "globalThis", property: "require" },
+      ],
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "ImportExpression",
+          message:
+            "Dynamic imports are not allowed in browser-compatible code.",
+        },
       ],
     },
   },
