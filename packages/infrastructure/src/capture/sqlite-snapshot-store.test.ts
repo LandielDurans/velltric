@@ -151,6 +151,9 @@ describe("SqliteSnapshotStore on a file, with raw writes", () => {
   });
 
   afterEach(() => {
+    // This hook runs before the file's own, and Windows cannot remove a
+    // database file that a connection still holds open.
+    for (const handle of handles.splice(0)) handle.close();
     rmSync(directory, {
       recursive: true,
       force: true,
