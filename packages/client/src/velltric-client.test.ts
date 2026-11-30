@@ -270,6 +270,90 @@ describe("VelltricClient", () => {
     );
   });
 
+  it("captures, lists and reads snapshots and evidence with encoded identifiers", async () => {
+    const evidence = {
+      id: "e/1",
+      snapshotId: "s/1",
+      projectId: "p/1",
+      kind: "dom",
+      mediaType: "text/html; charset=utf-8",
+      byteSize: 3,
+      sha256: "a".repeat(64),
+    };
+    const snapshot = {
+      id: "s/1",
+      projectId: "p/1",
+      url: "https://a.example/app",
+      viewport: { width: 1280, height: 800 },
+      capturedAt: "2026-11-29T12:00:00.000Z",
+      complete: true,
+      limitations: [],
+      evidence: [evidence],
+    };
+
+    const captured = await serve(201, JSON.stringify(snapshot));
+    expect(await captured.client.capture("x/1")).toStrictEqual(snapshot);
+    expect(captured.requests[0]).toMatchObject({
+      method: "POST",
+      url: "/api/v1/sessions/x%2F1/capture",
+      body: "",
+    });
+
+    const listed = await serve(200, JSON.stringify({ snapshots: [snapshot] }));
+    expect(await listed.client.listSnapshots("p/1")).toStrictEqual({
+      snapshots: [snapshot],
+    });
+    expect(listed.requests[0]?.url).toBe("/api/v1/projects/p%2F1/snapshots");
+
+    const got = await serve(200, JSON.stringify(snapshot));
+    await got.client.getSnapshot("s/1");
+    expect(got.requests[0]?.url).toBe("/api/v1/snapshots/s%2F1");
+
+    const meta = await serve(200, JSON.stringify(evidence));
+    expect(await meta.client.getEvidence("e/1")).toStrictEqual(evidence);
+    expect(meta.requests[0]?.url).toBe("/api/v1/evidence/e%2F1");
+  });
+
+  it("reads evidence content as bytes with its media type, and reports an error body", async () => {
+    const content = await serve(200, "<p>x</p>");
+    const read = await content.client.getEvidenceContent("e/1");
+    expect(new TextDecoder().decode(read.content)).toBe("<p>x</p>");
+    expect(read.mediaType).toBe("application/json");
+    expect(content.requests[0]?.url).toBe("/api/v1/evidence/e%2F1/content");
+
+    const missing = await serve(
+      404,
+      JSON.stringify({ error: { code: "evidence_not_found", message: "No." } }),
+    );
+    const error = await failureOf(missing.client.getEvidenceContent("e"));
+    expect(error).toBeInstanceOf(VelltricApiError);
+    expect(error).toHaveProperty("code", "evidence_not_found");
+
+    const broken = await serve(500, "not json");
+    expect(
+      await failureOf(broken.client.getEvidenceContent("e")),
+    ).toBeInstanceOf(InvalidResponseError);
+  });
+
+  it("refuses a snapshot with an evidence digest that is not one", async () => {
+    const { client } = await serve(
+      200,
+      JSON.stringify({
+        id: "e",
+        snapshotId: "s",
+        projectId: "p",
+        kind: "dom",
+        mediaType: "text/html",
+        byteSize: 1,
+        sha256: "../etc/passwd",
+      }),
+    );
+
+    expect(await failureOf(client.getEvidence("e"))).toBeInstanceOf(
+      InvalidResponseError,
+    );
+  });
+
   it("refuses a revocation answered with anything but 204", async () => {
     const { client } = await serve(200, JSON.stringify({ revoked: true }));
 

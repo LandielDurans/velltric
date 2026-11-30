@@ -29,6 +29,10 @@ The package declares a `velltric` binary for a future installation. The packages
 | `velltric session list <projectId>`                                                            | Lists the open sessions of the project                                                             |
 | `velltric session navigate <sessionId> <url>`                                                  | Loads a URL within the granted scope and prints the final URL, the status and the blocked requests |
 | `velltric session close <sessionId>`                                                           | Closes a session                                                                                   |
+| `velltric capture <sessionId>`                                                                 | Captures the page loaded in a session and prints the snapshot with its evidence                    |
+| `velltric snapshot list <projectId>`                                                           | Lists the newest snapshots as `<id> <time> <url> complete                                          | partial` |
+| `velltric snapshot get <snapshotId>`                                                           | Shows a snapshot, its evidence and its limitations                                                 |
+| `velltric evidence get <evidenceId> --output <file>`                                           | Writes the sanitized content to a new file; it never prints it and never replaces a file           |
 
 Global options:
 

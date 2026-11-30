@@ -2,7 +2,9 @@ import {
   type Browser,
   type BrowserSession,
   BrowserUnavailableError,
+  desktopViewport,
   type NavigationOutcome,
+  type RawCapture,
   type ScopeDenialReason,
   type ScopeGate,
 } from "@velltric/core";
@@ -14,6 +16,7 @@ import {
   type Response,
 } from "playwright-core";
 
+import { collectPage } from "./cdp-capture.js";
 import {
   blockedHeader,
   NetworkGuard,
@@ -112,6 +115,8 @@ export class PlaywrightBrowser implements Browser {
 
     try {
       const context = await browser.newContext({
+        viewport: { ...desktopViewport },
+        deviceScaleFactor: 1,
         serviceWorkers: "block",
         acceptDownloads: false,
         permissions: [],
@@ -377,6 +382,23 @@ class PlaywrightSession implements BrowserSession {
     if (open.some((url) => !this.#gate.covers(url))) {
       await this.clear();
     }
+  }
+
+  /**
+   * Collects the page through its own DevTools session, which is detached
+   * afterwards; nothing runs in the page.
+   */
+  async capture(): Promise<RawCapture> {
+    const session = await this.#page.context().newCDPSession(this.#page);
+    try {
+      return await collectPage(session, this.#page.url());
+    } finally {
+      await session.detach().catch(() => undefined);
+    }
+  }
+
+  url(): string {
+    return this.#page.url();
   }
 
   async clear(): Promise<void> {

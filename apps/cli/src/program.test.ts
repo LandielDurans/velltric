@@ -3,6 +3,10 @@ import {
   DaemonNotRunningError,
   type LocalDaemonConnection,
 } from "@velltric/client/node";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { exitCodes } from "./exit-codes.js";
@@ -523,6 +527,127 @@ describe("velltric session", () => {
     expect(output.stderr).toStrictEqual([
       "The navigation was blocked. (navigation_blocked: no_matching_grant)",
     ]);
+  });
+});
+
+describe("velltric capture, snapshot and evidence", () => {
+  const evidence = {
+    id: "01890000-0000-7000-a000-000000000002",
+    snapshotId: "01890000-0000-7000-a000-000000000001",
+    projectId: project.id,
+    kind: "dom",
+    mediaType: "text/html; charset=utf-8",
+    byteSize: 12,
+    sha256: "a".repeat(64),
+  };
+  const snapshot = {
+    id: "01890000-0000-7000-a000-000000000001",
+    projectId: project.id,
+    url: "https://app.example/app",
+    viewport: { width: 1280, height: 800 },
+    capturedAt: "2026-11-29T12:00:00.000Z",
+    complete: false,
+    limitations: ["css_too_large", "frames_not_captured"],
+    evidence: [evidence],
+  };
+
+  it("captures, lists and shows snapshots", async () => {
+    const output = recorder();
+    const sent: Sent[] = [];
+    const run = (argv: string[], status: number, body: unknown) =>
+      runCli(argv, output, recording(sent, "secret-token", status, body));
+
+    const codes = [
+      await run(["capture", "s1"], 201, snapshot),
+      await run(["snapshot", "list", project.id], 200, {
+        snapshots: [snapshot],
+      }),
+      await run(["snapshot", "list", project.id], 200, { snapshots: [] }),
+      await run(["snapshot", "get", snapshot.id], 200, snapshot),
+    ];
+
+    expect(codes).toStrictEqual(Array(4).fill(exitCodes.success));
+    expect(
+      sent.map((request) => `${request.method} ${request.url}`),
+    ).toStrictEqual([
+      "POST http://127.0.0.1:43210/api/v1/sessions/s1/capture",
+      `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/snapshots`,
+      `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/snapshots`,
+      `GET http://127.0.0.1:43210/api/v1/snapshots/${snapshot.id}`,
+    ]);
+    const line = `${snapshot.id}  2026-11-29T12:00:00.000Z  https://app.example/app  partial`;
+    const details = [
+      `  ${evidence.id}  dom  12 bytes`,
+      "  limitations: css_too_large, frames_not_captured",
+    ];
+    expect(output.stdout).toStrictEqual([
+      `Captured snapshot ${line}`,
+      ...details,
+      line,
+      "No snapshots.",
+      line,
+      ...details,
+    ]);
+  });
+
+  it("writes evidence content to a new file only, never to the terminal", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "velltric-cli-evidence-"));
+    try {
+      const file = join(directory, "page.html");
+      const output = recorder();
+      const connect = () =>
+        Promise.resolve({
+          dataDirectory: "/d",
+          port: 1,
+          instanceId: "i",
+          client: new VelltricClient({
+            baseUrl: "http://127.0.0.1:43210/api/v1",
+            token: "secret-token",
+            fetch: (input) => {
+              const url = input instanceof Request ? input.url : String(input);
+              return url.endsWith("/content")
+                ? Promise.resolve(
+                    new Response("<p>page</p>", {
+                      status: 200,
+                      headers: { "content-type": "text/html; charset=utf-8" },
+                    }),
+                  )
+                : json(200, evidence);
+            },
+          }),
+        });
+
+      const first = await runCli(
+        ["evidence", "get", evidence.id, "--output", file],
+        output,
+        connect,
+      );
+      const again = await runCli(
+        ["evidence", "get", evidence.id, "--output", file],
+        output,
+        connect,
+      );
+      const missing = await runCli(
+        ["evidence", "get", evidence.id],
+        recorder(),
+        connect,
+      );
+
+      expect(first).toBe(exitCodes.success);
+      expect(readFileSync(file, "utf8")).toBe("<p>page</p>");
+      expect(output.stdout).toStrictEqual([
+        `Wrote 11 bytes of dom evidence to ${file}.`,
+      ]);
+      expect(again).toBe(exitCodes.failure);
+      expect(output.stderr).toStrictEqual([
+        "The output file already exists; choose another path.",
+      ]);
+      expect(readFileSync(file, "utf8")).toBe("<p>page</p>");
+      expect(missing).toBe(exitCodes.usage);
+      expect(output.stdout.join("\n")).not.toContain("<p>page</p>");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
 

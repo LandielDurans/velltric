@@ -24,6 +24,11 @@ Decided for references:
 - The core does not parse URL text: a `UrlParser` port splits it into parts, and the domain applies the rules to them. The infrastructure uses the WHATWG URL parser, so normalization also includes its rewriting: punycode hosts, normalized IPv4 forms, resolved dot segments, backslashes as slashes, removed tabs and newlines, and percent-encoded non-ASCII paths. A trailing dot in a host is kept, so `example.com.` and `example.com` are different URLs; authorized scope (ADR-012) must take this into account.
 - Registering a reference grants no scope and never contacts the URL.
 
+Decided for snapshots and evidence (VLT-FND-012):
+
+- Snapshot and evidence identifiers follow the project identifier rules: canonical lowercase UUID version 7, supplied through a port.
+- A snapshot belongs to a project and records its page URL (without credentials, query string or fragment), viewport, capture time (ISO 8601, UTC), completeness and a list of known limitations. An evidence record belongs to one snapshot and its project, has a kind (`screenshot`, `dom` or `css`) with a fixed media type, a byte size and the SHA-256 of its content, which is its storage identity. Many records may refer to identical content.
+
 ## Consequences
 
 Balances integrity and evolution; schema and revision handling required.

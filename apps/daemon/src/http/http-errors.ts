@@ -1,4 +1,8 @@
 import {
+  CaptureNotInScopeError,
+  CaptureTimeoutError,
+  EvidenceNotFoundError,
+  SnapshotNotFoundError,
   BrowserUnavailableError,
   CaptureValidationError,
   NavigationBlockedError,
@@ -73,6 +77,22 @@ export function mapError(error: unknown): MappedError {
 
   if (error instanceof CaptureValidationError) {
     return mapped(400, error.code, error.message);
+  }
+
+  if (error instanceof SnapshotNotFoundError) {
+    return mapped(404, "snapshot_not_found", error.message);
+  }
+
+  if (error instanceof EvidenceNotFoundError) {
+    return mapped(404, "evidence_not_found", error.message);
+  }
+
+  if (error instanceof CaptureNotInScopeError) {
+    return mapped(422, "capture_not_in_scope", error.message);
+  }
+
+  if (error instanceof CaptureTimeoutError) {
+    return mapped(504, "capture_timeout", error.message);
   }
 
   if (error instanceof SessionNotFoundError) {

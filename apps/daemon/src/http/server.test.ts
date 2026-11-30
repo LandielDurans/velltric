@@ -1,6 +1,10 @@
 import {
+  type ArtifactStore,
   type Browser,
   BrowserUnavailableError,
+  CaptureTimeoutError,
+  evidencePolicy,
+  type RawCapture,
   type HostResolver,
   type NavigationOutcome,
   SessionId,
@@ -11,12 +15,14 @@ import {
   type ProjectStore,
 } from "@velltric/core";
 import {
+  RandomUuidV7CaptureIdSource,
   RandomUuidV7ReferenceIdSource,
   RandomUuidV7ScopeGrantIdSource,
   SqliteWorkspaceDatabase,
   StoredProjectIntegrityError,
   WhatwgUrlParser,
 } from "@velltric/infrastructure";
+import { createHash } from "node:crypto";
 import { connect } from "node:net";
 
 import type { FastifyInstance } from "fastify";
@@ -74,6 +80,7 @@ const browserScript: {
   unavailable: boolean;
   calls: string[];
   onRevalidate: () => Promise<void>;
+  capture: (url: string) => Promise<RawCapture>;
 } = {
   outcome: (url) => ({
     kind: "loaded",
@@ -85,7 +92,48 @@ const browserScript: {
   unavailable: false,
   calls: [],
   onRevalidate: () => Promise.resolve(),
+  capture: (url) => Promise.resolve(rawCapture(url)),
 };
+
+/** A page with a secret in its markup, as the browser would report it. */
+function rawCapture(url: string): RawCapture {
+  return {
+    url,
+    viewport: { width: 1280, height: 800 },
+    document: {
+      kind: "document",
+      children: [
+        {
+          kind: "element",
+          name: "P",
+          attributes: [["onclick", "steal('page-secret')"]],
+          children: [{ kind: "text", value: "Hello" }],
+        },
+      ],
+    },
+    styleSheets: [{ sourceUrl: `${url}?k=css-secret`, text: "p{color:red}" }],
+    screenshot: Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    limitations: [],
+  };
+}
+
+/** Artifacts in memory, under their real SHA-256. */
+function memoryArtifacts(): ArtifactStore {
+  const stored = new Map<string, Uint8Array>();
+  return {
+    publish: (bytes) => {
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      stored.set(sha256, bytes);
+      return Promise.resolve({ sha256, byteSize: bytes.length });
+    },
+    read: (sha256) => {
+      const bytes = stored.get(sha256);
+      return bytes === undefined
+        ? Promise.reject(new Error("missing"))
+        : Promise.resolve(bytes);
+    },
+  };
+}
 
 afterEach(() => {
   browserScript.outcome = (url) => ({
@@ -98,6 +146,7 @@ afterEach(() => {
   browserScript.unavailable = false;
   browserScript.calls = [];
   browserScript.onRevalidate = () => Promise.resolve();
+  browserScript.capture = (url) => Promise.resolve(rawCapture(url));
 });
 
 const scriptedBrowser: Browser = {
@@ -107,8 +156,12 @@ const scriptedBrowser: Browser = {
         new BrowserUnavailableError("No browser is installed for Velltric."),
       );
     }
+    let current = "about:blank";
     return Promise.resolve({
+      capture: () => browserScript.capture(current),
+      url: () => current,
       navigate: (url) => {
+        current = url;
         browserScript.calls.push(`navigate ${url}`);
         return Promise.resolve(browserScript.outcome(url));
       },
@@ -127,8 +180,14 @@ const scriptedBrowser: Browser = {
 
 let sessionCounter = 0;
 
-function sessionManagerFor(database: SqliteWorkspaceDatabase): SessionManager {
+function sessionManagerFor(
+  database: SqliteWorkspaceDatabase,
+  artifactStore: ArtifactStore,
+): SessionManager {
   return new SessionManager({
+    artifactStore,
+    snapshotStore: database.snapshots,
+    captureIdSource: new RandomUuidV7CaptureIdSource(),
     projectStore: database.projects,
     scopeGrantStore: database.scopeGrants,
     urlParser: new WhatwgUrlParser(),
@@ -153,6 +212,7 @@ function serverWith(
   } = {},
 ): FastifyInstance {
   const database = SqliteWorkspaceDatabase.open(":memory:");
+  const artifacts = memoryArtifacts();
   openHandles.push(database);
 
   const server = buildServer({
@@ -164,7 +224,9 @@ function serverWith(
     scopeGrantStore: database.scopeGrants,
     scopeGrantIdSource: new RandomUuidV7ScopeGrantIdSource(),
     hostResolver: fakeDns,
-    sessionManager: sessionManagerFor(database),
+    sessionManager: sessionManagerFor(database, artifacts),
+    snapshotStore: database.snapshots,
+    artifactStore: artifacts,
     token,
     adminToken,
     instanceId: "instance-under-test",
@@ -371,6 +433,7 @@ describe("failures detected before routing", () => {
 
   it("refuses every request while the bound port is unknown", async () => {
     const database = SqliteWorkspaceDatabase.open(":memory:");
+    const artifacts = memoryArtifacts();
     openHandles.push(database);
     const server = buildServer({
       projectStore: database.projects,
@@ -381,7 +444,9 @@ describe("failures detected before routing", () => {
       scopeGrantStore: database.scopeGrants,
       scopeGrantIdSource: new RandomUuidV7ScopeGrantIdSource(),
       hostResolver: fakeDns,
-      sessionManager: sessionManagerFor(database),
+      sessionManager: sessionManagerFor(database, artifacts),
+      snapshotStore: database.snapshots,
+      artifactStore: artifacts,
       token,
       adminToken,
       instanceId: "instance-under-test",
@@ -1345,5 +1410,196 @@ describe("sessions", () => {
     expect(unauthenticated.statusCode).toBe(401);
     expect(invalid.statusCode).toBe(400);
     expect(errorOf(invalid.body).code).toBe("invalid_request");
+  });
+});
+
+describe("captures and evidence", () => {
+  async function opened(): Promise<{
+    server: FastifyInstance;
+    projectId: string;
+    sessionId: string;
+  }> {
+    const server = serverWith();
+    const projectId = (
+      await server.inject({
+        method: "POST",
+        url: "/api/v1/projects",
+        headers: authorized,
+        payload: { name: "Checkout" },
+      })
+    ).json<{ id: string }>().id;
+    await server.inject({
+      method: "POST",
+      url: `/api/v1/projects/${projectId}/scope/grants`,
+      headers: asAdmin,
+      payload: { origin: "https://app.example", pathPrefix: "/app" },
+    });
+    const sessionId = (
+      await server.inject({
+        method: "POST",
+        url: `/api/v1/projects/${projectId}/sessions`,
+        headers: authorized,
+      })
+    ).json<{ id: string }>().id;
+    await server.inject({
+      method: "POST",
+      url: `/api/v1/sessions/${sessionId}/navigate`,
+      headers: authorized,
+      payload: { url: "https://app.example/app/home?token=query-secret" },
+    });
+    return { server, projectId, sessionId };
+  }
+
+  const capture = (server: FastifyInstance, sessionId: string) =>
+    server.inject({
+      method: "POST",
+      url: `/api/v1/sessions/${sessionId}/capture`,
+      headers: authorized,
+    });
+
+  interface SnapshotJson {
+    id: string;
+    evidence: { id: string; kind: string; sha256: string; byteSize: number }[];
+  }
+
+  it("captures a snapshot and serves it, its list, its evidence and the evidence content", async () => {
+    const { server, projectId, sessionId } = await opened();
+
+    const captured = await capture(server, sessionId);
+    const snapshot = captured.json<SnapshotJson>();
+    const listed = await server.inject({
+      url: `/api/v1/projects/${projectId}/snapshots`,
+      headers: authorized,
+    });
+    const got = await server.inject({
+      url: `/api/v1/snapshots/${snapshot.id}`,
+      headers: authorized,
+    });
+    const dom = snapshot.evidence.find((item) => item.kind === "dom");
+    const metadata = await server.inject({
+      url: `/api/v1/evidence/${dom?.id ?? ""}`,
+      headers: authorized,
+    });
+    const content = await server.inject({
+      url: `/api/v1/evidence/${dom?.id ?? ""}/content`,
+      headers: authorized,
+    });
+
+    expect(captured.statusCode).toBe(201);
+    expect(captured.json()).toMatchObject({
+      projectId,
+      url: "https://app.example/app/home",
+      viewport: { width: 1280, height: 800 },
+      capturedAt: "1970-01-01T00:00:00.000Z",
+      complete: true,
+      limitations: [],
+    });
+    expect(snapshot.evidence.map((item) => item.kind)).toStrictEqual([
+      "screenshot",
+      "dom",
+      "css",
+    ]);
+    expect(listed.json()).toStrictEqual({ snapshots: [captured.json()] });
+    expect(got.json()).toStrictEqual(captured.json());
+    expect(metadata.json()).toMatchObject({
+      id: dom?.id,
+      snapshotId: snapshot.id,
+      kind: "dom",
+      mediaType: "text/html; charset=utf-8",
+    });
+    expect(content.statusCode).toBe(200);
+    expect(content.body).toBe(`${evidencePolicy}<p>Hello</p>`);
+    expect(content.headers).toMatchObject({
+      "content-type": "text/html; charset=utf-8",
+      "content-disposition": `attachment; filename="${dom?.id ?? ""}.html"`,
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
+      "cache-control": "no-store",
+    });
+    expect(captured.body + content.body).not.toContain("secret");
+  });
+
+  it("serves the screenshot as PNG bytes", async () => {
+    const { server, sessionId } = await opened();
+    const snapshot = (await capture(server, sessionId)).json<SnapshotJson>();
+    const screenshot = snapshot.evidence.find(
+      (item) => item.kind === "screenshot",
+    );
+
+    const content = await server.inject({
+      url: `/api/v1/evidence/${screenshot?.id ?? ""}/content`,
+      headers: authorized,
+    });
+
+    expect(content.headers["content-type"]).toBe("image/png");
+    expect([...content.rawPayload]).toStrictEqual([
+      137, 80, 78, 71, 13, 10, 26, 10,
+    ]);
+  });
+
+  it("answers 422 when the page left the scope and 504 when the capture times out", async () => {
+    const { server, sessionId } = await opened();
+
+    browserScript.capture = () =>
+      Promise.resolve(rawCapture("https://app.example/admin"));
+    const outside = await capture(server, sessionId);
+    browserScript.capture = () => Promise.reject(new CaptureTimeoutError());
+    const slow = await capture(server, sessionId);
+
+    expect(outside.statusCode).toBe(422);
+    expect(errorOf(outside.body).code).toBe("capture_not_in_scope");
+    expect(outside.body).not.toContain("admin");
+    expect(slow.statusCode).toBe(504);
+    expect(errorOf(slow.body).code).toBe("capture_timeout");
+  });
+
+  it("answers 404 and 400 for unknown and invalid identifiers", async () => {
+    const { server } = await opened();
+    const unknown = "01890000-0000-7000-a000-0000000000ff";
+
+    const responses = await Promise.all(
+      [
+        `/api/v1/snapshots/${unknown}`,
+        `/api/v1/evidence/${unknown}`,
+        `/api/v1/evidence/${unknown}/content`,
+        "/api/v1/snapshots/not-an-id",
+        "/api/v1/evidence/not-an-id/content",
+        `/api/v1/projects/${secondId}/snapshots`,
+      ].map((url) => server.inject({ url, headers: authorized })),
+    );
+
+    expect(
+      responses.map((response) => [
+        response.statusCode,
+        errorOf(response.body).code,
+      ]),
+    ).toStrictEqual([
+      [404, "snapshot_not_found"],
+      [404, "evidence_not_found"],
+      [404, "evidence_not_found"],
+      [400, "invalid_snapshot_id"],
+      [400, "invalid_evidence_id"],
+      [404, "project_not_found"],
+    ]);
+  });
+
+  it("requires a token for every capture and evidence route", async () => {
+    const { server, sessionId } = await opened();
+
+    const responses = await Promise.all([
+      server.inject({
+        method: "POST",
+        url: `/api/v1/sessions/${sessionId}/capture`,
+        headers: { host },
+      }),
+      server.inject({
+        url: `/api/v1/evidence/${firstId}/content`,
+        headers: { host },
+      }),
+    ]);
+
+    expect(responses.map((response) => response.statusCode)).toStrictEqual([
+      401, 401,
+    ]);
   });
 });

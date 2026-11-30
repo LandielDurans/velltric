@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 
+import { SqliteSnapshotStore } from "../capture/sqlite-snapshot-store.js";
 import { SqliteProjectStore } from "./sqlite-project-store.js";
 import { SqliteReferenceStore } from "./sqlite-reference-store.js";
 import { SqliteScopeGrantStore } from "./sqlite-scope-grant-store.js";
@@ -18,6 +19,7 @@ export class SqliteWorkspaceDatabase {
   readonly projects: SqliteProjectStore;
   readonly references: SqliteReferenceStore;
   readonly scopeGrants: SqliteScopeGrantStore;
+  readonly snapshots: SqliteSnapshotStore;
 
   private constructor(database: Database.Database) {
     this.#database = database;
@@ -25,6 +27,7 @@ export class SqliteWorkspaceDatabase {
     const urlParser = new WhatwgUrlParser();
     this.references = new SqliteReferenceStore(database, urlParser);
     this.scopeGrants = new SqliteScopeGrantStore(database, urlParser);
+    this.snapshots = new SqliteSnapshotStore(database);
   }
 
   /**

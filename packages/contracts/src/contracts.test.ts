@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   addReferenceRequest,
+  evidenceBody,
+  snapshotBody,
+  snapshotListBody,
   checkScopeRequest,
   daemonAdminStateSchema,
   grantScopeRequest,
@@ -279,6 +282,64 @@ describe("session contract", () => {
       { ...navigation, blockedRequests: -1 },
     ],
     ["a fractional status", navigationBody, { ...navigation, status: 200.5 }],
+  ])("rejects %s", (_description, schema, value) => {
+    expect(schema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe("snapshot contract", () => {
+  const evidence = {
+    id: "e",
+    snapshotId: "s",
+    projectId: "p",
+    kind: "dom",
+    mediaType: "text/html; charset=utf-8",
+    byteSize: 10,
+    sha256: "a".repeat(64),
+  };
+  const snapshot = {
+    id: "s",
+    projectId: "p",
+    url: "https://a.example/app",
+    viewport: { width: 1280, height: 800 },
+    capturedAt: "2026-11-29T12:00:00.000Z",
+    complete: true,
+    limitations: ["frames_not_captured"],
+    evidence: [evidence],
+  };
+
+  it("accepts the documented shapes", () => {
+    expect(evidenceBody.safeParse(evidence).success).toBe(true);
+    expect(snapshotBody.safeParse(snapshot).success).toBe(true);
+    expect(snapshotListBody.safeParse({ snapshots: [snapshot] }).success).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    ["evidence of another kind", evidenceBody, { ...evidence, kind: "html" }],
+    [
+      "a digest in uppercase",
+      evidenceBody,
+      { ...evidence, sha256: "A".repeat(64) },
+    ],
+    ["a short digest", evidenceBody, { ...evidence, sha256: "a".repeat(63) }],
+    ["evidence with content", evidenceBody, { ...evidence, content: "<p>" }],
+    [
+      "an unknown limitation",
+      snapshotBody,
+      { ...snapshot, limitations: ["maybe"] },
+    ],
+    [
+      "a time that is not ISO 8601",
+      snapshotBody,
+      { ...snapshot, capturedAt: "today" },
+    ],
+    [
+      "a zero viewport",
+      snapshotBody,
+      { ...snapshot, viewport: { width: 0, height: 800 } },
+    ],
   ])("rejects %s", (_description, schema, value) => {
     expect(schema.safeParse(value).success).toBe(false);
   });

@@ -3,6 +3,7 @@ import type {
   ProjectBody,
   ReferenceBody,
   NavigationBody,
+  SnapshotBody,
   ScopeDecisionBody,
   ScopeGrantBody,
   SessionBody,
@@ -69,4 +70,22 @@ export function navigationLine(navigation: NavigationBody): string {
       ? "no request blocked"
       : `${String(navigation.blockedRequests)} ${navigation.blockedRequests === 1 ? "request" : "requests"} outside the scope blocked`;
   return `Loaded ${navigation.url} (${status}${redirected}); ${blocked}.`;
+}
+
+/** A snapshot on one line: identifier, time, URL and completeness. */
+export function snapshotLine(snapshot: SnapshotBody): string {
+  return `${snapshot.id}  ${snapshot.capturedAt}  ${snapshot.url}  ${snapshot.complete ? "complete" : "partial"}`;
+}
+
+/** A snapshot with one line per evidence record and its limitations. */
+export function snapshotLines(snapshot: SnapshotBody): string[] {
+  return [
+    snapshotLine(snapshot),
+    ...snapshot.evidence.map(
+      (item) => `  ${item.id}  ${item.kind}  ${String(item.byteSize)} bytes`,
+    ),
+    ...(snapshot.limitations.length === 0
+      ? []
+      : [`  limitations: ${snapshot.limitations.join(", ")}`]),
+  ];
 }

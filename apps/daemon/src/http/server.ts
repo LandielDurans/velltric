@@ -22,8 +22,18 @@ import {
   ScopeGrantId,
   type ScopeGrantIdSource,
   type ScopeGrantStore,
+  type ArtifactStore,
+  type Evidence,
+  EvidenceId,
+  getEvidence,
+  getSnapshot,
+  listSnapshots,
+  readEvidence,
   SessionId,
   type SessionManager,
+  type Snapshot,
+  SnapshotId,
+  type SnapshotStore,
   type SessionView,
   type UrlParser,
 } from "@velltric/core";
@@ -48,6 +58,11 @@ import {
   type SessionBody,
   sessionBody,
   sessionListBody,
+  type EvidenceBody,
+  evidenceBody,
+  type SnapshotBody,
+  snapshotBody,
+  snapshotListBody,
 } from "@velltric/contracts";
 import type { IncomingHttpHeaders } from "node:http";
 import type { Socket } from "node:net";
@@ -66,6 +81,8 @@ export interface ServerDependencies {
   readonly scopeGrantIdSource: ScopeGrantIdSource;
   readonly hostResolver: HostResolver;
   readonly sessionManager: SessionManager;
+  readonly snapshotStore: SnapshotStore;
+  readonly artifactStore: ArtifactStore;
   /** Bearer token required by every route except health. */
   readonly token: string;
   /**
@@ -401,10 +418,120 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
       },
     );
 
+    // Captures and their evidence. Content is sanitized page data, served as
+    // a download that a browser will neither sniff nor render.
+    projects.post<{ Params: { id: string } }>(
+      "/api/v1/sessions/:id/capture",
+      async (request, reply) => {
+        const { snapshot, evidence } =
+          await dependencies.sessionManager.capture(
+            SessionId.from(request.params.id),
+          );
+        return reply.code(201).send(toSnapshotBody(snapshot, evidence));
+      },
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/snapshots",
+      (request, reply) =>
+        reply.send(
+          snapshotListBody.parse({
+            snapshots: listSnapshots(
+              {
+                projectStore: dependencies.projectStore,
+                snapshotStore: dependencies.snapshotStore,
+              },
+              ProjectId.from(request.params.id),
+            ).map(({ snapshot, evidence }) =>
+              toSnapshotBody(snapshot, evidence),
+            ),
+          }),
+        ),
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/snapshots/:id",
+      (request, reply) => {
+        const { snapshot, evidence } = getSnapshot(
+          { snapshotStore: dependencies.snapshotStore },
+          SnapshotId.from(request.params.id),
+        );
+        return reply.send(toSnapshotBody(snapshot, evidence));
+      },
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/evidence/:id",
+      (request, reply) =>
+        reply.send(
+          toEvidenceBody(
+            getEvidence(
+              { snapshotStore: dependencies.snapshotStore },
+              EvidenceId.from(request.params.id),
+            ),
+          ),
+        ),
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/evidence/:id/content",
+      async (request, reply) => {
+        const { evidence, content } = await readEvidence(
+          {
+            snapshotStore: dependencies.snapshotStore,
+            artifactStore: dependencies.artifactStore,
+          },
+          EvidenceId.from(request.params.id),
+        );
+        const extension = { screenshot: "png", dom: "html", css: "css" }[
+          evidence.kind
+        ];
+
+        return reply
+          .header("content-type", evidence.mediaType)
+          .header(
+            "content-disposition",
+            `attachment; filename="${evidence.id.value}.${extension}"`,
+          )
+          .header("x-content-type-options", "nosniff")
+          .header("content-security-policy", "default-src 'none'; sandbox")
+          .header("cache-control", "no-store")
+          .send(Buffer.from(content));
+      },
+    );
+
     registered();
   });
 
   return server;
+}
+
+function toEvidenceBody(evidence: Evidence): EvidenceBody {
+  return evidenceBody.parse({
+    id: evidence.id.value,
+    snapshotId: evidence.snapshotId.value,
+    projectId: evidence.projectId.value,
+    kind: evidence.kind,
+    mediaType: evidence.mediaType,
+    byteSize: evidence.byteSize,
+    sha256: evidence.sha256,
+  });
+}
+
+function toSnapshotBody(
+  snapshot: Snapshot,
+  evidence: readonly Evidence[],
+): SnapshotBody {
+  return snapshotBody.parse({
+    id: snapshot.id.value,
+    projectId: snapshot.projectId.value,
+    url: snapshot.url,
+    viewport: { ...snapshot.viewport },
+    capturedAt: snapshot.capturedAt,
+    complete: snapshot.complete,
+    limitations: [...snapshot.limitations],
+    evidence: evidence.map(toEvidenceBody),
+  });
 }
 
 function toSessionBody(session: SessionView): SessionBody {

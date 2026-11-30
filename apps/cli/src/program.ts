@@ -9,6 +9,7 @@ import {
   DaemonNotRunningError,
   type LocalDaemonConnection,
 } from "@velltric/client/node";
+import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 import { Command, CommanderError } from "commander";
@@ -22,6 +23,8 @@ import {
   scopeGrantLine,
   navigationLine,
   sessionLine,
+  snapshotLine,
+  snapshotLines,
   statusLine,
 } from "./output.js";
 import { processTerminal, type Terminal } from "./terminal.js";
@@ -452,6 +455,103 @@ export async function runCli(
         });
       }),
     );
+
+  program
+    .command("capture")
+    .argument("<sessionId>", "session identifier")
+    .description(
+      "capture the page loaded in a session: screenshot, sanitized HTML and CSS",
+    )
+    .action(
+      withDaemon(async ({ client }, options, [sessionId = ""]) => {
+        const snapshot = await client.capture(sessionId);
+        print(options, snapshot, () => {
+          const [first = "", ...rest] = snapshotLines(snapshot);
+          output.out(`Captured snapshot ${first}`);
+          for (const line of rest) {
+            output.out(line);
+          }
+        });
+      }),
+    );
+
+  const snapshot = program
+    .command("snapshot")
+    .description("read captured snapshots");
+
+  snapshot
+    .command("list")
+    .argument("<projectId>", "project identifier")
+    .description("list the newest snapshots of a project")
+    .action(
+      withDaemon(async ({ client }, options, [projectId = ""]) => {
+        const listed = await client.listSnapshots(projectId);
+        print(options, listed, () => {
+          if (listed.snapshots.length === 0) {
+            output.out("No snapshots.");
+          }
+          for (const item of listed.snapshots) {
+            output.out(snapshotLine(item));
+          }
+        });
+      }),
+    );
+
+  snapshot
+    .command("get")
+    .argument("<snapshotId>", "snapshot identifier")
+    .description("show a snapshot and its evidence")
+    .action(
+      withDaemon(async ({ client }, options, [snapshotId = ""]) => {
+        const found = await client.getSnapshot(snapshotId);
+        print(options, found, () => {
+          for (const line of snapshotLines(found)) {
+            output.out(line);
+          }
+        });
+      }),
+    );
+
+  const evidence = program
+    .command("evidence")
+    .description("read captured evidence");
+
+  const evidenceGet = evidence
+    .command("get")
+    .argument("<evidenceId>", "evidence identifier")
+    .requiredOption(
+      "--output <file>",
+      "file to write the content to; it must not exist yet",
+    )
+    .description(
+      "write the sanitized content of an evidence record to a new file",
+    );
+
+  evidenceGet.action(
+    withDaemon(async ({ client }, options, [evidenceId = ""]) => {
+      const file = evidenceGet.opts<{ output: string }>().output;
+      const metadata = await client.getEvidence(evidenceId);
+      const { content } = await client.getEvidenceContent(evidenceId);
+
+      // Page content never goes to the terminal, and a file is never replaced.
+      try {
+        await writeFile(file, content, { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        throw new Error(
+          error instanceof Error && "code" in error && error.code === "EEXIST"
+            ? "The output file already exists; choose another path."
+            : "The output file could not be written.",
+          { cause: error },
+        );
+      }
+
+      print(options, metadata, () => {
+        output.out(
+          `Wrote ${String(content.length)} bytes of ${metadata.kind} evidence to ${file}.`,
+        );
+      });
+    }),
+  );
 
   try {
     await program.parseAsync([...argv], { from: "user" });

@@ -316,7 +316,9 @@ describe("velltric command against a real daemon", () => {
         return;
       }
       response.writeHead(200, { "content-type": "text/html" });
-      response.end('<img src="/outside.png"><p>app</p>');
+      response.end(
+        '<img src="/outside.png"><p>app</p><input value="typed-secret"><script>var key = "script-secret";</script>',
+      );
     });
     await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
     try {
@@ -355,6 +357,37 @@ describe("velltric command against a real daemon", () => {
         sessionId,
         `${origin}/app/home?token=secret`,
       );
+      const captured = await velltric(
+        dataDirectory,
+        "--json",
+        "capture",
+        sessionId,
+      );
+      expect(captured.stderr).toBe("");
+      const snapshot = JSON.parse(captured.stdout) as {
+        url: string;
+        evidence: { id: string; kind: string }[];
+      };
+      const domId =
+        snapshot.evidence.find((item) => item.kind === "dom")?.id ?? "";
+      const domFile = join(root, "page.html");
+      const written = await velltric(
+        dataDirectory,
+        "evidence",
+        "get",
+        domId,
+        "--output",
+        domFile,
+      );
+      expect(snapshot.url).toBe(`${origin}/app/home`);
+      expect(snapshot.evidence.map((item) => item.kind)).toStrictEqual([
+        "screenshot",
+        "dom",
+        "css",
+      ]);
+      expect(written.code).toBe(0);
+      expect(readFileSync(domFile, "utf8")).toContain("<p>app</p>");
+      expect(readFileSync(domFile, "utf8")).not.toContain("secret");
       const outside = await velltric(
         dataDirectory,
         "session",
