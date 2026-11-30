@@ -108,7 +108,7 @@ function textOf(result: { content?: unknown }): string {
 describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
   "Velltric MCP server, protocol era %s",
   (era) => {
-    it("lists the fourteen tools with their schemas and annotations", async () => {
+    it("lists the seventeen tools with their schemas and annotations", async () => {
       const client = await connect(
         era,
         scripted(() => json(200, {})),
@@ -121,12 +121,15 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         "velltric_blueprint_get",
         "velltric_capture",
         "velltric_evidence_get",
+        "velltric_job_cancel",
+        "velltric_job_get",
         "velltric_navigate",
         "velltric_project_create",
         "velltric_project_get",
         "velltric_project_list",
         "velltric_reference_add",
         "velltric_reference_list",
+        "velltric_scan",
         "velltric_scope_check",
         "velltric_scope_list",
         "velltric_session_close",
@@ -217,6 +220,63 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           required: ["blueprint", "notice"],
           additionalProperties: false,
         },
+        velltric_scan: {
+          required: [
+            "id",
+            "projectId",
+            "sessionId",
+            "kind",
+            "profile",
+            "state",
+            "stage",
+            "targetUrl",
+            "createdAt",
+            "startedAt",
+            "finishedAt",
+            "result",
+            "error",
+            "limitations",
+          ],
+          additionalProperties: false,
+        },
+        velltric_job_get: {
+          required: [
+            "id",
+            "projectId",
+            "sessionId",
+            "kind",
+            "profile",
+            "state",
+            "stage",
+            "targetUrl",
+            "createdAt",
+            "startedAt",
+            "finishedAt",
+            "result",
+            "error",
+            "limitations",
+          ],
+          additionalProperties: false,
+        },
+        velltric_job_cancel: {
+          required: [
+            "id",
+            "projectId",
+            "sessionId",
+            "kind",
+            "profile",
+            "state",
+            "stage",
+            "targetUrl",
+            "createdAt",
+            "startedAt",
+            "finishedAt",
+            "result",
+            "error",
+            "limitations",
+          ],
+          additionalProperties: false,
+        },
         velltric_evidence_get: {
           required: ["evidence", "notice"],
           additionalProperties: false,
@@ -243,7 +303,23 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         destructiveHint: false,
         openWorldHint: true,
       });
-      for (const name of ["velltric_session_open", "velltric_navigate"]) {
+      expect(byName.get("velltric_scan")?.annotations).toMatchObject({
+        readOnlyHint: false,
+        openWorldHint: true,
+      });
+      expect(byName.get("velltric_job_get")?.annotations?.readOnlyHint).toBe(
+        true,
+      );
+      expect(byName.get("velltric_scan")?.inputSchema.required).toStrictEqual([
+        "projectId",
+        "sessionId",
+        "url",
+      ]);
+      for (const name of [
+        "velltric_session_open",
+        "velltric_navigate",
+        "velltric_scan",
+      ]) {
         expect(byName.get(name)?.description).toContain("velltric scope grant");
       }
       for (const name of [
@@ -610,6 +686,76 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
       expect(textOf(missing)).toBe(
         "The blueprint does not exist. (blueprint_not_found)",
       );
+    });
+
+    it("starts a scan, reads and cancels its job, and reports job errors", async () => {
+      const calls: string[] = [];
+      const job = {
+        id: "01890000-0000-7000-a000-000000000005",
+        projectId: project.id,
+        sessionId: "01890000-0000-7000-9000-000000000001",
+        kind: "scan",
+        profile: "basic",
+        state: "queued",
+        stage: null,
+        targetUrl: "https://app.example/app",
+        createdAt: "2026-11-30T12:00:00.000Z",
+        startedAt: null,
+        finishedAt: null,
+        result: null,
+        error: null,
+        limitations: [],
+      };
+      const client = await connect(
+        era,
+        scripted((method, url) => {
+          if (url.includes("-0000000000ff")) {
+            return json(409, {
+              error: {
+                code: "job_finished",
+                message: "The job has already finished.",
+              },
+            });
+          }
+          if (url.endsWith("/cancel")) {
+            return json(200, { ...job, state: "cancelled" });
+          }
+          return json(method === "POST" ? 202 : 200, job);
+        }, calls),
+      );
+
+      const started = await client.callTool({
+        name: "velltric_scan",
+        arguments: {
+          projectId: project.id,
+          sessionId: job.sessionId,
+          url: "https://app.example/app?x=1",
+        },
+      });
+      const read = await client.callTool({
+        name: "velltric_job_get",
+        arguments: { jobId: job.id },
+      });
+      const cancelled = await client.callTool({
+        name: "velltric_job_cancel",
+        arguments: { jobId: job.id },
+      });
+      const late = await client.callTool({
+        name: "velltric_job_cancel",
+        arguments: { jobId: "01890000-0000-7000-a000-0000000000ff" },
+      });
+
+      expect(started.structuredContent).toStrictEqual(job);
+      expect(read.structuredContent).toStrictEqual(job);
+      expect(cancelled.structuredContent).toMatchObject({ state: "cancelled" });
+      expect(late.isError).toBe(true);
+      expect(textOf(late)).toBe("The job has already finished. (job_finished)");
+      expect(calls).toStrictEqual([
+        "POST http://127.0.0.1:43210/api/v1/scans",
+        `GET http://127.0.0.1:43210/api/v1/jobs/${job.id}`,
+        `POST http://127.0.0.1:43210/api/v1/jobs/${job.id}/cancel`,
+        "POST http://127.0.0.1:43210/api/v1/jobs/01890000-0000-7000-a000-0000000000ff/cancel",
+      ]);
     });
 
     it("never splits a surrogate pair at the edges of a text slice", async () => {
