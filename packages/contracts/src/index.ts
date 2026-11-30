@@ -7,6 +7,12 @@ export {
 export {
   type AddReferenceRequest,
   addReferenceRequest,
+  type BlueprintBody,
+  blueprintBody,
+  type BlueprintQuery,
+  blueprintQuery,
+  type CaptureBody,
+  captureBody,
   captureLimitation,
   type CaptureLimitationBody,
   type EvidenceBody,
