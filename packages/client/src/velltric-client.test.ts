@@ -444,6 +444,66 @@ describe("VelltricClient", () => {
     );
   });
 
+  it("starts scans and reads, cancels and lists jobs with encoded identifiers", async () => {
+    const job = {
+      id: "j/1",
+      projectId: "p/1",
+      sessionId: "s/1",
+      kind: "scan",
+      profile: "basic",
+      state: "queued",
+      stage: null,
+      targetUrl: "https://a.example/app",
+      createdAt: "2026-11-30T12:00:00.000Z",
+      startedAt: null,
+      finishedAt: null,
+      result: null,
+      error: null,
+      limitations: [],
+    };
+
+    const started = await serve(202, JSON.stringify(job));
+    expect(
+      await started.client.scan({
+        projectId: "p/1",
+        sessionId: "s/1",
+        url: "https://a.example/app?x=1",
+      }),
+    ).toStrictEqual(job);
+    expect(started.requests[0]).toMatchObject({
+      method: "POST",
+      url: "/api/v1/scans",
+    });
+    expect(JSON.parse(started.requests[0]?.body ?? "")).toStrictEqual({
+      projectId: "p/1",
+      sessionId: "s/1",
+      url: "https://a.example/app?x=1",
+    });
+
+    const got = await serve(200, JSON.stringify(job));
+    await got.client.getJob("j/1");
+    expect(got.requests[0]?.url).toBe("/api/v1/jobs/j%2F1");
+
+    const cancelled = await serve(
+      200,
+      JSON.stringify({ ...job, state: "cancelled" }),
+    );
+    expect((await cancelled.client.cancelJob("j/1")).state).toBe("cancelled");
+    expect(cancelled.requests[0]).toMatchObject({
+      method: "POST",
+      url: "/api/v1/jobs/j%2F1/cancel",
+    });
+
+    const listed = await serve(200, JSON.stringify({ jobs: [job] }));
+    expect(await listed.client.listJobs("p/1")).toStrictEqual({ jobs: [job] });
+    expect(listed.requests[0]?.url).toBe("/api/v1/projects/p%2F1/jobs");
+
+    const leaking = await serve(200, JSON.stringify({ ...job, html: "<p>" }));
+    expect(await failureOf(leaking.client.getJob("j"))).toBeInstanceOf(
+      InvalidResponseError,
+    );
+  });
+
   it("reads evidence content as bytes with its media type, and reports an error body", async () => {
     const content = await serve(200, "<p>x</p>");
     const read = await content.client.getEvidenceContent("e/1");

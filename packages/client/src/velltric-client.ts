@@ -1,4 +1,9 @@
 import {
+  type JobBody,
+  jobBody,
+  type JobListBody,
+  jobListBody,
+  type ScanRequest,
   type BlueprintBody,
   blueprintBody,
   type CaptureBody,
@@ -237,6 +242,36 @@ export class VelltricClient {
       "GET",
       `/projects/${encodeURIComponent(projectId)}/blueprint${query}`,
       blueprintBody,
+    );
+  }
+
+  /**
+   * Starts a scan as a job: the session navigates to the URL, then captures
+   * the page. Answers the queued job at once; read it with `getJob`.
+   */
+  scan(request: ScanRequest): Promise<JobBody> {
+    return this.#request("POST", "/scans", jobBody, request);
+  }
+
+  getJob(jobId: string): Promise<JobBody> {
+    return this.#request("GET", `/jobs/${encodeURIComponent(jobId)}`, jobBody);
+  }
+
+  /** Cancels a queued job, or asks a running one to stop before its next step. */
+  cancelJob(jobId: string): Promise<JobBody> {
+    return this.#request(
+      "POST",
+      `/jobs/${encodeURIComponent(jobId)}/cancel`,
+      jobBody,
+    );
+  }
+
+  /** The newest jobs of a project, newest first. */
+  listJobs(projectId: string): Promise<JobListBody> {
+    return this.#request(
+      "GET",
+      `/projects/${encodeURIComponent(projectId)}/jobs`,
+      jobListBody,
     );
   }
 
