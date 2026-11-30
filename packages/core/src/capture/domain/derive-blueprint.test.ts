@@ -479,8 +479,10 @@ describe("deriveBlueprint sanitization", () => {
   });
 
   it("redacts a secret that padding would push past what is read", () => {
-    const token = "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx2Yz";
-    const padded = `${" ".repeat(1190)}Title ${token}`;
+    // A 39-character run mixing digits and both cases, as redaction
+    // recognizes; built at run time so that no line looks like a credential.
+    const run = "Ab1".repeat(13);
+    const padded = `${" ".repeat(1190)}Title ${run}`;
     const blueprint = derive(
       {
         kind: "document",
@@ -501,7 +503,7 @@ describe("deriveBlueprint sanitization", () => {
     expect(blueprint.target.title).toBe("Title [redacted]");
     expect(blueprint.structure.headings[0]?.text).toBe("Title [redacted]");
     expect(blueprint.style.fontFamilies[0]?.value).toBe('" Title [redacted]"');
-    expect(JSON.stringify(blueprint)).not.toContain("Ab1Cd2");
+    expect(JSON.stringify(blueprint)).not.toContain("Ab1Ab1");
   });
 
   it("leaves control characters out of texts", () => {
