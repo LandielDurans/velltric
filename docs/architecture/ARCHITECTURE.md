@@ -33,6 +33,8 @@ flowchart TD
 | Reconstruction | User requirements, desired specification and target    |
 | Verification   | Scenarios, criteria, reports and divergences           |
 
+In the Foundation, the basic reference blueprint derived from one snapshot belongs to Capture (ADR-002).
+
 Jobs, security, diagnostics and configuration are bounded cross-cutting capabilities. The application layer coordinates multi-module workflows. Modules may not mutate another module's private state; public contracts and explicit coordination are required. Avoid circular imports and generic shared services.
 
 ## Communication and jobs

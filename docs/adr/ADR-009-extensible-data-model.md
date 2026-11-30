@@ -29,6 +29,14 @@ Decided for snapshots and evidence (VLT-FND-012):
 - Snapshot and evidence identifiers follow the project identifier rules: canonical lowercase UUID version 7, supplied through a port.
 - A snapshot belongs to a project and records its page URL (without credentials, query string or fragment), viewport, capture time (ISO 8601, UTC), completeness and a list of known limitations. An evidence record belongs to one snapshot and its project, has a kind (`screenshot`, `dom` or `css`) with a fixed media type, a byte size and the SHA-256 of its content, which is its storage identity. Many records may refer to identical content.
 
+Decided for blueprints (VLT-FND-013):
+
+- A blueprint identifier follows the project identifier rules, supplied through a port.
+- A reference blueprint (`kind: "reference"`, `schemaVersion: 1`, `revision: 1`) is derived once from one snapshot, in the same capture call, and never rewritten; a snapshot has at most one. It is plain JSON with exactly the fields of its schema version, validated when written and when read; a consumer rejects any other version rather than guessing.
+- It holds the target (page URL, title, language, viewport, capture time, default state); the structure of the main document (headings, landmark elements and roles, links by origin with at most 100 same-origin paths, images and those without `alt`, forms by field type and buttons, never field names or values); the most used computed colors, font families, sizes and weights of rendered elements, with the computed values of `body` and the first `h1`, link and button; its coverage (one page, one desktop viewport, the default state) and what it does not cover; limitations; and provenance (the snapshot, every evidence identifier with its SHA-256, the producer's name and version, the derivation time). Every list is bounded.
+- Its reference is the project's registered reference on the page's origin whose path is the longest prefix of the page's path at a segment boundary, or none.
+- Snapshots captured before this decision have no blueprint, and blueprints are not re-derived.
+
 ## Consequences
 
 Balances integrity and evolution; schema and revision handling required.

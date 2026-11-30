@@ -35,7 +35,7 @@ The dependency points one way only:
 
 `SqliteWorkspaceDatabase.open(location)` opens the database and `close()` releases it. The caller always supplies the location: a file path or `:memory:`. Foreign keys are enforced.
 
-Schema version 4:
+Schema version 5:
 
 ```sql
 CREATE TABLE projects (
@@ -86,13 +86,26 @@ CREATE TABLE evidence (
   UNIQUE (snapshot_id, kind),
   FOREIGN KEY (snapshot_id, project_id) REFERENCES snapshots (id, project_id)
 ) STRICT;
+
+CREATE TABLE blueprints (
+  id TEXT PRIMARY KEY NOT NULL,
+  project_id TEXT NOT NULL,
+  snapshot_id TEXT NOT NULL UNIQUE,
+  schema_version INTEGER NOT NULL CHECK (schema_version > 0),
+  kind TEXT NOT NULL,
+  derived_at TEXT NOT NULL,
+  content TEXT NOT NULL
+    CHECK (json_valid(content) AND length(CAST(content AS BLOB)) <= 262144),
+  FOREIGN KEY (snapshot_id, project_id) REFERENCES snapshots (id, project_id)
+) STRICT;
+CREATE INDEX blueprints_by_project ON blueprints (project_id);
 ```
 
 Opening a database runs in one immediate transaction:
 
-- An empty database receives the whole schema and `PRAGMA user_version = 4`.
-- A database at schema version 1, 2 or 3 is upgraded to version 4 by adding the missing tables and indexes, but only when it holds exactly the schema this code wrote at that version and no application identifier; otherwise it is refused as `not_a_project_database`. The expected schema is built in an in-memory database from the same statements and compared object by object (type, name, table and SQL, ignoring whitespace and letter case). Its data is kept.
-- A database at schema version 4 is used as it is and not modified.
+- An empty database receives the whole schema and `PRAGMA user_version = 5`.
+- A database at schema version 1, 2, 3 or 4 is upgraded to version 5 by adding the missing tables and indexes, but only when it holds exactly the schema this code wrote at that version and no application identifier; otherwise it is refused as `not_a_project_database`. The expected schema is built in an in-memory database from the same statements and compared object by object (type, name, table and SQL, ignoring whitespace and letter case). Its data is kept.
+- A database at schema version 5 is used as it is and not modified.
 - A database at a higher schema version is refused with `IncompatibleProjectDatabaseError` (`newer_schema_version`).
 - A database at schema version 0 that already holds other objects, at a negative schema version, or with an application identifier is refused with `IncompatibleProjectDatabaseError` (`not_a_project_database`).
 - A blank location is rejected before anything is opened.
@@ -149,11 +162,11 @@ A navigation waits for the `load` event, 30 seconds at most. The adapter reports
 
 ## Captures and evidence
 
-`PlaywrightSession.capture` opens its own DevTools session and collects, without running code in the page: `DOMSnapshot.captureSnapshot` for the main document (shadow-tree nodes skipped and reported, other frames not included), the style sheets owned by elements the DOM snapshot kept, through the `CSS` domain (not those of shadow trees, frames, the browser or constructed sheets; deduplicated), and `Page.captureScreenshot` of the full page, clipped at 16 384 CSS pixels in either direction. Sessions render at 1280 × 800 with a device scale factor of 1. A capture is bounded to 60 seconds (`CaptureTimeoutError`).
+`PlaywrightSession.capture` opens its own DevTools session and collects, without running code in the page: `DOMSnapshot.captureSnapshot` for the main document (shadow-tree nodes skipped and reported, other frames not included) with the computed styles of `computedStyleProperties` for the kept elements rendered with a non-empty box, in document order (at most one more than the core's limit, so that it can report the truncation), the style sheets owned by elements the DOM snapshot kept, through the `CSS` domain (not those of shadow trees, frames, the browser or constructed sheets; deduplicated), and `Page.captureScreenshot` of the full page, clipped at 16 384 CSS pixels in either direction. Sessions render at 1280 × 800 with a device scale factor of 1. A capture is bounded to 60 seconds (`CaptureTimeoutError`).
 
 `FileArtifactStore` stores content once under `sha256/<two hex digits>/<digest>`: written to a temporary name with mode `0o600` (directories `0o700` on Linux), synced and renamed, and the directory synced on Linux, so a file is absent or complete, and durable, before `publish` resolves. Opening the store removes temporary files an interrupted publication left. `read` refuses a malformed digest and content that no longer matches its digest. Nothing is deleted: unreferenced content is kept.
 
-`SqliteSnapshotStore` writes a snapshot and its evidence in one transaction; the composite foreign key keeps every evidence record in its snapshot's project. Rows are checked when read (identifiers, ISO time, known limitations without repetition, media type matching the kind, digest form) and an invalid one raises `StoredSnapshotIntegrityError`.
+`SqliteSnapshotStore` writes a snapshot, its evidence and its blueprint in one transaction; the composite foreign keys keep every evidence record and the blueprint in the snapshot's project, and a snapshot has at most one blueprint. A blueprint of another snapshot or project is refused with `TypeError`, and one over 256 KiB of JSON with `RangeError`. Rows are checked when read (identifiers, ISO time, known limitations without repetition, media type matching the kind, digest form; a blueprint's content against `parseBlueprint` and against its own columns) and an invalid one raises `StoredSnapshotIntegrityError`. `findLatestBlueprint` orders by the snapshots' capture time.
 
 ## Tests
 
@@ -186,7 +199,7 @@ A navigation waits for the `load` event, 30 seconds at most. The adapter reports
 
 - No test fails if the schema preparation is moved out of its transaction. Atomicity rests on the code structure and on a test showing that SQLite rolls back the schema and its version together.
 - The database is not designed for several processes writing the same file at once.
-- A foreign database at schema version 4 with tables of the same names is not detected: it is used as its own. At versions 1 to 3, only the exact Velltric schema is upgraded.
+- A foreign database at schema version 5 with tables of the same names is not detected: it is used as its own. At versions 1 to 4, only the exact Velltric schema is upgraded.
 - The host resolver cannot cancel a slow system lookup; after the timeout its answer is ignored.
 - Revocation applies to open sessions only when the daemon revokes through its route, which every client uses. A connection is also closed when the host's new resolution no longer includes its address, so a host whose DNS rotates among addresses may lose a connection the scope still allows when another grant of the project is revoked.
 - The Chromium sandbox must be available. On Linux distributions that restrict unprivileged user namespaces through AppArmor, such as Ubuntu 23.10 and later, sessions cannot open until Chromium may use them: install an AppArmor profile that allows it for Playwright's Chromium, or set `kernel.apparmor_restrict_unprivileged_userns=0` (which is what CI does on its disposable runner).

@@ -38,6 +38,10 @@ Decided for evidence (VLT-FND-012):
 - Schema version 4 adds `STRICT` tables `snapshots` and `evidence`; a composite foreign key keeps every evidence record in its snapshot's project. Versions 1 to 3 are upgraded only when they hold exactly the schema this code wrote at that version.
 - There is no deletion, retention or garbage collection of artifacts yet; disk usage grows with each capture.
 
+Decided for blueprints (VLT-FND-013):
+
+- Schema version 5 adds a `STRICT` table `blueprints`: identifier, project, snapshot (unique), schema version, kind, derivation time and the content as JSON, checked with `json_valid` and limited to 256 KiB. A composite foreign key keeps a blueprint in its snapshot's project. A blueprint is written in the same transaction as its snapshot and evidence. Content is validated against the blueprint schema when read, and must agree with the columns it is found by; a stored blueprint that fails is reported with `StoredSnapshotIntegrityError`, never skipped. Version 4 is upgraded only when it holds exactly the schema this code wrote.
+
 ## Consequences
 
 Flexible storage; cross-store consistency and cleanup require design.

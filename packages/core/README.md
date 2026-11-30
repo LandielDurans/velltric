@@ -156,6 +156,17 @@ Workspace offers the two functions the gate needs: `matchScope`, the grants cove
 - Evidence over its size limit (20 MB screenshot, 10 MB HTML or CSS) is not stored and makes the snapshot partial. Content is published to the `ArtifactStore` (by SHA-256) before the `SnapshotStore` records the snapshot and its evidence.
 - `listSnapshots` (newest first, at most 100), `getSnapshot`, `getEvidence` and `readEvidence` read them back; `readEvidence` returns content that callers must present as untrusted data.
 
+## Capture: reference blueprints
+
+Each capture also derives a `Blueprint` (schema version 1, `kind: "reference"`), stored with the snapshot by `SnapshotStore.addSnapshot`; `CaptureResult.blueprint` is `undefined` when none could be derived, and the snapshot then records `blueprint_not_derived`.
+
+- `deriveBlueprint` is a pure function over the collected document, the computed styles of rendered elements (`RawCapture.styles`, for `computedStyleProperties`) and the snapshot's metadata. It walks the tree without recursion and is linear; it is bounded by `blueprintLimits`.
+- Every value taken from the page is sanitized as evidence is: URLs through `sanitizeUrl`, texts through `redactSecrets`, cut without splitting a surrogate pair. Text inside `script`, `style`, `noscript`, `template` and `textarea` is ignored, and so are names inside SVG and MathML.
+- Fields: `target` (URL, title, language, viewport, capture time, `state: "default"`); `structure` (headings, at most 200 of at most 200 characters; landmark elements and ARIA landmark roles; links as total, same origin, other origin and not `http`, with at most 100 distinct same-origin paths resolved against the page or its `base`; images and those without `alt`; forms, field types as browsers read them, and buttons, never names or values); `style` (the 16 most used colors, 8 font families, 12 font sizes and 8 font weights by rendered element, and the computed values of `body` and the first `h1`, link and button); `coverage` and `notCovered`; `limitations`, which add `headings_truncated`, `links_truncated` and `styles_truncated` to the snapshot's; `provenance` (snapshot, evidence identifiers and digests, producer, derivation time).
+- `referenceId` is the project's reference on the page's origin whose path is the longest prefix of the page's path at a segment boundary, or `null`.
+- `parseBlueprint` accepts exactly schema version 1 within its bounds and raises `CaptureValidationError` (`invalid_blueprint`) otherwise; the capture validates what it derives, and refuses one over 256 KiB of JSON.
+- `getProjectBlueprint` (the newest, or that of one of the project's snapshots) and `getBlueprint` read them back; `BlueprintNotFoundError` when there is none. Their texts are untrusted page data.
+
 ## Provisional choices
 
 These are internal modeling choices made to keep the slice usable. They are not public contracts and may change when the related decisions are taken.
