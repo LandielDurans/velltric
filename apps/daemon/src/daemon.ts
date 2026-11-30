@@ -124,6 +124,8 @@ export async function startDaemon(
       artifactStore,
       snapshotStore: database.snapshots,
       captureIdSource: new RandomUuidV7CaptureIdSource(),
+      referenceStore: database.references,
+      producer: { name: "velltric", version: options.version },
     });
     // Browser sessions end before the store closes, and idle ones are closed
     // every minute.

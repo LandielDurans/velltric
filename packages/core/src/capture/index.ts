@@ -29,6 +29,32 @@ export {
   type SessionView,
 } from "./application/session-manager.js";
 export { EvidenceId } from "./domain/evidence-id.js";
+export { BlueprintId } from "./domain/blueprint-id.js";
+export {
+  type Blueprint,
+  type BlueprintLimitation,
+  blueprintLimitations,
+  blueprintLimits,
+  blueprintSchemaVersion,
+  computedStyleProperties,
+  type FormFieldKind,
+  formFieldKinds,
+  type LandmarkElement,
+  landmarkElements,
+  type LandmarkRole,
+  landmarkRoles,
+  notCovered,
+  parseBlueprint,
+  type StyleSampleElement,
+  styleSampleElements,
+  type StyleValues,
+  type UsageCount,
+} from "./domain/blueprint.js";
+export {
+  type BlueprintSource,
+  deriveBlueprint,
+  type StyledElement,
+} from "./domain/derive-blueprint.js";
 export { SnapshotId } from "./domain/snapshot-id.js";
 export {
   type CaptureLimitation,
@@ -59,13 +85,16 @@ export type { CaptureIdSource } from "./application/capture-id-source.js";
 export type { SnapshotStore } from "./application/snapshot-store.js";
 export type { RawCapture } from "./application/browser.js";
 export {
+  BlueprintNotFoundError,
   CaptureNotInScopeError,
   CaptureTimeoutError,
   EvidenceNotFoundError,
   SnapshotNotFoundError,
 } from "./application/capture-errors.js";
 export {
+  getBlueprint,
   getEvidence,
+  getProjectBlueprint,
   getSnapshot,
   listSnapshots,
   readEvidence,

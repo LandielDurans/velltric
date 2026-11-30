@@ -158,6 +158,7 @@ export const captureLimitation = z.enum([
   "frames_not_captured",
   "shadow_roots_not_captured",
   "canvas_not_captured",
+  "blueprint_not_derived",
 ]);
 
 export const evidenceKind = z.enum(["screenshot", "dom", "css"]);

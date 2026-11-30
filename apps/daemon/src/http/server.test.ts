@@ -112,6 +112,18 @@ function rawCapture(url: string): RawCapture {
       ],
     },
     styleSheets: [{ sourceUrl: `${url}?k=css-secret`, text: "p{color:red}" }],
+    styles: [
+      {
+        name: "P",
+        color: "rgb(255, 0, 0)",
+        backgroundColor: "rgba(0, 0, 0, 0)",
+        borderColor: "rgb(255, 0, 0)",
+        fontFamily: "serif",
+        fontSize: "16px",
+        fontWeight: "400",
+        lineHeight: "normal",
+      },
+    ],
     screenshot: Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]),
     limitations: [],
   };
@@ -188,6 +200,8 @@ function sessionManagerFor(
     artifactStore,
     snapshotStore: database.snapshots,
     captureIdSource: new RandomUuidV7CaptureIdSource(),
+    referenceStore: database.references,
+    producer: { name: "velltric", version: "0.0.0-test" },
     projectStore: database.projects,
     scopeGrantStore: database.scopeGrants,
     urlParser: new WhatwgUrlParser(),

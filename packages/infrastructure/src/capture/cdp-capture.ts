@@ -1,9 +1,12 @@
 import {
+  blueprintLimits,
   type CaptureLimitation,
   CaptureTimeoutError,
+  computedStyleProperties,
   desktopViewport,
   type DomNode,
   type RawCapture,
+  type StyledElement,
 } from "@velltric/core";
 import type { CDPSession } from "playwright-core";
 
@@ -24,6 +27,12 @@ export interface DomSnapshot {
       readonly backendNodeId?: readonly number[];
       readonly attributes?: readonly (readonly number[])[];
       readonly shadowRootType?: { readonly index: readonly number[] };
+    };
+    /** Rendered nodes: their computed styles, as string indices, and boxes. */
+    readonly layout?: {
+      readonly nodeIndex?: readonly number[];
+      readonly styles?: readonly (readonly number[])[];
+      readonly bounds?: readonly (readonly number[])[];
     };
   }[];
   readonly strings: readonly string[];
@@ -51,6 +60,8 @@ export function domTreeOf(snapshot: DomSnapshot): {
   shadowRootsSkipped: boolean;
   /** Backend node identifiers of the elements kept, outside shadow trees. */
   lightElements: ReadonlySet<number>;
+  /** Snapshot indices of the elements kept, outside shadow trees. */
+  elementIndices: ReadonlySet<number>;
 } {
   const nodes = snapshot.documents[0]?.nodes;
   const string = (index: number | undefined) =>
@@ -58,9 +69,15 @@ export function domTreeOf(snapshot: DomSnapshot): {
   const root: Built = { kind: "document", children: [] };
 
   const lightElements = new Set<number>();
+  const elementIndices = new Set<number>();
 
   if (nodes === undefined) {
-    return { document: root, shadowRootsSkipped: false, lightElements };
+    return {
+      document: root,
+      shadowRootsSkipped: false,
+      lightElements,
+      elementIndices,
+    };
   }
 
   const count = nodes.nodeType?.length ?? 0;
@@ -125,13 +142,67 @@ export function domTreeOf(snapshot: DomSnapshot): {
       container.children.push(node);
       built[index] = node;
       const backendNodeId = nodes.backendNodeId?.[index];
-      if (node.kind === "element" && backendNodeId !== undefined) {
-        lightElements.add(backendNodeId);
+      if (node.kind === "element") {
+        elementIndices.add(index);
+        if (backendNodeId !== undefined) {
+          lightElements.add(backendNodeId);
+        }
       }
     }
   }
 
-  return { document: root, shadowRootsSkipped, lightElements };
+  return { document: root, shadowRootsSkipped, lightElements, elementIndices };
+}
+
+/**
+ * The computed styles of the main document's kept elements that are rendered
+ * with a non-empty box, in document order, at most one more than
+ * `blueprintLimits.styledElements` so that a longer list can be reported.
+ */
+export function styledElementsOf(
+  snapshot: DomSnapshot,
+  elementIndices: ReadonlySet<number>,
+): StyledElement[] {
+  const main = snapshot.documents[0];
+  const layout = main?.layout;
+  const string = (index: number | undefined) =>
+    index === undefined || index < 0 ? "" : (snapshot.strings[index] ?? "");
+  const rendered: { index: number; values: readonly number[] }[] = [];
+  const seen = new Set<number>();
+
+  (layout?.nodeIndex ?? []).forEach((index, position) => {
+    const box = layout?.bounds?.[position];
+    const values = layout?.styles?.[position];
+    if (
+      !elementIndices.has(index) ||
+      seen.has(index) ||
+      values === undefined ||
+      box === undefined ||
+      !((box[2] ?? 0) > 0 && (box[3] ?? 0) > 0)
+    ) {
+      return;
+    }
+    seen.add(index);
+    rendered.push({ index, values });
+  });
+
+  return rendered
+    .toSorted((a, b) => a.index - b.index)
+    .slice(0, blueprintLimits.styledElements + 1)
+    .map(({ index, values }) => {
+      const value = (property: (typeof computedStyleProperties)[number]) =>
+        string(values[computedStyleProperties.indexOf(property)]);
+      return {
+        name: string(main?.nodes.nodeName?.[index]),
+        color: value("color"),
+        backgroundColor: value("background-color"),
+        borderColor: value("border-color"),
+        fontFamily: value("font-family"),
+        fontSize: value("font-size"),
+        fontWeight: value("font-weight"),
+        lineHeight: value("line-height"),
+      };
+    });
 }
 
 interface StyleSheetHeader {
@@ -145,8 +216,9 @@ interface StyleSheetHeader {
 
 /**
  * Collects the page through the Chrome DevTools Protocol, never by running
- * code in it: the main document's DOM snapshot, the main frame's style
- * sheets, and a full-page PNG clipped to `screenshotLimit`. Fails with
+ * code in it: the main document's DOM snapshot with the computed styles of
+ * its rendered elements, the main frame's style sheets, and a full-page PNG
+ * clipped to `screenshotLimit`. Fails with
  * `CaptureTimeoutError` after `captureTimeout`.
  */
 export async function collectPage(
@@ -174,9 +246,11 @@ async function collect(session: CDPSession, url: string): Promise<RawCapture> {
   const mainFrame = tree.frameTree.frame.id;
 
   const snapshot = (await session.send("DOMSnapshot.captureSnapshot", {
-    computedStyles: [],
+    computedStyles: [...computedStyleProperties],
   })) as unknown as DomSnapshot;
-  const { document, shadowRootsSkipped, lightElements } = domTreeOf(snapshot);
+  const { document, shadowRootsSkipped, lightElements, elementIndices } =
+    domTreeOf(snapshot);
+  const styles = styledElementsOf(snapshot, elementIndices);
   if (shadowRootsSkipped) {
     limitations.push("shadow_roots_not_captured");
   }
@@ -238,6 +312,7 @@ async function collect(session: CDPSession, url: string): Promise<RawCapture> {
     viewport: desktopViewport,
     document,
     styleSheets,
+    styles,
     screenshot: new Uint8Array(Buffer.from(shot.data, "base64")),
     limitations,
   };

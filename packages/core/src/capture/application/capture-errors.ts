@@ -57,6 +57,14 @@ export class SnapshotNotFoundError extends Error {
   }
 }
 
+/** No blueprint matches: the identifier, the snapshot or the project has none. */
+export class BlueprintNotFoundError extends Error {
+  constructor() {
+    super("The blueprint does not exist.");
+    this.name = "BlueprintNotFoundError";
+  }
+}
+
 /** No evidence with this identifier exists. */
 export class EvidenceNotFoundError extends Error {
   constructor() {

@@ -7,6 +7,10 @@ import {
   ProjectName,
   ProjectNotFoundError,
   type ProjectStore,
+  Reference,
+  ReferenceId,
+  type ReferenceStore,
+  ReferenceUrl,
   ScopeGrant,
   ScopeGrantId,
   type ScopeGrantStore,
@@ -15,6 +19,9 @@ import {
   type UrlParser,
   type UrlParts,
 } from "../../workspace/index.js";
+import type { Blueprint } from "../domain/blueprint.js";
+import { BlueprintId } from "../domain/blueprint-id.js";
+import type { StyledElement } from "../domain/derive-blueprint.js";
 import { EvidenceId } from "../domain/evidence-id.js";
 import { type DomNode, evidencePolicy } from "../domain/sanitize.js";
 import { SessionId } from "../domain/session-id.js";
@@ -29,12 +36,15 @@ import type {
   ScopeGate,
 } from "./browser.js";
 import {
+  BlueprintNotFoundError,
   CaptureNotInScopeError,
   NavigationBlockedError,
   NavigationFailedError,
   SessionLimitReachedError,
   SessionNotFoundError,
+  SnapshotNotFoundError,
 } from "./capture-errors.js";
+import { getBlueprint, getProjectBlueprint } from "./evidence-queries.js";
 import {
   SessionManager,
   sessionIdleTimeout,
@@ -151,6 +161,18 @@ class FakeBrowser implements Browser {
     styleSheets: [
       { sourceUrl: "https://app.example/s.css?v=1", text: "a{color:red}/*x*/" },
     ],
+    styles: [
+      {
+        name: "BODY",
+        color: "rgb(0, 0, 0)",
+        backgroundColor: "rgba(0, 0, 0, 0)",
+        borderColor: "rgb(0, 0, 0)",
+        fontFamily: "Inter, sans-serif",
+        fontSize: "16px",
+        fontWeight: "400",
+        lineHeight: "normal",
+      },
+    ],
     screenshot: Uint8Array.from([137, 80, 78, 71]),
     limitations: [],
   });
@@ -224,16 +246,37 @@ class Artifacts implements ArtifactStore {
 class Snapshots {
   readonly snapshots: Snapshot[] = [];
   readonly evidence: Evidence[] = [];
+  readonly blueprints: Blueprint[] = [];
   readonly events: string[];
 
   constructor(events: string[]) {
     this.events = events;
   }
 
-  addSnapshot(snapshot: Snapshot, evidence: readonly Evidence[]): void {
+  addSnapshot(
+    snapshot: Snapshot,
+    evidence: readonly Evidence[],
+    blueprint?: Blueprint,
+  ): void {
     this.events.push(`add ${String(evidence.length)}`);
     this.snapshots.push(snapshot);
     this.evidence.push(...evidence);
+    if (blueprint !== undefined) {
+      this.blueprints.push(blueprint);
+    }
+  }
+  findBlueprint(id: BlueprintId): Blueprint | undefined {
+    return this.blueprints.find((blueprint) => blueprint.id === id.value);
+  }
+  findBlueprintOfSnapshot(snapshotId: SnapshotId): Blueprint | undefined {
+    return this.blueprints.find(
+      (blueprint) => blueprint.provenance.snapshotId === snapshotId.value,
+    );
+  }
+  findLatestBlueprint(projectId: ProjectId): Blueprint | undefined {
+    return this.blueprints
+      .filter((blueprint) => blueprint.projectId === projectId.value)
+      .at(-1);
   }
   listSnapshots(projectId: ProjectId, limit: number): readonly Snapshot[] {
     return this.snapshots
@@ -251,6 +294,25 @@ class Snapshots {
     return this.evidence.find((item) => item.id.equals(id));
   }
 }
+
+/** References registered for project A: the site root and its docs. */
+const references: ReferenceStore = {
+  addReference: () => undefined,
+  listReferences: (projectId) =>
+    projectId.value === projectA
+      ? [
+          ["01890000-0000-7000-b000-000000000001", "https://app.example/"],
+          ["01890000-0000-7000-b000-000000000002", "https://app.example/docs"],
+        ].map(([id = "", url = ""]) =>
+          Reference.create({
+            id: ReferenceId.from(id),
+            projectId,
+            role: "primary",
+            url: ReferenceUrl.from(url, parser.parse(url)),
+          }),
+        )
+      : [],
+};
 
 function setup(dns: Record<string, string[]> = {}) {
   const grants = new Grants();
@@ -278,7 +340,10 @@ function setup(dns: Record<string, string[]> = {}) {
     captureIdSource: {
       nextSnapshotId: () => SnapshotId.from(captureId()),
       nextEvidenceId: () => EvidenceId.from(captureId()),
+      nextBlueprintId: () => BlueprintId.from(captureId()),
     },
+    referenceStore: references,
+    producer: { name: "velltric", version: "0.0.0-test" },
     sessionIdSource: {
       nextSessionId: () => {
         const id = SessionId.from(
@@ -843,13 +908,16 @@ describe("SessionManager capture", () => {
       styleSheets: [{ sourceUrl: "/s.css", text: `/*${huge}*/` }],
     });
 
-    const { snapshot, evidence } = await manager.capture(session.id);
+    const { snapshot, evidence, blueprint } = await manager.capture(session.id);
 
+    // No blueprint either: it is derived only from a sanitized document.
     expect(snapshot.limitations).toStrictEqual([
+      "blueprint_not_derived",
       "css_too_large",
       "dom_too_large",
     ]);
     expect(evidence.map((item) => item.kind)).toStrictEqual(["screenshot"]);
+    expect(blueprint).toBeUndefined();
   });
 
   it("records what the evidence leaves out, sorted", async () => {
@@ -934,6 +1002,212 @@ describe("SessionManager capture", () => {
     await manager.close(session.id);
     expect(await rejection(manager.capture(session.id))).toBeInstanceOf(
       SessionNotFoundError,
+    );
+  });
+});
+
+describe("SessionManager capture blueprints", () => {
+  async function loaded(url: string) {
+    const context = setup(publicDns);
+    context.grants.add(projectA, "https://app.example", "/");
+    const session = await context.manager.open(a);
+    await context.manager.navigate(session.id, url);
+    return { ...context, session };
+  }
+
+  it("derives a blueprint from the capture and stores it with the snapshot", async () => {
+    const { manager, session, snapshotStore } = await loaded(
+      "https://app.example/app/home?token=x",
+    );
+
+    const { snapshot, evidence, blueprint } = await manager.capture(session.id);
+
+    expect(snapshot.limitations).toStrictEqual([]);
+    expect(blueprint).toMatchObject({
+      id: "01890000-0000-7000-a000-000000000005",
+      projectId: projectA,
+      referenceId: "01890000-0000-7000-b000-000000000001",
+      target: {
+        url: "https://app.example/app/home",
+        capturedAt: snapshot.capturedAt,
+      },
+      provenance: {
+        snapshotId: snapshot.id.value,
+        evidence: evidence.map((item) => ({
+          id: item.id.value,
+          kind: item.kind,
+          sha256: item.sha256,
+        })),
+        producer: { name: "velltric", version: "0.0.0-test" },
+      },
+    });
+    expect(blueprint?.style.samples[0]).toMatchObject({
+      element: "body",
+      fontFamily: "Inter, sans-serif",
+    });
+    expect(snapshotStore.blueprints).toStrictEqual([blueprint]);
+  });
+
+  it.each([
+    ["https://app.example/docs", "01890000-0000-7000-b000-000000000002"],
+    ["https://app.example/docs/api", "01890000-0000-7000-b000-000000000002"],
+    ["https://app.example/docsite", "01890000-0000-7000-b000-000000000001"],
+  ])(
+    "names the reference with the longest matching path for %s",
+    async (url, reference) => {
+      const { manager, session } = await loaded(url);
+
+      const { blueprint } = await manager.capture(session.id);
+
+      expect(blueprint?.referenceId).toBe(reference);
+    },
+  );
+
+  it("names no reference for a project without one on the page's origin", async () => {
+    const context = setup(publicDns);
+    context.grants.add(projectB, "https://app.example", "/");
+    const session = await context.manager.open(b);
+    await context.manager.navigate(session.id, "https://app.example/");
+
+    const { blueprint } = await context.manager.capture(session.id);
+
+    expect(blueprint?.referenceId).toBeNull();
+  });
+
+  it("stores the snapshot without a blueprint when deriving one fails", async () => {
+    const { manager, session, browser, snapshotStore } = await loaded(
+      "https://app.example/",
+    );
+    const raw = browser.raw;
+    browser.raw = (url) => ({
+      ...raw(url),
+      styles: [{ name: "BODY" } as unknown as StyledElement],
+    });
+
+    const { snapshot, evidence, blueprint } = await manager.capture(session.id);
+
+    expect(blueprint).toBeUndefined();
+    expect(snapshot.limitations).toStrictEqual(["blueprint_not_derived"]);
+    expect(evidence).toHaveLength(3);
+    expect(snapshotStore.snapshots).toHaveLength(1);
+    expect(snapshotStore.blueprints).toHaveLength(0);
+  });
+
+  it("stores no blueprint larger than its limit", async () => {
+    const { manager, session, browser } = await loaded("https://app.example/");
+    // Control characters are escaped in JSON as six bytes each.
+    const control = String.fromCharCode(1);
+    const children: DomNode[] = [
+      ...Array.from({ length: 200 }, (_, index) => ({
+        kind: "element" as const,
+        name: "H2",
+        attributes: [],
+        children: [
+          {
+            kind: "text" as const,
+            value: `${String(index)}${control.repeat(300)}`,
+          },
+        ],
+      })),
+      ...Array.from({ length: 100 }, (_, index) => ({
+        kind: "element" as const,
+        name: "A",
+        attributes: [["href", `/${String(index)}${control.repeat(600)}x`]] as [
+          string,
+          string,
+        ][],
+        children: [],
+      })),
+    ];
+    browser.raw = (url) => ({
+      url,
+      viewport: { width: 1280, height: 800 },
+      document: { kind: "document", children },
+      styleSheets: [],
+      styles: [],
+      screenshot: Uint8Array.from([137, 80, 78, 71]),
+      limitations: [],
+    });
+
+    const { snapshot, blueprint } = await manager.capture(session.id);
+
+    expect(blueprint).toBeUndefined();
+    expect(snapshot.limitations).toStrictEqual(["blueprint_not_derived"]);
+  });
+});
+
+describe("blueprint queries", () => {
+  async function captured() {
+    const context = setup(publicDns);
+    context.grants.add(projectA, "https://app.example", "/");
+    context.grants.add(projectB, "https://app.example", "/");
+    const session = await context.manager.open(a);
+    await context.manager.navigate(session.id, "https://app.example/one");
+    const first = await context.manager.capture(session.id);
+    await context.manager.navigate(session.id, "https://app.example/two");
+    const second = await context.manager.capture(session.id);
+    const other = await context.manager.open(b);
+    await context.manager.navigate(other.id, "https://app.example/");
+    const foreign = await context.manager.capture(other.id);
+    const ports = {
+      projectStore: projects,
+      snapshotStore: context.snapshotStore,
+    };
+    return { ports, first, second, foreign };
+  }
+
+  it("reads a project's newest blueprint, or that of one of its snapshots", async () => {
+    const { ports, first, second } = await captured();
+
+    expect(getProjectBlueprint(ports, a)).toBe(second.blueprint);
+    expect(getProjectBlueprint(ports, a, first.snapshot.id)).toBe(
+      first.blueprint,
+    );
+    expect(
+      getBlueprint(ports, BlueprintId.from(first.blueprint?.id ?? "")),
+    ).toBe(first.blueprint);
+  });
+
+  it("refuses a snapshot of another project and reports what is missing", async () => {
+    const { ports, foreign } = await captured();
+    const unknown = BlueprintId.from("01890000-0000-7000-a000-0000000000ff");
+
+    expect(() => getProjectBlueprint(ports, a, foreign.snapshot.id)).toThrow(
+      SnapshotNotFoundError,
+    );
+    expect(() =>
+      getProjectBlueprint(
+        ports,
+        a,
+        SnapshotId.from("01890000-0000-7000-a000-0000000000ff"),
+      ),
+    ).toThrow(SnapshotNotFoundError);
+    expect(() => getBlueprint(ports, unknown)).toThrow(BlueprintNotFoundError);
+    expect(() => getProjectBlueprint(ports, ProjectId.from(missing))).toThrow(
+      ProjectNotFoundError,
+    );
+  });
+
+  it("reports a project or snapshot without a blueprint", () => {
+    const { snapshotStore } = setup();
+    const ports = { projectStore: projects, snapshotStore };
+    const snapshotId = SnapshotId.from("01890000-0000-7000-a000-000000000001");
+    snapshotStore.addSnapshot(
+      {
+        id: snapshotId,
+        projectId: a,
+        url: "https://app.example/",
+        viewport: { width: 1280, height: 800 },
+        capturedAt: "2026-11-30T10:00:00.000Z",
+        complete: true,
+        limitations: ["blueprint_not_derived"],
+      },
+      [],
+    );
+
+    expect(() => getProjectBlueprint(ports, a)).toThrow(BlueprintNotFoundError);
+    expect(() => getProjectBlueprint(ports, a, snapshotId)).toThrow(
+      BlueprintNotFoundError,
     );
   });
 });

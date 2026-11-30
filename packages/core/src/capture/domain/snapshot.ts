@@ -37,7 +37,8 @@ export type CaptureLimitation =
   | "css_too_large"
   | "frames_not_captured"
   | "shadow_roots_not_captured"
-  | "canvas_not_captured";
+  | "canvas_not_captured"
+  | "blueprint_not_derived";
 
 export const captureLimitations: readonly CaptureLimitation[] = [
   "screenshot_clipped",
@@ -47,6 +48,7 @@ export const captureLimitations: readonly CaptureLimitation[] = [
   "frames_not_captured",
   "shadow_roots_not_captured",
   "canvas_not_captured",
+  "blueprint_not_derived",
 ];
 
 /** Rendering conditions, in CSS pixels. */

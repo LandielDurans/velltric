@@ -3,7 +3,7 @@ import Database from "better-sqlite3";
 import { IncompatibleProjectDatabaseError } from "./project-database-errors.js";
 
 /** Schema version written by this code to `PRAGMA user_version`. */
-export const schemaVersion = 4;
+export const schemaVersion = 5;
 
 // Version 1: projects.
 const createProjects = `
@@ -69,23 +69,42 @@ const createCaptures = `
   ) STRICT;
 `;
 
+// Version 5: blueprints, at most one per snapshot and in its project, which
+// the composite foreign key enforces. The content is the blueprint as JSON,
+// at most 256 KiB.
+const createBlueprints = `
+  CREATE TABLE blueprints (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL,
+    snapshot_id TEXT NOT NULL UNIQUE,
+    schema_version INTEGER NOT NULL CHECK (schema_version > 0),
+    kind TEXT NOT NULL,
+    derived_at TEXT NOT NULL,
+    content TEXT NOT NULL
+      CHECK (json_valid(content) AND length(CAST(content AS BLOB)) <= 262144),
+    FOREIGN KEY (snapshot_id, project_id) REFERENCES snapshots (id, project_id)
+  ) STRICT;
+  CREATE INDEX blueprints_by_project ON blueprints (project_id);
+`;
+
 /** The statements that bring schema version `index` to version `index + 1`. */
 const upgradeSteps: readonly string[] = [
   createProjects,
   createReferences,
   createScopeGrants,
   createCaptures,
+  createBlueprints,
 ];
 
 /**
  * Brings the database to the current schema version. Runs inside the caller's
  * immediate transaction, so every change below commits or rolls back as one.
  *
- * - Version 4 is used as it is.
- * - Version 1, 2 or 3 is upgraded to version 4 by adding the missing tables, but
+ * - Version 5 is used as it is.
+ * - Version 1, 2, 3 or 4 is upgraded to version 5 by adding the missing tables, but
  *   only when the database holds exactly the schema this code wrote at that
  *   version and no application identifier.
- * - An empty database receives the whole schema at version 4.
+ * - An empty database receives the whole schema at version 5.
  * - A higher version is refused as `newer_schema_version`.
  * - Any other version, a version 0 database with other objects, or one with
  *   an application identifier is refused as `not_a_project_database`.
