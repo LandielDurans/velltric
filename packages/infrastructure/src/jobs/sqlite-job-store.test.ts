@@ -1,0 +1,275 @@
+import {
+  type Job,
+  JobId,
+  Project,
+  ProjectId,
+  ProjectName,
+  ProjectNotFoundError,
+  SessionId,
+  transition,
+} from "@velltric/core";
+import Database from "better-sqlite3";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { SqliteWorkspaceDatabase } from "../workspace/sqlite-workspace-database.js";
+import { StoredJobIntegrityError } from "./stored-job-integrity-error.js";
+
+const projectA = "01890000-0000-7000-8000-00000000000a";
+const projectB = "01890000-0000-7000-8000-00000000000b";
+const id = (number: number) =>
+  `01890000-0000-7000-a000-${String(number).padStart(12, "0")}`;
+const at = (second: number) =>
+  new Date(Date.UTC(2026, 10, 30, 12, 0, second)).toISOString();
+
+const handles: { close(): unknown }[] = [];
+const directories: string[] = [];
+afterEach(() => {
+  // Connections close before their directory goes: Windows refuses to
+  // remove an open database file.
+  for (const handle of handles.splice(0)) handle.close();
+  for (const directory of directories.splice(0)) {
+    rmSync(directory, {
+      recursive: true,
+      force: true,
+      maxRetries: 3,
+      retryDelay: 100,
+    });
+  }
+});
+
+function open(location = ":memory:") {
+  const database = SqliteWorkspaceDatabase.open(location);
+  handles.push(database);
+  return database;
+}
+
+function setup(location?: string) {
+  const database = open(location);
+  for (const project of [projectA, projectB]) {
+    database.projects.add(
+      Project.create({
+        id: ProjectId.from(project),
+        name: ProjectName.from("P"),
+      }),
+    );
+  }
+  return database;
+}
+
+function queued(number: number, project = projectA, second = number): Job {
+  return {
+    id: JobId.from(id(number)),
+    projectId: ProjectId.from(project),
+    sessionId: SessionId.from("01890000-0000-7000-9000-000000000001"),
+    kind: "scan",
+    profile: "basic",
+    state: "queued",
+    stage: null,
+    targetUrl: "https://app.example/app",
+    createdAt: at(second),
+    startedAt: null,
+    finishedAt: null,
+    result: null,
+    error: null,
+    limitations: [],
+  };
+}
+
+/** A job that ran and ended partial, with a result. */
+function partial(number: number): Job {
+  const running = transition(queued(number), "running", {
+    stage: "navigating",
+    startedAt: at(30),
+  });
+  return transition({ ...running, stage: "capturing" }, "partial", {
+    finishedAt: at(40),
+    result: {
+      url: "https://app.example/app/home",
+      status: 200,
+      blockedRequests: 1,
+      snapshotId: id(500),
+      blueprintId: null,
+    },
+    limitations: ["blueprint_not_derived"],
+  });
+}
+
+describe("SqliteJobStore", () => {
+  it("adds a job, saves its changes and reads it back as written", () => {
+    const store = setup().jobs;
+    const job = queued(1);
+
+    store.add(job);
+    const ended = partial(1);
+    store.save(ended);
+
+    expect(store.find(job.id)).toStrictEqual(ended);
+    expect(store.find(JobId.from(id(99)))).toBeUndefined();
+  });
+
+  it("lists a project's jobs newest first, up to the limit, and no other project's", () => {
+    const store = setup().jobs;
+    for (const number of [1, 3, 2]) store.add(queued(number));
+    store.add(queued(4, projectB));
+
+    expect(
+      store.list(ProjectId.from(projectA), 2).map((job) => job.id.value),
+    ).toStrictEqual([id(3), id(2)]);
+    expect(store.list(ProjectId.from(projectB), 10)).toHaveLength(1);
+  });
+
+  it("refuses a job of a missing project, a duplicate, and saving one never added", () => {
+    const store = setup().jobs;
+    store.add(queued(1));
+
+    expect(() => {
+      store.add(queued(2, "01890000-0000-7000-8000-00000000000f"));
+    }).toThrow(ProjectNotFoundError);
+    expect(() => {
+      store.add(queued(1));
+    }).toThrow();
+    expect(() => {
+      store.save(queued(3));
+    }).toThrow(TypeError);
+  });
+
+  it("interrupts every unfinished job, and only those", () => {
+    const store = setup().jobs;
+    const waiting = queued(1);
+    const running = transition(queued(2), "running", {
+      stage: "navigating",
+      startedAt: at(10),
+    });
+    const cancelling = transition(
+      transition(queued(3), "running", {
+        stage: "capturing",
+        startedAt: at(10),
+      }),
+      "cancelling",
+    );
+    const done = partial(4);
+    for (const job of [waiting, running, cancelling]) store.add(job);
+    store.add(queued(4));
+    store.save(done);
+
+    expect(store.interruptUnfinished(at(50))).toBe(3);
+    expect(
+      [1, 2, 3, 4].map((number) => {
+        const job = store.find(JobId.from(id(number)));
+        return [job?.state, job?.finishedAt, job?.stage];
+      }),
+    ).toStrictEqual([
+      ["interrupted", at(50), null],
+      ["interrupted", at(50), "navigating"],
+      ["interrupted", at(50), "capturing"],
+      ["partial", at(40), "capturing"],
+    ]);
+    expect(store.interruptUnfinished(at(60))).toBe(0);
+  });
+});
+
+describe("SqliteJobStore with raw writes", () => {
+  /** A database file with one partial job, and a raw connection to it. */
+  function prepared() {
+    const directory = mkdtempSync(join(tmpdir(), "velltric-jobs-"));
+    directories.push(directory);
+    const location = join(directory, "velltric.db");
+    const database = setup(location);
+    database.jobs.add(queued(1));
+    database.jobs.save(partial(1));
+    const raw = new Database(location);
+    handles.push(raw);
+    const reopen = () => open(location).jobs;
+    return { raw, reopen };
+  }
+
+  it.each([
+    ["an unknown state", "UPDATE jobs SET state = 'paused'"],
+    ["an unknown stage", "UPDATE jobs SET stage = 'planning'"],
+    ["another kind", "UPDATE jobs SET kind = 'crawl'"],
+    ["a result that is not JSON", "UPDATE jobs SET result = '{corrupted'"],
+    [
+      "limitations that are not JSON",
+      "UPDATE jobs SET limitations = '[corrupted'",
+    ],
+  ])("refuses in the database %s", (_description, statement) => {
+    const { raw } = prepared();
+
+    expect(() => raw.exec(statement)).toThrow();
+  });
+
+  it.each([
+    ["an invalid job identifier", "UPDATE jobs SET id = 'corrupted-id'"],
+    ["an unknown profile", "UPDATE jobs SET profile = 'corrupted'"],
+    ["a time that is not ISO 8601", "UPDATE jobs SET created_at = 'yesterday'"],
+    [
+      "an impossible date",
+      "UPDATE jobs SET finished_at = '2026-02-30T00:00:00.000Z'",
+    ],
+    [
+      "an unknown error code",
+      "UPDATE jobs SET state = 'failed', error = 'corrupted', result = NULL, limitations = '[]'",
+    ],
+    [
+      "a failure without an error",
+      "UPDATE jobs SET state = 'failed', result = NULL, limitations = '[]'",
+    ],
+    [
+      "a finished job without a finish time",
+      "UPDATE jobs SET finished_at = NULL",
+    ],
+    ["a running job with a finish time", "UPDATE jobs SET state = 'running'"],
+    ["a partial job without a result", "UPDATE jobs SET result = NULL"],
+    ["a partial job without limitations", "UPDATE jobs SET limitations = '[]'"],
+    [
+      "a limitation that makes nothing partial",
+      `UPDATE jobs SET limitations = '["frames_not_captured"]'`,
+    ],
+    [
+      "a repeated limitation",
+      `UPDATE jobs SET limitations = '["dom_too_large","dom_too_large"]'`,
+    ],
+    [
+      "a result with an extra field",
+      `UPDATE jobs SET result = json_set(result, '$.corrupted', 1)`,
+    ],
+    [
+      "a result with an invalid snapshot",
+      `UPDATE jobs SET result = json_set(result, '$.snapshotId', 'corrupted')`,
+    ],
+    [
+      "a result with an impossible status",
+      `UPDATE jobs SET result = json_set(result, '$.status', 42)`,
+    ],
+    ["a started job without a start time", "UPDATE jobs SET started_at = NULL"],
+    [
+      "a queued job with a start time",
+      "UPDATE jobs SET state = 'queued', finished_at = NULL, result = NULL, limitations = '[]'",
+    ],
+  ])("reports a job with %s, without echoing it", (_description, statement) => {
+    const { raw, reopen } = prepared();
+    raw.exec(statement);
+    const store = reopen();
+
+    // A row whose identifier changed is reached only by listing.
+    const reads = [() => store.list(ProjectId.from(projectA), 10)];
+    if (!statement.includes("SET id")) {
+      reads.push(() =>
+        [store.find(JobId.from(id(1)))].flatMap((job) => job ?? []),
+      );
+    }
+    for (const read of reads) {
+      let error: unknown;
+      try {
+        read();
+      } catch (failure) {
+        error = failure;
+      }
+      expect(error).toBeInstanceOf(StoredJobIntegrityError);
+      expect(String(error)).not.toContain("corrupted");
+    }
+  });
+});

@@ -36,3 +36,6 @@ export {
 export { FileArtifactStore } from "./capture/file-artifact-store.js";
 export { RandomUuidV7CaptureIdSource } from "./capture/random-uuid-v7-capture-id-source.js";
 export type { SqliteSnapshotStore } from "./capture/sqlite-snapshot-store.js";
+export { RandomUuidV7JobIdSource } from "./jobs/random-uuid-v7-job-id-source.js";
+export type { SqliteJobStore } from "./jobs/sqlite-job-store.js";
+export { StoredJobIntegrityError } from "./jobs/stored-job-integrity-error.js";
