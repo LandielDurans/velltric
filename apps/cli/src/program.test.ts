@@ -530,6 +530,182 @@ describe("velltric session", () => {
   });
 });
 
+describe("velltric scan and job", () => {
+  const job = {
+    id: "01890000-0000-7000-a000-000000000005",
+    projectId: project.id,
+    sessionId: "01890000-0000-7000-9000-000000000001",
+    kind: "scan",
+    profile: "basic",
+    state: "queued",
+    stage: null,
+    targetUrl: "https://app.example/app",
+    createdAt: "2026-11-30T12:00:00.000Z",
+    startedAt: null,
+    finishedAt: null,
+    result: null,
+    error: null,
+    limitations: [],
+  };
+  const running = {
+    ...job,
+    state: "running",
+    stage: "capturing",
+    startedAt: "2026-11-30T12:00:01.000Z",
+  };
+  const partial = {
+    ...running,
+    state: "partial",
+    finishedAt: "2026-11-30T12:00:05.000Z",
+    result: {
+      url: "https://app.example/app",
+      status: 200,
+      blockedRequests: 1,
+      snapshotId: "01890000-0000-7000-a000-000000000001",
+      blueprintId: null,
+    },
+    limitations: ["blueprint_not_derived"],
+  };
+  const failed = {
+    ...running,
+    state: "failed",
+    stage: "navigating",
+    finishedAt: "2026-11-30T12:00:05.000Z",
+    error: "navigation_failed",
+  };
+
+  /** Answers the scan with `job`, then each reading with the next body. */
+  function scripted(readings: unknown[], calls: string[]) {
+    return connectionWith((method, url) => {
+      calls.push(`${method} ${url}`);
+      return method === "POST"
+        ? json(202, job)
+        : json(200, readings.shift() ?? readings.at(-1));
+    });
+  }
+
+  it("starts a scan and prints the queued job without waiting", async () => {
+    const output = recorder();
+    const calls: string[] = [];
+
+    const code = await runCli(
+      ["scan", project.id, job.sessionId, "https://app.example/app?x=1"],
+      output,
+      scripted([], calls),
+    );
+
+    expect(code).toBe(exitCodes.success);
+    expect(calls).toStrictEqual(["POST http://127.0.0.1:43210/api/v1/scans"]);
+    expect(output.stdout).toStrictEqual([
+      `${job.id}  queued  https://app.example/app`,
+    ]);
+  });
+
+  it("waits for the job with --wait, reading it between pauses", async () => {
+    const output = recorder();
+    const calls: string[] = [];
+    const pauses: number[] = [];
+
+    const code = await runCli(
+      ["scan", "--wait", project.id, job.sessionId, "https://app.example/app"],
+      output,
+      scripted([running, partial], calls),
+      {
+        pause: (milliseconds) => {
+          pauses.push(milliseconds);
+          return Promise.resolve();
+        },
+      },
+    );
+
+    expect(code).toBe(exitCodes.success);
+    expect(pauses).toStrictEqual([500, 500]);
+    expect(calls).toStrictEqual([
+      "POST http://127.0.0.1:43210/api/v1/scans",
+      `GET http://127.0.0.1:43210/api/v1/jobs/${job.id}`,
+      `GET http://127.0.0.1:43210/api/v1/jobs/${job.id}`,
+    ]);
+    expect(output.stdout).toStrictEqual([
+      `${job.id}  partial (capturing)  https://app.example/app`,
+      "  loaded https://app.example/app (status 200); 1 requests outside the scope blocked",
+      `  snapshot ${partial.result.snapshotId}`,
+      "  no blueprint derived",
+      "  limitations: blueprint_not_derived",
+    ]);
+  });
+
+  it("exits with 5 when the job it waited for failed, printing the job as JSON with --json", async () => {
+    const output = recorder();
+
+    const code = await runCli(
+      [
+        "--json",
+        "scan",
+        "--wait",
+        project.id,
+        job.sessionId,
+        "https://app.example/app",
+      ],
+      output,
+      scripted([failed], []),
+      { pause: () => Promise.resolve() },
+    );
+
+    expect(code).toBe(exitCodes.apiError);
+    expect(
+      output.stdout.map((line) => JSON.parse(line) as unknown),
+    ).toStrictEqual([failed]);
+    expect(output.stderr).toStrictEqual([
+      "The scan ended failed (navigation_failed).",
+    ]);
+  });
+
+  it("shows, cancels and lists jobs", async () => {
+    const output = recorder();
+    const sent: Sent[] = [];
+    const run = (argv: string[], status: number, body: unknown) =>
+      runCli(argv, output, recording(sent, "secret-token", status, body));
+
+    const codes = [
+      await run(["job", "get", job.id], 200, failed),
+      await run(["job", "cancel", job.id], 200, {
+        ...running,
+        state: "cancelling",
+      }),
+      await run(["job", "list", project.id], 200, { jobs: [partial, job] }),
+      await run(["job", "list", project.id], 200, { jobs: [] }),
+      await run(["job", "cancel", job.id], 409, {
+        error: {
+          code: "job_finished",
+          message: "The job has already finished.",
+        },
+      }),
+    ];
+
+    expect(codes).toStrictEqual([0, 0, 0, 0, exitCodes.apiError]);
+    expect(
+      sent.map((request) => `${request.method} ${request.url}`),
+    ).toStrictEqual([
+      `GET http://127.0.0.1:43210/api/v1/jobs/${job.id}`,
+      `POST http://127.0.0.1:43210/api/v1/jobs/${job.id}/cancel`,
+      `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/jobs`,
+      `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/jobs`,
+      `POST http://127.0.0.1:43210/api/v1/jobs/${job.id}/cancel`,
+    ]);
+    expect(output.stdout).toStrictEqual([
+      `${job.id}  failed (navigating)  https://app.example/app`,
+      "  error: navigation_failed",
+      `${job.id}  cancelling (capturing)  https://app.example/app`,
+      `${job.id}  partial (capturing)  https://app.example/app`,
+      `${job.id}  queued  https://app.example/app`,
+      "No jobs.",
+    ]);
+    expect(output.stderr).toStrictEqual([
+      "The job has already finished. (job_finished)",
+    ]);
+  });
+});
+
 describe("velltric capture, snapshot and evidence", () => {
   const evidence = {
     id: "01890000-0000-7000-a000-000000000002",

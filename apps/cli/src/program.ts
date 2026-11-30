@@ -25,6 +25,8 @@ import {
   sessionLine,
   snapshotLine,
   snapshotLines,
+  jobLine,
+  jobLines,
   statusLine,
   terminalJson,
 } from "./output.js";
@@ -34,11 +36,24 @@ type Connect = (options: {
   dataDirectory?: string;
 }) => Promise<LocalDaemonConnection>;
 
-/** What only a person at a terminal may use; replaced in tests. */
+/** What only a person at a terminal may use, and timing; replaced in tests. */
 export interface PersonalAccess {
   /** Connects with the admin token, which may grant or revoke scope. */
   readonly connectAsAdmin?: Connect;
   readonly terminal?: Terminal;
+  /** Waits between two readings of a job. */
+  readonly pause?: (milliseconds: number) => Promise<void>;
+}
+
+/** How often `scan --wait` reads its job, and for how long at most. */
+const jobPolling = { interval: 500, limit: 10 * 60 * 1000 } as const;
+
+/** A job that `scan --wait` followed ended without its result. */
+class JobUnsuccessfulError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "JobUnsuccessfulError";
+  }
 }
 
 /** A person did not confirm, or could not confirm, a scope change. */
@@ -67,6 +82,10 @@ export async function runCli(
   let exitCode: number = exitCodes.success;
   const connectAsAdmin = personal.connectAsAdmin ?? connectToLocalDaemonAsAdmin;
   const terminal = personal.terminal ?? processTerminal;
+  const pause =
+    personal.pause ??
+    ((milliseconds: number) =>
+      new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
 
   const program = new Command("velltric")
     .description("Manage Velltric through the local daemon.")
@@ -518,6 +537,104 @@ export async function runCli(
       }),
     );
 
+  const scan = program
+    .command("scan")
+    .argument("<projectId>", "project identifier")
+    .argument("<sessionId>", "session identifier")
+    .argument("<url>", "URL to scan; it must be within the granted scope")
+    .option(
+      "--wait",
+      "wait until the job ends, and exit with 5 unless it succeeded",
+    )
+    .description(
+      "scan a page as a job: navigate the session to the URL, then capture it",
+    );
+
+  scan.action(
+    withDaemon(
+      async (
+        { client },
+        options,
+        [projectId = "", sessionId = "", url = ""],
+      ) => {
+        let job = await client.scan({ projectId, sessionId, url });
+        if (scan.opts<{ wait?: boolean }>().wait === true) {
+          const started = Date.now();
+          while (["queued", "running", "cancelling"].includes(job.state)) {
+            if (Date.now() - started > jobPolling.limit) {
+              throw new Error(
+                `The job has not finished yet; read it with: velltric job get ${job.id}`,
+              );
+            }
+            await pause(jobPolling.interval);
+            job = await client.getJob(job.id);
+          }
+        }
+
+        print(options, job, () => {
+          for (const line of jobLines(job)) {
+            output.out(line);
+          }
+        });
+        if (["failed", "cancelled", "interrupted"].includes(job.state)) {
+          throw new JobUnsuccessfulError(
+            `The scan ended ${job.state}${job.error === null ? "" : ` (${job.error})`}.`,
+          );
+        }
+      },
+    ),
+  );
+
+  const job = program.command("job").description("read and cancel jobs");
+
+  job
+    .command("get")
+    .argument("<jobId>", "job identifier")
+    .description("show a job: its state, stage, result or error")
+    .action(
+      withDaemon(async ({ client }, options, [jobId = ""]) => {
+        const found = await client.getJob(jobId);
+        print(options, found, () => {
+          for (const line of jobLines(found)) {
+            output.out(line);
+          }
+        });
+      }),
+    );
+
+  job
+    .command("cancel")
+    .argument("<jobId>", "job identifier")
+    .description(
+      "cancel a queued job, or stop a running one before its next step",
+    )
+    .action(
+      withDaemon(async ({ client }, options, [jobId = ""]) => {
+        const cancelled = await client.cancelJob(jobId);
+        print(options, cancelled, () => {
+          output.out(jobLine(cancelled));
+        });
+      }),
+    );
+
+  job
+    .command("list")
+    .argument("<projectId>", "project identifier")
+    .description("list the newest jobs of a project")
+    .action(
+      withDaemon(async ({ client }, options, [projectId = ""]) => {
+        const listed = await client.listJobs(projectId);
+        print(options, listed, () => {
+          if (listed.jobs.length === 0) {
+            output.out("No jobs.");
+          }
+          for (const item of listed.jobs) {
+            output.out(jobLine(item));
+          }
+        });
+      }),
+    );
+
   const blueprintGet = program
     .command("blueprint")
     .description("read blueprints derived from captures")
@@ -644,6 +761,11 @@ async function runAction(
     if (error instanceof NotConfirmedError) {
       output.error(error.message);
       return exitCodes.notConfirmed;
+    }
+
+    if (error instanceof JobUnsuccessfulError) {
+      output.error(error.message);
+      return exitCodes.apiError;
     }
 
     if (error instanceof DaemonNotRunningError) {
