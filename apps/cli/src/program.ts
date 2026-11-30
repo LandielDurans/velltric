@@ -26,6 +26,7 @@ import {
   snapshotLine,
   snapshotLines,
   statusLine,
+  terminalJson,
 } from "./output.js";
 import { processTerminal, type Terminal } from "./terminal.js";
 
@@ -122,7 +123,7 @@ export async function runCli(
     human: () => void,
   ): void => {
     if (options.json === true) {
-      output.out(JSON.stringify(body));
+      output.out(terminalJson(body));
     } else {
       human();
     }
