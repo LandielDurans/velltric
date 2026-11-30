@@ -22,9 +22,13 @@ src/
     index.ts            public surface of the Capture module
     domain/
     application/
+  jobs/
+    index.ts            public surface of the Jobs module
+    domain/
+    application/
 ```
 
-Two modules exist: Workspace and Capture, each with a domain layer and an application layer. Capture uses Workspace only through its public surface. The application layer defines the ports it needs; `@velltric/infrastructure` implements them.
+Three modules exist: Workspace, Capture and Jobs, each with a domain layer and an application layer. Capture uses Workspace, and Jobs uses both, only through their public surfaces; jobs are a cross-cutting capability that coordinates the others. The application layer defines the ports it needs; `@velltric/infrastructure` implements them.
 
 ## Workspace: Project
 
@@ -166,6 +170,18 @@ Each capture also derives a `Blueprint` (schema version 1, `kind: "reference"`),
 - `referenceId` is the project's reference on the page's origin whose path is the longest prefix of the page's path at a segment boundary, or `null`.
 - `parseBlueprint` accepts exactly schema version 1 within its bounds and raises `CaptureValidationError` (`invalid_blueprint`) otherwise; the capture validates what it derives, and refuses one over 256 KiB of JSON.
 - `getProjectBlueprint` (the newest, or that of one of the project's snapshots) and `getBlueprint` read them back; `BlueprintNotFoundError` when there is none. Their texts are untrusted page data.
+
+## Jobs: scans
+
+`ScanJobs` runs scans as jobs in the daemon's process and records every change of their state in a `JobStore`, so status outlives the process; the work itself does not resume.
+
+- **Submission** (`submit`): the profile must be `basic` (`UnsupportedProfileError`), the project must exist, the session must be open and belong to it (`SessionNotFoundError`), at most `jobLimits.queued` (20) jobs may wait (`JobQueueFullError`), and the URL must be covered by the scope (`NavigationBlockedError`), all before anything is queued. The job's `targetUrl` keeps no query string or fragment; the full URL lives only in memory while the job waits or runs.
+- **A scan** navigates its session to the URL, then captures the page, through the session manager, so its steps run in the session's call queue. Its result holds the final URL, the status, the blocked requests and the snapshot and blueprint identifiers.
+- **States:** `queued`, `running` and `cancelling`, then exactly one of `completed`, `partial` (a snapshot was stored, but evidence was too large or no blueprint was derived; `limitations` say which), `failed` (an `error` code: `navigation_blocked`, `navigation_failed`, `capture_not_in_scope`, `capture_timeout`, `session_not_found`, `browser_unavailable`, `job_timeout` or `job_failed`), `cancelled` and `interrupted`. `transition` refuses any other change. `stage` is the step running, or the last one reached.
+- **Limits** (`jobLimits`): at most 2 jobs run at once, one per session; a job running over 120 seconds fails with `job_timeout`, while its step still ends within its own bounds and keeps what it stored, and its session stays busy until then.
+- **Cancellation** (`cancel`): a queued job is cancelled at once; a running one becomes `cancelling` and stops before its next step, so no capture starts after cancellation was asked; one cancelled while capturing ends with the capture's outcome. A finished job raises `JobFinishedError`.
+- **Recovery:** `recover` marks the jobs a previous process left `queued`, `running` or `cancelling` as `interrupted`; `stop` interrupts this process's jobs and starts no other. Jobs are never resumed.
+- Time limits use a `Timer` port, and a store failure while a job runs does not stop the executor.
 
 ## Provisional choices
 

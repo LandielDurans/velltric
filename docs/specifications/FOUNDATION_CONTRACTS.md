@@ -20,7 +20,7 @@ External transport is STDIO; the adapter forwards authorized operations through 
 | velltric_blueprint_get  | Read a bounded blueprint             |
 | velltric_evidence_get   | Retrieve selected sanitized evidence |
 
-Implemented: `velltric_status`, `velltric_project_create`, `velltric_project_list`, `velltric_project_get` and `velltric_reference_add`, plus `velltric_reference_list`, `velltric_scope_list`, `velltric_scope_check`, `velltric_session_open`, `velltric_session_close`, `velltric_navigate`, `velltric_capture`, `velltric_evidence_get` and `velltric_blueprint_get`, in `apps/mcp`; see its README for their schemas and errors. No MCP tool grants or revokes scope.
+Implemented: `velltric_status`, `velltric_project_create`, `velltric_project_list`, `velltric_project_get` and `velltric_reference_add`, plus `velltric_reference_list`, `velltric_scope_list`, `velltric_scope_check`, `velltric_session_open`, `velltric_session_close`, `velltric_navigate`, `velltric_capture`, `velltric_evidence_get`, `velltric_blueprint_get`, `velltric_scan`, `velltric_job_get` and `velltric_job_cancel`, in `apps/mcp`; see its README for their schemas and errors. No MCP tool grants or revokes scope.
 
 Project and object IDs must be checked against granted scope. The scan request carries project, session, profile and target; unsupported capabilities must be rejected or disclosed, not silently reported as complete.
 
@@ -47,11 +47,13 @@ Proposed routes under `/api/v1`:
 
 All protected operations require authentication and authorization. Use bounded input/output sizes, pagination, request identifiers and sanitized errors. Long jobs return HTTP 202 with a job ID. SSE is proposed for notification, polling for recovery. The API must reject unauthorized browser origins and invalid Host values. Web UI startup must not leak the daemon credential. OpenAPI is proposed; its schema generation and version policy need review.
 
-Implemented: `GET /health`, `GET/POST /projects`, `GET /projects/:id`, `GET/POST /projects/:id/references`, `GET/POST /projects/:id/scope/grants`, `DELETE /projects/:id/scope/grants/:grantId`, `POST /projects/:id/scope/check`, `GET/POST /projects/:id/sessions`, `DELETE /sessions/:id`, `POST /sessions/:id/navigate`, `POST /sessions/:id/capture`, `GET /projects/:id/snapshots`, `GET /snapshots/:id`, `GET /evidence/:id`, `GET /evidence/:id/content`, `GET /projects/:id/blueprint` and `GET /blueprints/:id`, all under `/api/v1`. Their exact request, response and error shapes are documented in `apps/daemon/README.md`.
+Implemented: `GET /health`, `GET/POST /projects`, `GET /projects/:id`, `GET/POST /projects/:id/references`, `GET/POST /projects/:id/scope/grants`, `DELETE /projects/:id/scope/grants/:grantId`, `POST /projects/:id/scope/check`, `GET/POST /projects/:id/sessions`, `DELETE /sessions/:id`, `POST /sessions/:id/navigate`, `POST /sessions/:id/capture`, `GET /projects/:id/snapshots`, `GET /snapshots/:id`, `GET /evidence/:id`, `GET /evidence/:id/content`, `GET /projects/:id/blueprint`, `GET /blueprints/:id`, `POST /scans`, `GET /jobs/:id`, `POST /jobs/:id/cancel` and `GET /projects/:id/jobs`, all under `/api/v1`. Their exact request, response and error shapes are documented in `apps/daemon/README.md`.
 
 ## Jobs
 
 Suggested states: queued, planning, running, waiting, cancelling, cancelled, completed, partial, failed, interrupted. A possible finalizing phase requires explicit state-machine review. Report stage and percentage only when measurable; state recovery is independent of SSE delivery.
+
+Implemented for the Foundation (ADR-003, ADR-006, ADR-016): scans run as jobs with the states queued, running, cancelling, completed, partial, failed, cancelled and interrupted; planning, waiting and finalizing are not used. A running job reports its stage (navigating or capturing), never a percentage. Status is read by polling; `GET /events` is not implemented.
 
 ## Blueprint
 
