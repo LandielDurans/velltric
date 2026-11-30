@@ -44,6 +44,24 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # Playwright's headless Chromium, used by the browser session tests. It is
+      # cached by the Playwright version pinned in the infrastructure package.
+      - name: Cache the Playwright browser
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.os == 'Windows' && '~\AppData\Local\ms-playwright' || '~/.cache/ms-playwright' }}
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('packages/infrastructure/package.json') }}
+
+      - name: Install the Playwright browser
+        run: pnpm --filter @velltric/infrastructure exec playwright-core install chromium --only-shell
+
+      # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor,
+      # and Chromium's sandbox needs them. This changes only this disposable
+      # runner; Velltric always requires the sandbox.
+      - name: Allow the Chromium sandbox
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Check formatting
         run: pnpm run format:check
 

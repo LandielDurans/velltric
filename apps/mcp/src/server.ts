@@ -6,8 +6,10 @@ import {
   projectListBody,
   referenceBody,
   referenceListBody,
+  navigationBody,
   scopeDenialReason,
   scopeGrantListBody,
+  sessionBody,
 } from "@velltric/contracts";
 import { z } from "zod";
 
@@ -204,6 +206,74 @@ export function createVelltricMcpServer(
       annotations: { readOnlyHint: true },
     },
     ({ projectId, url }) => call((client) => client.checkScope(projectId, url)),
+  );
+
+  const scopeNote =
+    "Only origins the person granted can be reached; ask them to run `velltric scope grant` to widen the scope.";
+
+  server.registerTool(
+    "velltric_session_open",
+    {
+      title: "Open a Velltric browser session",
+      description: `Open an isolated, headless browser session for a project. It has one tab, no login and no stored data, and ends after 15 minutes without use. At most four sessions can be open. ${scopeNote}`,
+      inputSchema: z.strictObject({
+        projectId: z.string().describe("Project identifier"),
+      }),
+      outputSchema: sessionBody,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    ({ projectId }) => call((client) => client.openSession(projectId)),
+  );
+
+  server.registerTool(
+    "velltric_session_close",
+    {
+      title: "Close a Velltric browser session",
+      description: "Close a browser session and stop its browser.",
+      inputSchema: z.strictObject({
+        sessionId: z.string().describe("Session identifier"),
+      }),
+      outputSchema: z.strictObject({
+        sessionId: z.string(),
+        closed: z.literal(true),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    ({ sessionId }) =>
+      call(async (client) => {
+        await client.closeSession(sessionId);
+        return { sessionId, closed: true };
+      }),
+  );
+
+  server.registerTool(
+    "velltric_navigate",
+    {
+      title: "Navigate a Velltric browser session",
+      description: `Load a URL in a browser session and wait for the page to load. Returns the final URL without query string, the HTTP status, whether a redirect happened and how many requests of the page were blocked for being outside the scope; no page content. A URL or redirect outside the scope fails with navigation_blocked and its reason. ${scopeNote}`,
+      inputSchema: z.strictObject({
+        sessionId: z.string().describe("Session identifier"),
+        url: z.string().describe("Absolute http or https URL to load"),
+      }),
+      outputSchema: navigationBody,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    ({ sessionId, url }) => call((client) => client.navigate(sessionId, url)),
   );
 
   return server;

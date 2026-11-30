@@ -2,8 +2,10 @@ import type {
   HealthBody,
   ProjectBody,
   ReferenceBody,
+  NavigationBody,
   ScopeDecisionBody,
   ScopeGrantBody,
+  SessionBody,
 } from "@velltric/contracts";
 
 /** Where the CLI writes; replaced in tests. */
@@ -50,4 +52,21 @@ export function scopeDecisionLine(decision: ScopeDecisionBody): string {
   return decision.addresses.length === 0
     ? "Allowed."
     : `Allowed; checked addresses: ${decision.addresses.join(", ")}.`;
+}
+
+export function sessionLine(session: SessionBody): string {
+  return `${session.id}  project ${session.projectId}`;
+}
+
+export function navigationLine(navigation: NavigationBody): string {
+  const status =
+    navigation.status === null
+      ? "no response"
+      : `status ${String(navigation.status)}`;
+  const redirected = navigation.redirected ? ", after a redirect" : "";
+  const blocked =
+    navigation.blockedRequests === 0
+      ? "no request blocked"
+      : `${String(navigation.blockedRequests)} ${navigation.blockedRequests === 1 ? "request" : "requests"} outside the scope blocked`;
+  return `Loaded ${navigation.url} (${status}${redirected}); ${blocked}.`;
 }

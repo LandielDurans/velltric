@@ -1,4 +1,10 @@
 import {
+  BrowserUnavailableError,
+  CaptureValidationError,
+  NavigationBlockedError,
+  NavigationFailedError,
+  SessionLimitReachedError,
+  SessionNotFoundError,
   DuplicateProjectIdError,
   DuplicateReferenceIdError,
   PrimaryReferenceExistsError,
@@ -63,6 +69,34 @@ export function mapError(error: unknown): MappedError {
 
   if (error instanceof WorkspaceValidationError) {
     return mapped(400, error.code, error.message);
+  }
+
+  if (error instanceof CaptureValidationError) {
+    return mapped(400, error.code, error.message);
+  }
+
+  if (error instanceof SessionNotFoundError) {
+    return mapped(404, "session_not_found", error.message);
+  }
+
+  if (error instanceof SessionLimitReachedError) {
+    return mapped(409, "session_limit_reached", error.message);
+  }
+
+  // The reason tells the caller which scope rule refused the URL; the URL
+  // itself is never repeated.
+  if (error instanceof NavigationBlockedError) {
+    return mapped(422, "navigation_blocked", error.message, {
+      reason: error.reason,
+    });
+  }
+
+  if (error instanceof NavigationFailedError) {
+    return mapped(502, "navigation_failed", error.message);
+  }
+
+  if (error instanceof BrowserUnavailableError) {
+    return mapped(503, "browser_unavailable", error.message);
   }
 
   if (error instanceof ProjectNotFoundError) {

@@ -16,6 +16,12 @@ import {
   scopeGrantBody,
   type ScopeGrantListBody,
   scopeGrantListBody,
+  type NavigationBody,
+  navigationBody,
+  type SessionBody,
+  sessionBody,
+  type SessionListBody,
+  sessionListBody,
 } from "@velltric/contracts";
 
 import {
@@ -153,6 +159,41 @@ export class VelltricClient {
       "POST",
       `/projects/${encodeURIComponent(projectId)}/scope/check`,
       scopeDecisionBody,
+      { url },
+    );
+  }
+
+  /** Opens an isolated browser session for the project. */
+  openSession(projectId: string): Promise<SessionBody> {
+    return this.#request(
+      "POST",
+      `/projects/${encodeURIComponent(projectId)}/sessions`,
+      sessionBody,
+    );
+  }
+
+  listSessions(projectId: string): Promise<SessionListBody> {
+    return this.#request(
+      "GET",
+      `/projects/${encodeURIComponent(projectId)}/sessions`,
+      sessionListBody,
+    );
+  }
+
+  closeSession(sessionId: string): Promise<void> {
+    return this.#request(
+      "DELETE",
+      `/sessions/${encodeURIComponent(sessionId)}`,
+      noContent,
+    );
+  }
+
+  /** Loads a URL in the session; only the granted scope can be reached. */
+  navigate(sessionId: string, url: string): Promise<NavigationBody> {
+    return this.#request(
+      "POST",
+      `/sessions/${encodeURIComponent(sessionId)}/navigate`,
+      navigationBody,
       { url },
     );
   }

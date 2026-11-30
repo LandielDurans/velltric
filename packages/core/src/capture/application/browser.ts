@@ -1,0 +1,80 @@
+import type { ScopeDecision } from "../../workspace/index.js";
+
+/** A denial reason of a scope decision. */
+export type ScopeDenialReason = Exclude<ScopeDecision["reason"], "granted">;
+
+/**
+ * The scope of one session's project, as the browser must enforce it. Built
+ * by the core from the Workspace rules; the browser adapter only applies it.
+ * It never throws: a failure denies.
+ */
+export interface ScopeGate {
+  /** Decision for a request whose full URL is known (plain HTTP). */
+  checkUrl(url: string): Promise<ScopeDecision>;
+  /**
+   * Decision for a tunnel (`CONNECT`) to `host` and `port`, where only the
+   * origin is known. `host` is written as in a URL.
+   */
+  checkConnection(host: string, port: number): Promise<ScopeDecision>;
+  /** Whether a grant covers the URL's origin and path, without resolving. */
+  covers(url: string): boolean;
+}
+
+/** What happened when a session loaded a URL. */
+export type NavigationOutcome =
+  | {
+      readonly kind: "loaded";
+      /** The final URL of the main document. */
+      readonly url: string;
+      /** HTTP status of the main document, or `null` without a response. */
+      readonly status: number | null;
+      /** The URLs of the main document before each redirect, in order. */
+      readonly redirects: readonly string[];
+      readonly blockedRequests: number;
+    }
+  | {
+      /** The gate refused the main document or one of its redirect hops. */
+      readonly kind: "blocked";
+      readonly reason: ScopeDenialReason | undefined;
+      readonly blockedRequests: number;
+    }
+  | {
+      /** A network failure or timeout unrelated to the scope. */
+      readonly kind: "failed";
+      readonly blockedRequests: number;
+    };
+
+/**
+ * A running, isolated browser for one session, with a single tab.
+ *
+ * Contract:
+ *
+ * - Every connection goes through the gate: a refused one is never opened,
+ *   and an allowed one connects only to the addresses of its decision.
+ * - Every request the page makes is checked with `covers` and aborted when
+ *   it is outside the scope.
+ * - Calls are made one at a time by the session manager.
+ */
+export interface BrowserSession {
+  /** Loads `url` in the tab and waits for its `load` event, bounded in time. */
+  navigate(url: string): Promise<NavigationOutcome>;
+  /** Replaces the page with an empty one. */
+  clear(): Promise<void>;
+  /**
+   * Decides every open connection again with the gate and closes those it no
+   * longer allows, or that go to an address the new decision did not check.
+   * Called when the scope shrinks; it never waits for a navigation.
+   */
+  revalidate(): Promise<void>;
+  /** Stops the browser and deletes its temporary profile. */
+  close(): Promise<void>;
+}
+
+/** Starts isolated browsers. */
+export interface Browser {
+  /**
+   * Starts a browser with a fresh temporary profile, enforcing `gate`. Fails
+   * with `BrowserUnavailableError` when no browser is installed.
+   */
+  open(input: { readonly gate: ScopeGate }): Promise<BrowserSession>;
+}

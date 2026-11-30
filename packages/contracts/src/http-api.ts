@@ -116,3 +116,36 @@ export type ScopeGrantListBody = z.infer<typeof scopeGrantListBody>;
 export type CheckScopeRequest = z.infer<typeof checkScopeRequest>;
 export type ScopeDenialReason = z.infer<typeof scopeDenialReason>;
 export type ScopeDecisionBody = z.infer<typeof scopeDecisionBody>;
+
+/** An open browser session. Sessions are never persisted. */
+export const sessionBody = z.strictObject({
+  id: z.string(),
+  projectId: z.string(),
+  state: z.literal("open"),
+});
+
+export const sessionListBody = z.strictObject({
+  sessions: z.array(sessionBody),
+});
+
+export const navigateRequest = z.strictObject({
+  url: z.string(),
+});
+
+/**
+ * Result of a navigation that stayed within the scope: the final URL without
+ * query string or fragment, the HTTP status of the main document (`null`
+ * without a response), whether a redirect happened, and how many requests of
+ * the page the scope refused.
+ */
+export const navigationBody = z.strictObject({
+  url: z.string(),
+  status: z.number().int().nullable(),
+  redirected: z.boolean(),
+  blockedRequests: z.number().int().min(0),
+});
+
+export type SessionBody = z.infer<typeof sessionBody>;
+export type SessionListBody = z.infer<typeof sessionListBody>;
+export type NavigateRequest = z.infer<typeof navigateRequest>;
+export type NavigationBody = z.infer<typeof navigationBody>;

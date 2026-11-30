@@ -13,18 +13,22 @@ The package declares a `velltric` binary for a future installation. The packages
 
 ## Commands
 
-| Command                                                                                        | Does                                                                                             |
-| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `velltric status`                                                                              | Shows whether the daemon answers, with its version, instance and port                            |
-| `velltric project create <name>`                                                               | Creates a project                                                                                |
-| `velltric project list`                                                                        | Lists projects, unordered                                                                        |
-| `velltric project get <id>`                                                                    | Shows a project                                                                                  |
-| `velltric reference add [--primary] <projectId> <url>`                                         | Registers a reference, complementary unless `--primary`; it grants no scope and is not contacted |
-| `velltric reference list <projectId>`                                                          | Lists the references of a project as `<id>  <role>  <url>`                                       |
-| `velltric scope grant [--path-prefix <prefix>] [--allow-private-network] <projectId> <origin>` | Grants navigation within an exact origin and path prefix, after you type the host name           |
-| `velltric scope list <projectId>`                                                              | Lists the grants of a project as `<id>  <origin><prefix>  <network>`                             |
-| `velltric scope revoke <projectId> <grantId>`                                                  | Revokes a grant, after you type its identifier                                                   |
-| `velltric scope check <projectId> <url>`                                                       | Shows whether navigating to the URL is allowed, with the checked addresses, or why not           |
+| Command                                                                                        | Does                                                                                               |
+| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `velltric status`                                                                              | Shows whether the daemon answers, with its version, instance and port                              |
+| `velltric project create <name>`                                                               | Creates a project                                                                                  |
+| `velltric project list`                                                                        | Lists projects, unordered                                                                          |
+| `velltric project get <id>`                                                                    | Shows a project                                                                                    |
+| `velltric reference add [--primary] <projectId> <url>`                                         | Registers a reference, complementary unless `--primary`; it grants no scope and is not contacted   |
+| `velltric reference list <projectId>`                                                          | Lists the references of a project as `<id>  <role>  <url>`                                         |
+| `velltric scope grant [--path-prefix <prefix>] [--allow-private-network] <projectId> <origin>` | Grants navigation within an exact origin and path prefix, after you type the host name             |
+| `velltric scope list <projectId>`                                                              | Lists the grants of a project as `<id>  <origin><prefix>  <network>`                               |
+| `velltric scope revoke <projectId> <grantId>`                                                  | Revokes a grant, after you type its identifier                                                     |
+| `velltric scope check <projectId> <url>`                                                       | Shows whether navigating to the URL is allowed, with the checked addresses, or why not             |
+| `velltric session open <projectId>`                                                            | Opens a headless browser session for the project                                                   |
+| `velltric session list <projectId>`                                                            | Lists the open sessions of the project                                                             |
+| `velltric session navigate <sessionId> <url>`                                                  | Loads a URL within the granted scope and prints the final URL, the status and the blocked requests |
+| `velltric session close <sessionId>`                                                           | Closes a session                                                                                   |
 
 Global options:
 
@@ -40,6 +44,10 @@ Global options:
 - Only then do they connect with the admin token from `daemon-admin.json`. The daemon refuses scope changes with the ordinary token, which is the one the MCP adapter uses.
 
 `scope list` and `scope check` need no confirmation and use the ordinary token. `scope check` exits with 0 whether the URL is allowed or denied; use `--json` to read the decision. With `--json`, `scope revoke` prints nothing, because the API answers `204` without a body.
+
+## Sessions
+
+Sessions need the browser installed once (see `@velltric/infrastructure`). A blocked navigation exits with 5 and prints the scope reason with the code, for example `(navigation_blocked: no_matching_grant)`. With `--json`, `session close` prints nothing.
 
 ## Output
 
@@ -57,7 +65,7 @@ By default each project is printed as `<id>  <name>`. Errors go to stderr as one
 ## Tests
 
 - The program is tested with a scripted client, a scripted terminal and no network: every command, both output modes and every exit code, including refused and wrong confirmations.
-- Process tests start the built daemon in a temporary directory and run the built CLI against it. They show that the CLI refuses to grant or revoke without a terminal, that the ordinary token cannot grant, and list and check a grant made with the admin connection. The confirmation in a real terminal is tested only with the scripted terminal.
+- Process tests start the built daemon in a temporary directory and run the built CLI against it. They show that the CLI refuses to grant or revoke without a terminal, that the ordinary token cannot grant, and list and check a grant made with the admin connection. Another opens a session with the real browser and navigates a site on `127.0.0.1`: within the prefix, outside it, and through a redirect outside it. The confirmation in a real terminal is tested only with the scripted terminal.
 
 ## Limitations
 

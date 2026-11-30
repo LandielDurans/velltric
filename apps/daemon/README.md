@@ -93,9 +93,15 @@ Base URL: `http://127.0.0.1:<port>/api/v1` (or `localhost:<port>`).
 | `POST`   | `/projects/:id/scope/grants`          | Admin bearer    | `201 { "id", "projectId", "origin", "pathPrefix", "allowPrivateNetwork" }`, body `{ "origin": string, "pathPrefix"?: string, "allowPrivateNetwork"?: boolean }` |
 | `GET`    | `/projects/:id/scope/grants`          | Bearer or admin | `200 { "grants": [...] }`, only that project's grants, unordered, not paginated                                                                                 |
 | `DELETE` | `/projects/:id/scope/grants/:grantId` | Admin bearer    | `204`, no body                                                                                                                                                  |
+| `POST`   | `/projects/:id/sessions`              | Bearer or admin | `201 { "id", "projectId", "state": "open" }`, no body                                                                                                           |
+| `GET`    | `/projects/:id/sessions`              | Bearer or admin | `200 { "sessions": [...] }`, the project's open sessions, unordered                                                                                             |
+| `DELETE` | `/sessions/:id`                       | Bearer or admin | `204`, no body                                                                                                                                                  |
+| `POST`   | `/sessions/:id/navigate`              | Bearer or admin | `200 { "url", "status", "redirected", "blockedRequests" }`, body `{ "url": string }`                                                                            |
 | `POST`   | `/projects/:id/scope/check`           | Bearer or admin | `200 { "allowed": true, "reason": "granted", "addresses": [...] }` or `200 { "allowed": false, "reason": string }`, body `{ "url": string }`                    |
 
 Request bodies must be JSON objects with exactly the listed fields, at most 16 KiB.
+
+A session is a headless Chromium for one project, held in memory: at most four are open, one unused for 15 minutes is closed (checked every minute), and all close when the daemon stops. Navigating accepts the ordinary token, because it stays within the scope the person granted: the URL is checked before loading, every connection of the browser goes through a network guard that applies the project's grants and connects only to checked addresses, every request, redirect and WebSocket of the page is checked against the path prefixes, and the browser runs with its sandbox. Revoking a grant closes at once the connections the project's open sessions hold that the narrower scope no longer allows. The browser must be installed first; see `@velltric/infrastructure`. No page content is returned.
 
 A reference records what will be observed. Registering it grants no navigation scope, and the daemon never contacts its URL. The URL is stored in normalized form: scheme and host in lowercase, default port removed.
 
@@ -117,6 +123,12 @@ Every failure answers `{ "error": { "code": string, "message": string, "details"
 | 403       | `admin_token_required`                                                          | Granting or revoking scope with the ordinary token                                                                                                           |
 | 404       | `project_not_found`                                                             | No project with that identifier                                                                                                                              |
 | 404       | `not_found`                                                                     | Unknown route                                                                                                                                                |
+| 400       | `invalid_session_id`                                                            | A session identifier that is not a canonical UUID version 7                                                                                                  |
+| 404       | `session_not_found`                                                             | No open session with that identifier                                                                                                                         |
+| 409       | `session_limit_reached`                                                         | Four sessions are already open                                                                                                                               |
+| 422       | `navigation_blocked`                                                            | The URL or a redirect hop is outside the scope; `details.reason` gives the scope reason, the URL is never echoed                                             |
+| 502       | `navigation_failed`                                                             | The page could not be loaded: network failure or the 30-second timeout                                                                                       |
+| 503       | `browser_unavailable`                                                           | No browser is installed, or its sandbox is not available; the message says what to do                                                                        |
 | 404       | `scope_grant_not_found`                                                         | No grant with that identifier in the project                                                                                                                 |
 | 409       | `project_already_exists`                                                        | The identifier is already stored                                                                                                                             |
 | 409       | `primary_reference_exists`                                                      | The project already has a primary reference                                                                                                                  |
@@ -144,7 +156,7 @@ Messages never contain the token, file paths, stored values or stack traces.
 
 ## Tests
 
-- Routes are tested with Fastify `inject`, covering every row of the error table, with a scripted host resolver.
+- Routes are tested with Fastify `inject`, covering every row of the error table, with a scripted host resolver and, for sessions, a scripted browser behind the real session manager.
 - Data directory resolution, the state file and the lock are tested with injected platform values and probes.
 - The daemon is started in-process to check that it binds `127.0.0.1` only, that it writes a new admin token at every start, and that stopping it removes the state, admin and lock files, on both systems.
 - Ten rounds of three simultaneous in-process starts over a stale lock must each end with exactly one running instance that owns both files. A deterministic test replaces the lock between the stale judgement and the takeover.
@@ -154,7 +166,8 @@ Messages never contain the token, file paths, stored values or stack traces.
 
 ## Limitations
 
-- No CLI, MCP adapter or on-demand start; clients read `daemon.json` themselves.
+- No on-demand start; clients read `daemon.json` themselves.
+- Sessions are lost when the daemon stops; there is no login, no cookie import and no visible browser.
 - `GET /projects` is not paginated.
 - Apart from scope changes, the use cases perform no authorization beyond the shared token: anyone who can read `daemon.json` has access to everything else.
 - Any process of the same operating-system user can read `daemon-admin.json`; the admin token separates the agent's adapter from a person's commands, not one local user's processes from another's.

@@ -57,7 +57,15 @@ function describe(
   }
 
   if (error instanceof VelltricApiError) {
-    return `${error.message} (${error.code})`;
+    const details: unknown = error.details;
+    const reason =
+      typeof details === "object" &&
+      details !== null &&
+      "reason" in details &&
+      typeof details.reason === "string"
+        ? `: ${details.reason}`
+        : "";
+    return `${error.message} (${error.code}${reason})`;
   }
 
   if (

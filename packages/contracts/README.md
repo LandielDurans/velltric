@@ -2,27 +2,31 @@
 
 Wire contracts shared by the Velltric daemon and its clients, defined with Zod.
 
-| Export                   | Describes                                                                                         |
-| ------------------------ | ------------------------------------------------------------------------------------------------- |
-| `healthBody`             | Response of `GET /api/v1/health`                                                                  |
-| `projectBody`            | A project on the wire: `{ id, name }`                                                             |
-| `createProjectRequest`   | Body of `POST /api/v1/projects`: `{ name }`                                                       |
-| `projectListBody`        | Response of `GET /api/v1/projects`: `{ projects }`                                                |
-| `referenceBody`          | A reference on the wire: `{ id, projectId, role, url }`                                           |
-| `addReferenceRequest`    | Body of `POST /api/v1/projects/:id/references`: `{ url, role }`                                   |
-| `referenceListBody`      | Response of `GET /api/v1/projects/:id/references`: `{ references }`                               |
-| `referenceRole`          | `"primary"` or `"complementary"`                                                                  |
-| `scopeGrantBody`         | A scope grant: `{ id, projectId, origin, pathPrefix, allowPrivateNetwork }`                       |
-| `grantScopeRequest`      | Body of `POST /api/v1/projects/:id/scope/grants`: `{ origin, pathPrefix?, allowPrivateNetwork? }` |
-| `scopeGrantListBody`     | Response of `GET /api/v1/projects/:id/scope/grants`: `{ grants }`                                 |
-| `checkScopeRequest`      | Body of `POST /api/v1/projects/:id/scope/check`: `{ url }`                                        |
-| `scopeDecisionBody`      | Its response: `{ allowed: true, reason: "granted", addresses }` or `{ allowed: false, reason }`   |
-| `scopeDenialReason`      | The reasons of a denied decision                                                                  |
-| `errorBody`              | Every error response: `{ error: { code, message, details? } }`                                    |
-| `daemonStateSchema`      | `daemon.json`, schema version 1                                                                   |
-| `daemonAdminStateSchema` | `daemon-admin.json`, schema version 1: `{ schemaVersion, instanceId, adminToken }`                |
+| Export                   | Describes                                                                                           |
+| ------------------------ | --------------------------------------------------------------------------------------------------- |
+| `healthBody`             | Response of `GET /api/v1/health`                                                                    |
+| `projectBody`            | A project on the wire: `{ id, name }`                                                               |
+| `createProjectRequest`   | Body of `POST /api/v1/projects`: `{ name }`                                                         |
+| `projectListBody`        | Response of `GET /api/v1/projects`: `{ projects }`                                                  |
+| `referenceBody`          | A reference on the wire: `{ id, projectId, role, url }`                                             |
+| `addReferenceRequest`    | Body of `POST /api/v1/projects/:id/references`: `{ url, role }`                                     |
+| `referenceListBody`      | Response of `GET /api/v1/projects/:id/references`: `{ references }`                                 |
+| `referenceRole`          | `"primary"` or `"complementary"`                                                                    |
+| `scopeGrantBody`         | A scope grant: `{ id, projectId, origin, pathPrefix, allowPrivateNetwork }`                         |
+| `grantScopeRequest`      | Body of `POST /api/v1/projects/:id/scope/grants`: `{ origin, pathPrefix?, allowPrivateNetwork? }`   |
+| `scopeGrantListBody`     | Response of `GET /api/v1/projects/:id/scope/grants`: `{ grants }`                                   |
+| `checkScopeRequest`      | Body of `POST /api/v1/projects/:id/scope/check`: `{ url }`                                          |
+| `sessionBody`            | An open browser session: `{ id, projectId, state: "open" }`                                         |
+| `sessionListBody`        | Response of `GET /api/v1/projects/:id/sessions`: `{ sessions }`                                     |
+| `navigateRequest`        | Body of `POST /api/v1/sessions/:id/navigate`: `{ url }`                                             |
+| `navigationBody`         | Its response: `{ url, status, redirected, blockedRequests }`; `status` is `null` without a response |
+| `scopeDecisionBody`      | Its response: `{ allowed: true, reason: "granted", addresses }` or `{ allowed: false, reason }`     |
+| `scopeDenialReason`      | The reasons of a denied decision                                                                    |
+| `errorBody`              | Every error response: `{ error: { code, message, details? } }`                                      |
+| `daemonStateSchema`      | `daemon.json`, schema version 1                                                                     |
+| `daemonAdminStateSchema` | `daemon-admin.json`, schema version 1: `{ schemaVersion, instanceId, adminToken }`                  |
 
-Each schema has a matching TypeScript type (`HealthBody`, `ProjectBody`, `CreateProjectRequest`, `ProjectListBody`, `ReferenceBody`, `AddReferenceRequest`, `ReferenceListBody`, `ScopeGrantBody`, `GrantScopeRequest`, `ScopeGrantListBody`, `CheckScopeRequest`, `ScopeDecisionBody`, `ScopeDenialReason`, `ErrorBody`, `DaemonState`, `DaemonAdminState`).
+Each schema has a matching TypeScript type (`HealthBody`, `ProjectBody`, `CreateProjectRequest`, `ProjectListBody`, `ReferenceBody`, `AddReferenceRequest`, `ReferenceListBody`, `ScopeGrantBody`, `GrantScopeRequest`, `ScopeGrantListBody`, `CheckScopeRequest`, `ScopeDecisionBody`, `ScopeDenialReason`, `SessionBody`, `SessionListBody`, `NavigateRequest`, `NavigationBody`, `ErrorBody`, `DaemonState`, `DaemonAdminState`).
 
 The schemas are strict: unknown fields are rejected. They are separate from the domain entities of `@velltric/core`.
 

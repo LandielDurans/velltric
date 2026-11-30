@@ -108,7 +108,7 @@ function textOf(result: { content?: unknown }): string {
 describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
   "Velltric MCP server, protocol era %s",
   (era) => {
-    it("lists the eight tools with their schemas and annotations", async () => {
+    it("lists the eleven tools with their schemas and annotations", async () => {
       const client = await connect(
         era,
         scripted(() => json(200, {})),
@@ -118,6 +118,7 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
       const byName = new Map(tools.map((tool) => [tool.name, tool]));
 
       expect([...byName.keys()].toSorted()).toStrictEqual([
+        "velltric_navigate",
         "velltric_project_create",
         "velltric_project_get",
         "velltric_project_list",
@@ -125,6 +126,8 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         "velltric_reference_list",
         "velltric_scope_check",
         "velltric_scope_list",
+        "velltric_session_close",
+        "velltric_session_open",
         "velltric_status",
       ]);
       expect(
@@ -181,7 +184,27 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           required: ["allowed", "reason"],
           additionalProperties: false,
         },
+        velltric_session_open: {
+          required: ["id", "projectId", "state"],
+          additionalProperties: false,
+        },
+        velltric_session_close: {
+          required: ["sessionId", "closed"],
+          additionalProperties: false,
+        },
+        velltric_navigate: {
+          required: ["url", "status", "redirected", "blockedRequests"],
+          additionalProperties: false,
+        },
       });
+      expect(byName.get("velltric_navigate")?.annotations).toMatchObject({
+        readOnlyHint: false,
+        destructiveHint: false,
+        openWorldHint: true,
+      });
+      for (const name of ["velltric_session_open", "velltric_navigate"]) {
+        expect(byName.get(name)?.description).toContain("velltric scope grant");
+      }
       for (const name of [
         "velltric_project_create",
         "velltric_project_get",
@@ -189,6 +212,9 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         "velltric_reference_list",
         "velltric_scope_list",
         "velltric_scope_check",
+        "velltric_session_open",
+        "velltric_session_close",
+        "velltric_navigate",
       ]) {
         expect(byName.get(name)?.inputSchema["additionalProperties"]).toBe(
           false,
@@ -218,6 +244,86 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
       ]) {
         expect(byName.get(name)?.annotations?.readOnlyHint).toBe(true);
       }
+    });
+
+    it("opens a session, navigates and closes it, reporting a blocked navigation with its reason", async () => {
+      const calls: string[] = [];
+      const session = {
+        id: "01890000-0000-7000-9000-000000000001",
+        projectId: project.id,
+        state: "open",
+      };
+      const navigation = {
+        url: "https://app.example/app",
+        status: 200,
+        redirected: false,
+        blockedRequests: 1,
+      };
+      const client = await connect(
+        era,
+        scripted((method, url) => {
+          if (method === "DELETE") {
+            return Promise.resolve(new Response(null, { status: 204 }));
+          }
+          if (url.endsWith("/sessions")) {
+            return json(201, session);
+          }
+          return url.includes("blocked")
+            ? Promise.resolve(
+                new Response(
+                  JSON.stringify({
+                    error: {
+                      code: "navigation_blocked",
+                      message: "The navigation was blocked.",
+                      details: { reason: "no_matching_grant" },
+                    },
+                  }),
+                  {
+                    status: 422,
+                    headers: { "content-type": "application/json" },
+                  },
+                ),
+              )
+            : json(200, navigation);
+        }, calls),
+      );
+
+      const opened = await client.callTool({
+        name: "velltric_session_open",
+        arguments: { projectId: project.id },
+      });
+      const navigated = await client.callTool({
+        name: "velltric_navigate",
+        arguments: {
+          sessionId: session.id,
+          url: "https://app.example/app?x=1",
+        },
+      });
+      const blocked = await client.callTool({
+        name: "velltric_navigate",
+        arguments: { sessionId: "blocked", url: "https://other.example/" },
+      });
+      const closed = await client.callTool({
+        name: "velltric_session_close",
+        arguments: { sessionId: session.id },
+      });
+
+      expect(opened.structuredContent).toStrictEqual(session);
+      expect(navigated.structuredContent).toStrictEqual(navigation);
+      expect(blocked.isError).toBe(true);
+      expect(textOf(blocked)).toBe(
+        "The navigation was blocked. (navigation_blocked: no_matching_grant)",
+      );
+      expect(closed.structuredContent).toStrictEqual({
+        sessionId: session.id,
+        closed: true,
+      });
+      expect(calls).toStrictEqual([
+        `POST http://127.0.0.1:43210/api/v1/projects/${project.id}/sessions`,
+        `POST http://127.0.0.1:43210/api/v1/sessions/${session.id}/navigate`,
+        "POST http://127.0.0.1:43210/api/v1/sessions/blocked/navigate",
+        `DELETE http://127.0.0.1:43210/api/v1/sessions/${session.id}`,
+      ]);
     });
 
     it("offers no tool that grants or revokes scope", async () => {
