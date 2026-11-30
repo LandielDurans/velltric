@@ -62,6 +62,33 @@ const version3Schema = [
   ) STRICT`,
 ];
 
+const version4Schema = [
+  ...version3Schema,
+  `CREATE TABLE snapshots (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects (id),
+    url TEXT NOT NULL,
+    viewport_width INTEGER NOT NULL CHECK (viewport_width > 0),
+    viewport_height INTEGER NOT NULL CHECK (viewport_height > 0),
+    captured_at TEXT NOT NULL,
+    complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
+    limitations TEXT NOT NULL CHECK (json_valid(limitations)),
+    UNIQUE (id, project_id)
+  ) STRICT`,
+  "CREATE INDEX snapshots_by_project ON snapshots (project_id, captured_at)",
+  `CREATE TABLE evidence (
+    id TEXT PRIMARY KEY NOT NULL,
+    snapshot_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('screenshot', 'dom', 'css')),
+    media_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+    sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+    UNIQUE (snapshot_id, kind),
+    FOREIGN KEY (snapshot_id, project_id) REFERENCES snapshots (id, project_id)
+  ) STRICT`,
+];
+
 /** Handles opened by a test; every one is closed after the test. */
 const openHandles: { close(): unknown }[] = [];
 let directory: string | undefined;
@@ -199,13 +226,13 @@ describe("SqliteWorkspaceDatabase", () => {
     ).toBe("Checkout redesign");
   });
 
-  it("creates the whole schema at version 4 in an empty database", () => {
+  it("creates the whole schema at version 5 in an empty database", () => {
     const location = databasePath();
     openDatabase(location).close();
 
     const raw = openRaw(location);
 
-    expect(raw.pragma("user_version", { simple: true })).toBe(4);
+    expect(raw.pragma("user_version", { simple: true })).toBe(5);
     expect(
       raw
         .prepare(
@@ -214,6 +241,7 @@ describe("SqliteWorkspaceDatabase", () => {
         .pluck()
         .all(),
     ).toStrictEqual([
+      "blueprints",
       "evidence",
       "project_references",
       "projects",
@@ -222,7 +250,7 @@ describe("SqliteWorkspaceDatabase", () => {
     ]);
   });
 
-  it("upgrades a version 1 database to version 4 and keeps its projects", () => {
+  it("upgrades a version 1 database to version 5 and keeps its projects", () => {
     const location = databasePath();
     const raw = new Database(location);
     raw.exec(
@@ -247,10 +275,10 @@ describe("SqliteWorkspaceDatabase", () => {
     ).toStrictEqual([]);
     database.close();
     const check = openRaw(location);
-    expect(check.pragma("user_version", { simple: true })).toBe(4);
+    expect(check.pragma("user_version", { simple: true })).toBe(5);
   });
 
-  it("upgrades a version 2 database to version 4 and keeps its projects and references", () => {
+  it("upgrades a version 2 database to version 5 and keeps its projects and references", () => {
     const location = databasePath();
     writeRaw(location, version2Schema, 2);
     const raw = new Database(location);
@@ -275,10 +303,10 @@ describe("SqliteWorkspaceDatabase", () => {
       database.scopeGrants.listGrants(ProjectId.from(firstId)),
     ).toStrictEqual([]);
     database.close();
-    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(4);
+    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(5);
   });
 
-  it("upgrades a version 3 database to version 4 and keeps its scope grants", () => {
+  it("upgrades a version 3 database to version 5 and keeps its scope grants", () => {
     const location = databasePath();
     writeRaw(location, version3Schema, 3);
     const raw = new Database(location);
@@ -303,7 +331,7 @@ describe("SqliteWorkspaceDatabase", () => {
       database.snapshots.listSnapshots(ProjectId.from(firstId), 10),
     ).toStrictEqual([]);
     database.close();
-    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(4);
+    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(5);
   });
 
   it.each([
@@ -434,7 +462,55 @@ describe("SqliteWorkspaceDatabase", () => {
     },
   );
 
-  it("opens a version 4 database without modifying it", () => {
+  it("upgrades a version 4 database to version 5 and keeps its snapshots and evidence", () => {
+    const location = databasePath();
+    writeRaw(location, version4Schema, 4);
+    const raw = new Database(location);
+    raw
+      .prepare("INSERT INTO projects (id, name) VALUES (?, ?)")
+      .run(firstId, "Kept");
+    raw
+      .prepare(
+        "INSERT INTO snapshots (id, project_id, url, viewport_width, viewport_height, captured_at, complete, limitations) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        secondId,
+        firstId,
+        "https://a.example/",
+        1280,
+        800,
+        "2026-11-30T10:00:00.000Z",
+        1,
+        "[]",
+      );
+    raw.close();
+
+    const database = openDatabase(location);
+
+    expect(
+      database.snapshots
+        .listSnapshots(ProjectId.from(firstId), 10)
+        .map((snapshot) => snapshot.url),
+    ).toStrictEqual(["https://a.example/"]);
+    expect(
+      database.snapshots.findLatestBlueprint(ProjectId.from(firstId)),
+    ).toBeUndefined();
+    database.close();
+    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(5);
+  });
+
+  it("refuses a version 4 database that lacks its evidence table", () => {
+    const location = databasePath();
+    writeRaw(location, version4Schema.slice(0, -1), 4);
+    const before = fileDigest(location);
+
+    const error = thrownBy(() => openDatabase(location));
+
+    expect(error).toHaveProperty("reason", "not_a_project_database");
+    expect(fileDigest(location)).toBe(before);
+  });
+
+  it("opens a version 5 database without modifying it", () => {
     const location = databasePath();
     openDatabase(location).close();
     const before = fileDigest(location);
@@ -448,7 +524,7 @@ describe("SqliteWorkspaceDatabase", () => {
     const location = databasePath();
     const raw = openRaw(location);
     raw.exec("CREATE TABLE projects (id TEXT, name TEXT, extra TEXT)");
-    raw.pragma("user_version = 5");
+    raw.pragma("user_version = 6");
     raw.close();
     const before = fileDigest(location);
 

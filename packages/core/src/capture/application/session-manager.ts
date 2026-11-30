@@ -5,9 +5,16 @@ import {
   matchScope,
   type ProjectId,
   ProjectNotFoundError,
+  type ReferenceStore,
   type ScopeDecision,
   ScopeOrigin,
 } from "../../workspace/index.js";
+import {
+  type Blueprint,
+  blueprintLimits,
+  parseBlueprint,
+} from "../domain/blueprint.js";
+import { deriveBlueprint } from "../domain/derive-blueprint.js";
 import {
   documentSize,
   encodeUtf8,
@@ -25,7 +32,12 @@ import {
   type Snapshot,
 } from "../domain/snapshot.js";
 import type { ArtifactStore } from "./artifact-store.js";
-import type { Browser, BrowserSession, ScopeGate } from "./browser.js";
+import type {
+  Browser,
+  BrowserSession,
+  RawCapture,
+  ScopeGate,
+} from "./browser.js";
 import type { CaptureIdSource } from "./capture-id-source.js";
 import {
   CaptureNotInScopeError,
@@ -68,12 +80,20 @@ export interface SessionManagerPorts extends CheckScopePorts {
   readonly artifactStore: ArtifactStore;
   readonly snapshotStore: SnapshotStore;
   readonly captureIdSource: CaptureIdSource;
+  readonly referenceStore: ReferenceStore;
+  /** Who derives blueprints, as their provenance names it. */
+  readonly producer: { readonly name: string; readonly version: string };
 }
 
-/** A stored capture: the snapshot and the evidence that was kept. */
+/**
+ * A stored capture: the snapshot, the evidence that was kept and the
+ * blueprint derived from them, or `undefined` when the snapshot records
+ * `blueprint_not_derived`.
+ */
 export interface CaptureResult {
   readonly snapshot: Snapshot;
   readonly evidence: readonly Evidence[];
+  readonly blueprint: Blueprint | undefined;
 }
 
 /** An open session as callers see it. */
@@ -229,8 +249,10 @@ export class SessionManager {
    * evidence: the screenshot, the main document as HTML and its style sheets
    * as CSS. The page must still be covered by the scope, or
    * `CaptureNotInScopeError` is raised and nothing is stored. Evidence above
-   * its size limit is not stored and makes the snapshot partial. Content is
-   * published before the snapshot that refers to it.
+   * its size limit is not stored and makes the snapshot partial. A reference
+   * blueprint is derived from the same capture; when it cannot be, the
+   * snapshot is stored without one and records `blueprint_not_derived`.
+   * Content is published before the snapshot that refers to it.
    */
   async capture(sessionId: SessionId): Promise<CaptureResult> {
     const entry = this.#entry(sessionId);
@@ -304,18 +326,37 @@ export class SessionManager {
         });
       }
 
+      const url = this.#withoutQuery(raw.url);
+      const capturedAt = new Date(this.#ports.clock.now()).toISOString();
+      // Derived only from a document that was small enough to sanitize.
+      const blueprint =
+        document === undefined
+          ? undefined
+          : this.#derive({
+              projectId: entry.projectId,
+              url,
+              capturedAt,
+              raw,
+              limitations: [...limitations].toSorted(),
+              snapshotId: snapshotId.value,
+              evidence,
+            });
+      if (blueprint === undefined) {
+        limitations.add("blueprint_not_derived");
+      }
+
       const snapshot: Snapshot = {
         id: snapshotId,
         projectId: entry.projectId,
-        url: this.#withoutQuery(raw.url),
+        url,
         viewport: raw.viewport,
-        capturedAt: new Date(this.#ports.clock.now()).toISOString(),
+        capturedAt,
         complete,
         limitations: [...limitations].toSorted(),
       };
-      this.#ports.snapshotStore.addSnapshot(snapshot, evidence);
+      this.#ports.snapshotStore.addSnapshot(snapshot, evidence, blueprint);
 
-      return { snapshot, evidence };
+      return { snapshot, evidence, blueprint };
     });
   }
 
@@ -429,6 +470,86 @@ export class SessionManager {
         }
       },
     };
+  }
+
+  /**
+   * The blueprint of a capture, or `undefined` when deriving it fails or
+   * yields one that is invalid or larger than `blueprintLimits.contentBytes`.
+   */
+  #derive(input: {
+    readonly projectId: ProjectId;
+    readonly url: string;
+    readonly capturedAt: string;
+    readonly raw: RawCapture;
+    readonly limitations: readonly CaptureLimitation[];
+    readonly snapshotId: string;
+    readonly evidence: readonly Evidence[];
+  }): Blueprint | undefined {
+    try {
+      const blueprint = parseBlueprint(
+        deriveBlueprint(
+          {
+            id: this.#ports.captureIdSource.nextBlueprintId().value,
+            projectId: input.projectId.value,
+            referenceId: this.#referenceOf(input.projectId, input.url),
+            url: input.url,
+            viewport: input.raw.viewport,
+            capturedAt: input.capturedAt,
+            document: input.raw.document,
+            styles: input.raw.styles,
+            limitations: input.limitations,
+            snapshotId: input.snapshotId,
+            evidence: input.evidence.map((entry) => ({
+              id: entry.id.value,
+              kind: entry.kind,
+              sha256: entry.sha256,
+            })),
+            producer: this.#ports.producer,
+            derivedAt: new Date(this.#ports.clock.now()).toISOString(),
+          },
+          this.#ports.urlParser,
+        ),
+      );
+      return encodeUtf8(JSON.stringify(blueprint)).length <=
+        blueprintLimits.contentBytes
+        ? blueprint
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * The project's reference the page belongs to: the one on the page's origin
+   * whose path is the longest prefix of the page's path, at a segment
+   * boundary; `null` when none is.
+   */
+  #referenceOf(projectId: ProjectId, url: string): string | null {
+    const page = this.#ports.urlParser.parse(url);
+    const pageOrigin = page === undefined ? undefined : ScopeOrigin.ofUrl(page);
+    if (page === undefined || pageOrigin === undefined) {
+      return null;
+    }
+
+    let best: { readonly id: string; readonly length: number } | undefined;
+    for (const reference of this.#ports.referenceStore.listReferences(
+      projectId,
+    )) {
+      const parts = this.#ports.urlParser.parse(reference.url.value);
+      const origin = parts === undefined ? undefined : ScopeOrigin.ofUrl(parts);
+      if (parts === undefined || origin?.value !== pageOrigin.value) {
+        continue;
+      }
+      const prefix = parts.path;
+      const covers =
+        page.path === prefix ||
+        page.path.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`);
+      if (covers && (best === undefined || prefix.length > best.length)) {
+        best = { id: reference.id.value, length: prefix.length };
+      }
+    }
+
+    return best?.id ?? null;
   }
 
   #withoutQuery(url: string): string {

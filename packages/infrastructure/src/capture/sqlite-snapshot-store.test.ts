@@ -1,4 +1,8 @@
 import {
+  type Blueprint,
+  BlueprintId,
+  blueprintLimits,
+  deriveBlueprint,
   type Evidence,
   EvidenceId,
   Project,
@@ -16,6 +20,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { SqliteWorkspaceDatabase } from "../workspace/sqlite-workspace-database.js";
+import { WhatwgUrlParser } from "../workspace/whatwg-url-parser.js";
 import { StoredSnapshotIntegrityError } from "./capture-storage-errors.js";
 
 const projectA = "01890000-0000-7000-8000-00000000000a";
@@ -77,6 +82,33 @@ function evidence(
   };
 }
 
+/** A blueprint of `of`, with identifier number `number`. */
+function blueprint(of: Snapshot, number: number): Blueprint {
+  return deriveBlueprint(
+    {
+      id: id(2000 + number),
+      projectId: of.projectId.value,
+      referenceId: null,
+      url: of.url,
+      viewport: of.viewport,
+      capturedAt: of.capturedAt,
+      document: {
+        kind: "element",
+        name: "H1",
+        attributes: [],
+        children: [{ kind: "text", value: "Title" }],
+      },
+      styles: [],
+      limitations: of.limitations,
+      snapshotId: of.id.value,
+      evidence: [],
+      producer: { name: "velltric", version: "0.0.0-test" },
+      derivedAt: of.capturedAt,
+    },
+    new WhatwgUrlParser(),
+  );
+}
+
 describe("SqliteSnapshotStore", () => {
   it("stores a snapshot with its evidence and reads both back", () => {
     const store = setup().snapshots;
@@ -124,6 +156,67 @@ describe("SqliteSnapshotStore", () => {
       ]);
     }).toThrow();
     expect(store.findSnapshot(first.id)).toBeUndefined();
+  });
+
+  it("stores a blueprint with its snapshot and finds it by identifier, snapshot and project", () => {
+    const store = setup().snapshots;
+    const [first, second, third] = [snapshot(1), snapshot(2), snapshot(3)];
+    store.addSnapshot(first, [], blueprint(first, 1));
+    store.addSnapshot(third, [], blueprint(third, 3));
+    store.addSnapshot(second, [], blueprint(second, 2));
+    store.addSnapshot(snapshot(4), []);
+    const other = snapshot(5, projectB);
+    store.addSnapshot(other, [], blueprint(other, 5));
+
+    expect(store.findBlueprint(BlueprintId.from(id(2001)))).toStrictEqual(
+      blueprint(first, 1),
+    );
+    expect(store.findBlueprintOfSnapshot(second.id)?.id).toBe(id(2002));
+    // Snapshot 4 is newer but has no blueprint.
+    expect(store.findLatestBlueprint(ProjectId.from(projectA))?.id).toBe(
+      id(2003),
+    );
+    expect(store.findLatestBlueprint(ProjectId.from(projectB))?.id).toBe(
+      id(2005),
+    );
+    expect(store.findBlueprint(BlueprintId.from(id(99)))).toBeUndefined();
+    expect(store.findBlueprintOfSnapshot(snapshot(4).id)).toBeUndefined();
+  });
+
+  it("refuses a blueprint of another snapshot or project, or larger than its limit", () => {
+    const store = setup().snapshots;
+    const first = snapshot(1);
+    const large = {
+      ...blueprint(first, 1),
+      target: {
+        ...blueprint(first, 1).target,
+        title: "x".repeat(blueprintLimits.contentBytes),
+      },
+    };
+
+    expect(() => {
+      store.addSnapshot(first, [], blueprint(snapshot(2), 2));
+    }).toThrow(TypeError);
+    expect(() => {
+      store.addSnapshot(first, [], blueprint(snapshot(1, projectB), 1));
+    }).toThrow(TypeError);
+    expect(() => {
+      store.addSnapshot(first, [], large);
+    }).toThrow(RangeError);
+    expect(store.findSnapshot(first.id)).toBeUndefined();
+  });
+
+  it("stores nothing when the blueprint fails", () => {
+    const store = setup().snapshots;
+    const [first, second] = [snapshot(1), snapshot(2)];
+    store.addSnapshot(first, [], blueprint(first, 1));
+    const reused = { ...blueprint(second, 2), id: id(2001) };
+
+    expect(() => {
+      store.addSnapshot(second, [evidence(second, 1, "dom")], reused);
+    }).toThrow();
+    expect(store.findSnapshot(second.id)).toBeUndefined();
+    expect(store.listEvidence(second.id)).toStrictEqual([]);
   });
 
   it("refuses evidence of another snapshot or project, and a missing project", () => {
@@ -178,9 +271,11 @@ describe("SqliteSnapshotStore on a file, with raw writes", () => {
         name: ProjectName.from("P"),
       }),
     );
-    database.snapshots.addSnapshot(snapshot(2), [
-      evidence(snapshot(2), 1, "dom"),
-    ]);
+    database.snapshots.addSnapshot(
+      snapshot(2),
+      [evidence(snapshot(2), 1, "dom")],
+      blueprint(snapshot(2), 2),
+    );
     database.close();
     const raw = new Database(location);
     handles.push(raw);
@@ -279,6 +374,77 @@ describe("SqliteSnapshotStore on a file, with raw writes", () => {
       }
       expect(error).toBeInstanceOf(StoredSnapshotIntegrityError);
       expect(String(error)).not.toContain("corrupted");
+    },
+  );
+
+  it.each([
+    [
+      "content that is not JSON",
+      "UPDATE blueprints SET content = '{corrupted'",
+    ],
+    [
+      "content above 256 KiB",
+      `UPDATE blueprints SET content = json_object('x', printf('%.*c', ${String(blueprintLimits.contentBytes)}, 'x'))`,
+    ],
+  ])("refuses in the database blueprint %s", (_description, statement) => {
+    const { raw } = prepared();
+
+    expect(() => raw.exec(statement)).toThrow();
+  });
+
+  it("refuses in the database a blueprint naming another project", () => {
+    const { raw } = prepared();
+
+    expect(() =>
+      raw.exec(`UPDATE blueprints SET project_id = '${projectB}'`),
+    ).toThrow();
+  });
+
+  it.each([
+    [
+      "content that is not a blueprint",
+      `UPDATE blueprints SET content = '{"schemaVersion":2,"corrupted":true}'`,
+    ],
+    [
+      "content whose heading level is out of range",
+      "UPDATE blueprints SET content = json_set(content, '$.structure.headings[0].level', 7)",
+    ],
+    [
+      "an identifier that differs from its content",
+      `UPDATE blueprints SET id = '${id(2099)}'`,
+    ],
+    [
+      "a derivation time that differs from its content",
+      "UPDATE blueprints SET derived_at = '2020-01-01T00:00:00.000Z'",
+    ],
+    [
+      "a schema version that differs from its content",
+      "UPDATE blueprints SET schema_version = 2",
+    ],
+    [
+      "a kind that differs from its content",
+      "UPDATE blueprints SET kind = 'corrupted'",
+    ],
+  ])(
+    "reports a blueprint with %s, without echoing it",
+    (_description, statement) => {
+      const { raw, reopen } = prepared();
+      raw.exec(statement);
+      const store = reopen();
+
+      for (const read of [
+        () => store.findBlueprintOfSnapshot(SnapshotId.from(id(2))),
+        () => store.findLatestBlueprint(ProjectId.from(projectA)),
+      ]) {
+        let error: unknown;
+        try {
+          read();
+        } catch (failure) {
+          error = failure;
+        }
+        expect(error).toBeInstanceOf(StoredSnapshotIntegrityError);
+        expect(String(error)).not.toContain("corrupted");
+      }
     },
   );
 });

@@ -26,6 +26,7 @@ import {
   snapshotLine,
   snapshotLines,
   statusLine,
+  terminalJson,
 } from "./output.js";
 import { processTerminal, type Terminal } from "./terminal.js";
 
@@ -122,7 +123,7 @@ export async function runCli(
     human: () => void,
   ): void => {
     if (options.json === true) {
-      output.out(JSON.stringify(body));
+      output.out(terminalJson(body));
     } else {
       human();
     }
@@ -471,6 +472,11 @@ export async function runCli(
           for (const line of rest) {
             output.out(line);
           }
+          output.out(
+            snapshot.blueprintId === null
+              ? "  no blueprint derived"
+              : `  blueprint ${snapshot.blueprintId}`,
+          );
         });
       }),
     );
@@ -511,6 +517,31 @@ export async function runCli(
         });
       }),
     );
+
+  const blueprintGet = program
+    .command("blueprint")
+    .description("read blueprints derived from captures")
+    .command("get")
+    .argument("<projectId>", "project identifier")
+    .option(
+      "--snapshot <snapshotId>",
+      "read the blueprint of this snapshot instead of the newest one",
+    )
+    .description(
+      "print a project's blueprint as JSON; its texts are untrusted page data",
+    );
+
+  blueprintGet.action(
+    withDaemon(async ({ client }, options, [projectId = ""]) => {
+      const { snapshot } = blueprintGet.opts<{ snapshot?: string }>();
+      const blueprint = await client.getProjectBlueprint(projectId, snapshot);
+      // JSON either way: the texts it holds are page data, escaped so the
+      // terminal shows them as text.
+      output.out(
+        terminalJson(blueprint, options.json === true ? undefined : 2),
+      );
+    }),
+  );
 
   const evidence = program
     .command("evidence")

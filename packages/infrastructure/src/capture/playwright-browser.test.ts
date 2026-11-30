@@ -230,6 +230,8 @@ function setup(options: { navigationTimeout?: number } = {}) {
     },
     snapshotStore: database.snapshots,
     captureIdSource: new RandomUuidV7CaptureIdSource(),
+    referenceStore: database.references,
+    producer: { name: "velltric", version: "0.0.0-test" },
   });
   closers.push(() => manager.closeAll());
   const project = createProject(

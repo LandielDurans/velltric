@@ -1,4 +1,5 @@
 import type { ScopeDecision } from "../../workspace/index.js";
+import type { StyledElement } from "../domain/derive-blueprint.js";
 import type { DomNode } from "../domain/sanitize.js";
 import type { CaptureLimitation, Viewport } from "../domain/snapshot.js";
 
@@ -61,6 +62,11 @@ export interface RawCapture {
     readonly sourceUrl: string;
     readonly text: string;
   }[];
+  /**
+   * Computed styles (`computedStyleProperties`) of the main document's
+   * rendered elements with a non-empty box, in document order, bounded.
+   */
+  readonly styles: readonly StyledElement[];
   /** The full page as PNG, clipped to a bounded height. */
   readonly screenshot: Uint8Array;
   /** What the adapter could not collect: clipping, shadow roots. */

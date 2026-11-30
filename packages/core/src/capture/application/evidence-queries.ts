@@ -3,11 +3,14 @@ import {
   ProjectNotFoundError,
   type ProjectStore,
 } from "../../workspace/index.js";
+import type { Blueprint } from "../domain/blueprint.js";
+import type { BlueprintId } from "../domain/blueprint-id.js";
 import type { EvidenceId } from "../domain/evidence-id.js";
 import type { Evidence, Snapshot } from "../domain/snapshot.js";
 import type { SnapshotId } from "../domain/snapshot-id.js";
 import type { ArtifactStore } from "./artifact-store.js";
 import {
+  BlueprintNotFoundError,
   EvidenceNotFoundError,
   SnapshotNotFoundError,
 } from "./capture-errors.js";
@@ -83,4 +86,54 @@ export async function readEvidence(
 ): Promise<{ evidence: Evidence; content: Uint8Array }> {
   const evidence = getEvidence(ports, id);
   return { evidence, content: await ports.artifactStore.read(evidence.sha256) };
+}
+
+/** A blueprint; `BlueprintNotFoundError` when there is none. */
+export function getBlueprint(
+  ports: { readonly snapshotStore: SnapshotStore },
+  id: BlueprintId,
+): Blueprint {
+  const blueprint = ports.snapshotStore.findBlueprint(id);
+
+  if (blueprint === undefined) {
+    throw new BlueprintNotFoundError();
+  }
+
+  return blueprint;
+}
+
+/**
+ * The blueprint of a project: that of `snapshotId`, which must be one of the
+ * project's snapshots (`SnapshotNotFoundError` otherwise), or else that of
+ * the project's newest snapshot that has one. `BlueprintNotFoundError` when
+ * there is none.
+ */
+export function getProjectBlueprint(
+  ports: {
+    readonly projectStore: ProjectStore;
+    readonly snapshotStore: SnapshotStore;
+  },
+  projectId: ProjectId,
+  snapshotId?: SnapshotId,
+): Blueprint {
+  if (ports.projectStore.findById(projectId) === undefined) {
+    throw new ProjectNotFoundError(projectId);
+  }
+
+  let blueprint: Blueprint | undefined;
+  if (snapshotId === undefined) {
+    blueprint = ports.snapshotStore.findLatestBlueprint(projectId);
+  } else {
+    const snapshot = ports.snapshotStore.findSnapshot(snapshotId);
+    if (!snapshot?.projectId.equals(projectId)) {
+      throw new SnapshotNotFoundError();
+    }
+    blueprint = ports.snapshotStore.findBlueprintOfSnapshot(snapshotId);
+  }
+
+  if (blueprint === undefined) {
+    throw new BlueprintNotFoundError();
+  }
+
+  return blueprint;
 }

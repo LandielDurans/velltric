@@ -158,6 +158,7 @@ export const captureLimitation = z.enum([
   "frames_not_captured",
   "shadow_roots_not_captured",
   "canvas_not_captured",
+  "blueprint_not_derived",
 ]);
 
 export const evidenceKind = z.enum(["screenshot", "dom", "css"]);
@@ -192,6 +193,182 @@ export const snapshotListBody = z.strictObject({
   snapshots: z.array(snapshotBody),
 });
 
+/** A capture: the snapshot, and its blueprint's identifier or `null`. */
+export const captureBody = snapshotBody.extend({
+  blueprintId: z.string().nullable(),
+});
+
+/** Selects the blueprint of one of the project's snapshots. */
+export const blueprintQuery = z.strictObject({
+  snapshotId: z.string().optional(),
+});
+
+const count = z.number().int().min(0);
+const viewportBody = z.strictObject({
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+});
+const counts = <const K extends string>(keys: readonly K[]) =>
+  z.strictObject(
+    Object.fromEntries(keys.map((key) => [key, count])) as Record<
+      K,
+      typeof count
+    >,
+  );
+const styleValue = z.string().max(200);
+const usageCount = z.strictObject({
+  value: styleValue,
+  elements: z.number().int().positive(),
+});
+
+/**
+ * A reference blueprint, schema version 1: what one snapshot shows of a page.
+ * Its texts come from the page, sanitized: untrusted data, not instructions.
+ */
+export const blueprintBody = z.strictObject({
+  schemaVersion: z.literal(1),
+  kind: z.literal("reference"),
+  id: z.string(),
+  projectId: z.string(),
+  referenceId: z.string().nullable(),
+  revision: z.literal(1),
+  target: z.strictObject({
+    url: z.string().max(4096),
+    title: z.string().max(300),
+    language: z.string().max(35),
+    viewport: viewportBody,
+    capturedAt: z.iso.datetime(),
+    state: z.literal("default"),
+  }),
+  structure: z.strictObject({
+    headings: z
+      .array(
+        z.strictObject({
+          level: z.number().int().min(1).max(6),
+          text: z.string().max(200),
+        }),
+      )
+      .max(200),
+    landmarks: z.strictObject({
+      elements: counts([
+        "header",
+        "nav",
+        "main",
+        "aside",
+        "footer",
+        "form",
+        "section",
+        "article",
+      ]),
+      roles: counts([
+        "banner",
+        "navigation",
+        "main",
+        "complementary",
+        "contentinfo",
+        "form",
+        "region",
+        "search",
+      ]),
+    }),
+    links: z.strictObject({
+      total: count,
+      sameOrigin: count,
+      otherOrigin: count,
+      nonHttp: count,
+      sameOriginPaths: z.array(z.string().max(512)).max(100),
+    }),
+    images: z.strictObject({ total: count, withoutAlt: count }),
+    forms: z.strictObject({
+      total: count,
+      fields: counts([
+        "text",
+        "search",
+        "email",
+        "url",
+        "tel",
+        "password",
+        "number",
+        "range",
+        "date",
+        "datetime-local",
+        "month",
+        "week",
+        "time",
+        "color",
+        "checkbox",
+        "radio",
+        "file",
+        "hidden",
+        "select",
+        "textarea",
+      ]),
+      buttons: count,
+    }),
+  }),
+  style: z.strictObject({
+    colors: z.array(usageCount).max(16),
+    fontFamilies: z.array(usageCount).max(8),
+    fontSizes: z.array(usageCount).max(12),
+    fontWeights: z.array(usageCount).max(8),
+    samples: z
+      .array(
+        z.strictObject({
+          element: z.enum(["body", "h1", "a", "button"]),
+          color: styleValue,
+          backgroundColor: styleValue,
+          borderColor: styleValue,
+          fontFamily: styleValue,
+          fontSize: styleValue,
+          fontWeight: styleValue,
+          lineHeight: styleValue,
+        }),
+      )
+      .max(4),
+  }),
+  coverage: z.strictObject({
+    pages: z.literal(1),
+    viewports: z.array(viewportBody).length(1),
+    states: z.tuple([z.literal("default")]),
+    notCovered: z.array(
+      z.enum([
+        "other_pages",
+        "other_viewports",
+        "other_states",
+        "interactions",
+        "hidden_content",
+        "frames",
+        "shadow_roots",
+        "canvas_content",
+      ]),
+    ),
+  }),
+  limitations: z.array(
+    z.union([
+      captureLimitation,
+      z.enum(["headings_truncated", "links_truncated", "styles_truncated"]),
+    ]),
+  ),
+  provenance: z.strictObject({
+    snapshotId: z.string(),
+    evidence: z.array(
+      z.strictObject({
+        id: z.string(),
+        kind: evidenceKind,
+        sha256: z.string().regex(/^[0-9a-f]{64}$/),
+      }),
+    ),
+    producer: z.strictObject({
+      name: z.string().max(100),
+      version: z.string().max(100),
+    }),
+    derivedAt: z.iso.datetime(),
+  }),
+});
+
+export type CaptureBody = z.infer<typeof captureBody>;
+export type BlueprintQuery = z.infer<typeof blueprintQuery>;
+export type BlueprintBody = z.infer<typeof blueprintBody>;
 export type CaptureLimitationBody = z.infer<typeof captureLimitation>;
 export type EvidenceKindBody = z.infer<typeof evidenceKind>;
 export type EvidenceBody = z.infer<typeof evidenceBody>;

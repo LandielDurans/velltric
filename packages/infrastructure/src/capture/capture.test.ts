@@ -61,6 +61,22 @@ const secrets = `<!doctype html>
 <script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = "<style>.shadow-only { color: green }</style><b>shadow-secret</b>";</script>
 </body></html>`;
 
+/** A page with known structure and styles. */
+const styled = `<!doctype html>
+<html lang="pt-BR"><head><title>Styled page</title>
+<style>
+body { margin: 0; color: rgb(20, 20, 20); background: rgb(250, 250, 250); font: 16px/1.5 Georgia, serif }
+h1 { color: rgb(200, 0, 0); font-size: 32px; font-weight: 700 }
+a { color: rgb(0, 0, 238) }
+button { font: 600 14px Arial, sans-serif; color: rgb(255, 255, 255); background: rgb(0, 100, 0) }
+.hidden { display: none }
+</style></head><body>
+<header><nav><a href="/app/docs?page=2">Docs</a> <a href="https://elsewhere.example/">Out</a> <a href="mailto:team@example.com">Mail</a></nav></header>
+<main><h1>Main title</h1><h2>Section</h2><p class="hidden">Not rendered</p>
+<img src="/app/x.png" alt="x"><img src="/app/y.png">
+<form><input type="email"><input type="checkbox"><select><option>1</option></select><button>Go</button></form></main>
+</body></html>`;
+
 const tall = `<!doctype html><html><body style="margin:0"><div style="height:20000px;background:linear-gradient(#fff,#000)">tall</div></body></html>`;
 
 async function site(): Promise<string> {
@@ -79,7 +95,9 @@ async function site(): Promise<string> {
       return;
     }
     response.writeHead(200, { "content-type": "text/html" });
-    response.end(path === "/app/tall" ? tall : secrets);
+    response.end(
+      path === "/app/tall" ? tall : path === "/app/styled" ? styled : secrets,
+    );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   closers.push(async () => {
@@ -124,6 +142,8 @@ async function setup() {
     artifactStore,
     snapshotStore: database.snapshots,
     captureIdSource: new RandomUuidV7CaptureIdSource(),
+    referenceStore: database.references,
+    producer: { name: "velltric", version: "0.0.0-test" },
   });
   closers.push(() => manager.closeAll());
   const project = createProject(
@@ -176,6 +196,93 @@ function pngSize(bytes: Uint8Array): { width: number; height: number } {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   return { width: view.getUint32(16), height: view.getUint32(20) };
 }
+
+describe("blueprints of real captures", () => {
+  it("derives structure and computed styles from a real page and stores them", async () => {
+    const { manager, session, origin, database } = await setup();
+    await manager.navigate(session.id, `${origin}/app/styled?visit=1`);
+
+    const { snapshot, blueprint } = await manager.capture(session.id);
+
+    expect(snapshot.limitations).toStrictEqual([]);
+    expect(blueprint).toBeDefined();
+    expect(blueprint?.target).toMatchObject({
+      url: `${origin}/app/styled`,
+      title: "Styled page",
+      language: "pt-BR",
+    });
+    expect(blueprint?.structure.headings).toStrictEqual([
+      { level: 1, text: "Main title" },
+      { level: 2, text: "Section" },
+    ]);
+    expect(blueprint?.structure.links).toStrictEqual({
+      total: 3,
+      sameOrigin: 1,
+      otherOrigin: 1,
+      nonHttp: 1,
+      sameOriginPaths: ["/app/docs"],
+    });
+    expect(blueprint?.structure.images).toStrictEqual({
+      total: 2,
+      withoutAlt: 1,
+    });
+    expect(blueprint?.structure.forms).toMatchObject({
+      total: 1,
+      buttons: 1,
+      fields: { email: 1, checkbox: 1, select: 1 },
+    });
+    expect(blueprint?.style.samples).toStrictEqual([
+      expect.objectContaining({
+        element: "body",
+        color: "rgb(20, 20, 20)",
+        backgroundColor: "rgb(250, 250, 250)",
+        fontFamily: "Georgia, serif",
+        fontSize: "16px",
+        lineHeight: "24px",
+      }),
+      expect.objectContaining({
+        element: "h1",
+        color: "rgb(200, 0, 0)",
+        fontSize: "32px",
+        fontWeight: "700",
+      }),
+      expect.objectContaining({ element: "a", color: "rgb(0, 0, 238)" }),
+      expect.objectContaining({
+        element: "button",
+        color: "rgb(255, 255, 255)",
+        backgroundColor: "rgb(0, 100, 0)",
+        fontFamily: "Arial, sans-serif",
+        fontWeight: "600",
+      }),
+    ]);
+    expect(blueprint?.style.colors[0]?.value).toBe("rgb(20, 20, 20)");
+    expect(blueprint?.style.fontFamilies[0]?.value).toBe("Georgia, serif");
+    expect(
+      database.snapshots.findBlueprintOfSnapshot(snapshot.id),
+    ).toStrictEqual(blueprint);
+  });
+
+  it("derives a blueprint of the hostile page with none of its secrets", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/page?visit=query-secret`);
+
+    const { blueprint } = await manager.capture(session.id);
+    const serialized = JSON.stringify(blueprint);
+
+    expect(blueprint?.target.title).toBe("Visible title");
+    // The link names port 80, another origin than the test server's.
+    expect(blueprint?.structure.links).toStrictEqual({
+      total: 1,
+      sameOrigin: 0,
+      otherOrigin: 1,
+      nonHttp: 0,
+      sameOriginPaths: [],
+    });
+    expect(serialized).not.toContain("secret");
+    expect(serialized).not.toContain("owner@example.com");
+    expect(serialized).not.toContain("0123456789abcdef");
+  });
+});
 
 describe("capture with the Playwright browser", () => {
   it("stores sanitized evidence of the page, with none of its secrets", async () => {

@@ -1,10 +1,15 @@
 import { randomUUIDv7 } from "node:crypto";
 
-import { type CaptureIdSource, EvidenceId, SnapshotId } from "@velltric/core";
+import {
+  BlueprintId,
+  type CaptureIdSource,
+  EvidenceId,
+  SnapshotId,
+} from "@velltric/core";
 
 /**
- * Supplies snapshot and evidence identifiers generated with `randomUUIDv7()`
- * from `node:crypto`, each checked by its domain value.
+ * Supplies snapshot, evidence and blueprint identifiers generated with
+ * `randomUUIDv7()` from `node:crypto`, each checked by its domain value.
  */
 export class RandomUuidV7CaptureIdSource implements CaptureIdSource {
   nextSnapshotId(): SnapshotId {
@@ -13,5 +18,9 @@ export class RandomUuidV7CaptureIdSource implements CaptureIdSource {
 
   nextEvidenceId(): EvidenceId {
     return EvidenceId.from(randomUUIDv7());
+  }
+
+  nextBlueprintId(): BlueprintId {
+    return BlueprintId.from(randomUUIDv7());
   }
 }

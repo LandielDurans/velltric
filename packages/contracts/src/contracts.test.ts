@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   addReferenceRequest,
+  blueprintBody,
+  blueprintQuery,
+  captureBody,
   evidenceBody,
   snapshotBody,
   snapshotListBody,
@@ -342,5 +345,183 @@ describe("snapshot contract", () => {
     ],
   ])("rejects %s", (_description, schema, value) => {
     expect(schema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe("blueprint contract", () => {
+  const zero = (keys: string[]) =>
+    Object.fromEntries(keys.map((key) => [key, 0]));
+  const values = {
+    color: "rgb(0, 0, 0)",
+    backgroundColor: "rgb(255, 255, 255)",
+    borderColor: "rgb(0, 0, 0)",
+    fontFamily: "serif",
+    fontSize: "16px",
+    fontWeight: "400",
+    lineHeight: "normal",
+  };
+  const blueprint = {
+    schemaVersion: 1,
+    kind: "reference",
+    id: "b",
+    projectId: "p",
+    referenceId: null,
+    revision: 1,
+    target: {
+      url: "https://a.example/app",
+      title: "App",
+      language: "en",
+      viewport: { width: 1280, height: 800 },
+      capturedAt: "2026-11-30T12:00:00.000Z",
+      state: "default",
+    },
+    structure: {
+      headings: [{ level: 1, text: "App" }],
+      landmarks: {
+        elements: zero([
+          "header",
+          "nav",
+          "main",
+          "aside",
+          "footer",
+          "form",
+          "section",
+          "article",
+        ]),
+        roles: zero([
+          "banner",
+          "navigation",
+          "main",
+          "complementary",
+          "contentinfo",
+          "form",
+          "region",
+          "search",
+        ]),
+      },
+      links: {
+        total: 1,
+        sameOrigin: 1,
+        otherOrigin: 0,
+        nonHttp: 0,
+        sameOriginPaths: ["/app"],
+      },
+      images: { total: 0, withoutAlt: 0 },
+      forms: {
+        total: 0,
+        fields: zero([
+          "text",
+          "search",
+          "email",
+          "url",
+          "tel",
+          "password",
+          "number",
+          "range",
+          "date",
+          "datetime-local",
+          "month",
+          "week",
+          "time",
+          "color",
+          "checkbox",
+          "radio",
+          "file",
+          "hidden",
+          "select",
+          "textarea",
+        ]),
+        buttons: 0,
+      },
+    },
+    style: {
+      colors: [{ value: "rgb(0, 0, 0)", elements: 2 }],
+      fontFamilies: [{ value: "serif", elements: 2 }],
+      fontSizes: [{ value: "16px", elements: 2 }],
+      fontWeights: [{ value: "400", elements: 2 }],
+      samples: [{ element: "body", ...values }],
+    },
+    coverage: {
+      pages: 1,
+      viewports: [{ width: 1280, height: 800 }],
+      states: ["default"],
+      notCovered: ["other_pages", "interactions"],
+    },
+    limitations: ["blueprint_not_derived", "links_truncated"],
+    provenance: {
+      snapshotId: "s",
+      evidence: [{ id: "e", kind: "dom", sha256: "a".repeat(64) }],
+      producer: { name: "velltric", version: "0.1.0" },
+      derivedAt: "2026-11-30T12:00:01.000Z",
+    },
+  };
+
+  it("accepts the documented shapes", () => {
+    expect(blueprintBody.safeParse(blueprint).success).toBe(true);
+    expect(blueprintQuery.safeParse({}).success).toBe(true);
+    expect(blueprintQuery.safeParse({ snapshotId: "s" }).success).toBe(true);
+  });
+
+  it("adds the blueprint identifier, or null, to a capture", () => {
+    const capture = {
+      id: "s",
+      projectId: "p",
+      url: "https://a.example/app",
+      viewport: { width: 1280, height: 800 },
+      capturedAt: "2026-11-29T12:00:00.000Z",
+      complete: true,
+      limitations: ["blueprint_not_derived"],
+      evidence: [],
+    };
+
+    expect(
+      captureBody.safeParse({ ...capture, blueprintId: "b" }).success,
+    ).toBe(true);
+    expect(
+      captureBody.safeParse({ ...capture, blueprintId: null }).success,
+    ).toBe(true);
+    expect(captureBody.safeParse(capture).success).toBe(false);
+    expect(
+      captureBody.safeParse({ ...capture, blueprintId: "b", extra: 1 }).success,
+    ).toBe(false);
+  });
+
+  it.each([
+    ["a newer schema version", { ...blueprint, schemaVersion: 2 }],
+    ["an extra field", { ...blueprint, extra: true }],
+    [
+      "a heading level of 7",
+      {
+        ...blueprint,
+        structure: {
+          ...blueprint.structure,
+          headings: [{ level: 7, text: "" }],
+        },
+      },
+    ],
+    [
+      "an unknown landmark",
+      {
+        ...blueprint,
+        structure: {
+          ...blueprint.structure,
+          landmarks: {
+            ...blueprint.structure.landmarks,
+            elements: { ...blueprint.structure.landmarks.elements, div: 1 },
+          },
+        },
+      },
+    ],
+    ["an unknown limitation", { ...blueprint, limitations: ["maybe"] }],
+    [
+      "another state",
+      { ...blueprint, coverage: { ...blueprint.coverage, states: ["hover"] } },
+    ],
+  ])("rejects %s", (_description, value) => {
+    expect(blueprintBody.safeParse(value).success).toBe(false);
+  });
+
+  it("rejects an unknown query parameter", () => {
+    expect(blueprintQuery.safeParse({ snapshot: "s" }).success).toBe(false);
   });
 });
