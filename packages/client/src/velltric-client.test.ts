@@ -291,8 +291,14 @@ describe("VelltricClient", () => {
       evidence: [evidence],
     };
 
-    const captured = await serve(201, JSON.stringify(snapshot));
-    expect(await captured.client.capture("x/1")).toStrictEqual(snapshot);
+    const captured = await serve(
+      201,
+      JSON.stringify({ ...snapshot, blueprintId: "b/1" }),
+    );
+    expect(await captured.client.capture("x/1")).toStrictEqual({
+      ...snapshot,
+      blueprintId: "b/1",
+    });
     expect(captured.requests[0]).toMatchObject({
       method: "POST",
       url: "/api/v1/sessions/x%2F1/capture",
@@ -312,6 +318,130 @@ describe("VelltricClient", () => {
     const meta = await serve(200, JSON.stringify(evidence));
     expect(await meta.client.getEvidence("e/1")).toStrictEqual(evidence);
     expect(meta.requests[0]?.url).toBe("/api/v1/evidence/e%2F1");
+  });
+
+  it("reads blueprints by project, by snapshot and by identifier, encoding them", async () => {
+    const zero = (keys: string[]) =>
+      Object.fromEntries(keys.map((key) => [key, 0]));
+    const blueprint = {
+      schemaVersion: 1,
+      kind: "reference",
+      id: "b/1",
+      projectId: "p/1",
+      referenceId: null,
+      revision: 1,
+      target: {
+        url: "https://a.example/app",
+        title: "",
+        language: "",
+        viewport: { width: 1280, height: 800 },
+        capturedAt: "2026-11-30T12:00:00.000Z",
+        state: "default",
+      },
+      structure: {
+        headings: [],
+        landmarks: {
+          elements: zero([
+            "header",
+            "nav",
+            "main",
+            "aside",
+            "footer",
+            "form",
+            "section",
+            "article",
+          ]),
+          roles: zero([
+            "banner",
+            "navigation",
+            "main",
+            "complementary",
+            "contentinfo",
+            "form",
+            "region",
+            "search",
+          ]),
+        },
+        links: {
+          total: 0,
+          sameOrigin: 0,
+          otherOrigin: 0,
+          nonHttp: 0,
+          sameOriginPaths: [],
+        },
+        images: { total: 0, withoutAlt: 0 },
+        forms: {
+          total: 0,
+          fields: zero([
+            "text",
+            "search",
+            "email",
+            "url",
+            "tel",
+            "password",
+            "number",
+            "range",
+            "date",
+            "datetime-local",
+            "month",
+            "week",
+            "time",
+            "color",
+            "checkbox",
+            "radio",
+            "file",
+            "hidden",
+            "select",
+            "textarea",
+          ]),
+          buttons: 0,
+        },
+      },
+      style: {
+        colors: [],
+        fontFamilies: [],
+        fontSizes: [],
+        fontWeights: [],
+        samples: [],
+      },
+      coverage: {
+        pages: 1,
+        viewports: [{ width: 1280, height: 800 }],
+        states: ["default"],
+        notCovered: ["other_pages"],
+      },
+      limitations: [],
+      provenance: {
+        snapshotId: "s/1",
+        evidence: [],
+        producer: { name: "velltric", version: "0.1.0" },
+        derivedAt: "2026-11-30T12:00:01.000Z",
+      },
+    };
+
+    const latest = await serve(200, JSON.stringify(blueprint));
+    expect(await latest.client.getProjectBlueprint("p/1")).toStrictEqual(
+      blueprint,
+    );
+    expect(latest.requests[0]?.url).toBe("/api/v1/projects/p%2F1/blueprint");
+
+    const ofSnapshot = await serve(200, JSON.stringify(blueprint));
+    await ofSnapshot.client.getProjectBlueprint("p/1", "s/1&x=1");
+    expect(ofSnapshot.requests[0]?.url).toBe(
+      "/api/v1/projects/p%2F1/blueprint?snapshotId=s%2F1%26x%3D1",
+    );
+
+    const byId = await serve(200, JSON.stringify(blueprint));
+    await byId.client.getBlueprint("b/1");
+    expect(byId.requests[0]?.url).toBe("/api/v1/blueprints/b%2F1");
+
+    const newer = await serve(
+      200,
+      JSON.stringify({ ...blueprint, schemaVersion: 2 }),
+    );
+    expect(await failureOf(newer.client.getBlueprint("b"))).toBeInstanceOf(
+      InvalidResponseError,
+    );
   });
 
   it("reads evidence content as bytes with its media type, and reports an error body", async () => {

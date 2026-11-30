@@ -317,7 +317,7 @@ describe("velltric command against a real daemon", () => {
       }
       response.writeHead(200, { "content-type": "text/html" });
       response.end(
-        '<img src="/outside.png"><p>app</p><input value="typed-secret"><script>var key = "script-secret";</script>',
+        '<title>App home</title><h1>Welcome</h1><img src="/outside.png"><p>app</p><input value="typed-secret"><script>var key = "script-secret";</script>',
       );
     });
     await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
@@ -365,9 +365,36 @@ describe("velltric command against a real daemon", () => {
       );
       expect(captured.stderr).toBe("");
       const snapshot = JSON.parse(captured.stdout) as {
+        id: string;
         url: string;
+        blueprintId: string | null;
         evidence: { id: string; kind: string }[];
       };
+      const blueprinted = await velltric(
+        dataDirectory,
+        "blueprint",
+        "get",
+        projectId,
+        "--snapshot",
+        snapshot.id,
+      );
+      expect(blueprinted.stderr).toBe("");
+      const blueprint = JSON.parse(blueprinted.stdout) as {
+        id: string;
+        target: { url: string; title: string };
+        structure: { headings: unknown[] };
+        provenance: { snapshotId: string };
+      };
+      expect(blueprint.id).toBe(snapshot.blueprintId);
+      expect(blueprint.target).toMatchObject({
+        url: `${origin}/app/home`,
+        title: "App home",
+      });
+      expect(blueprint.structure.headings).toStrictEqual([
+        { level: 1, text: "Welcome" },
+      ]);
+      expect(blueprint.provenance.snapshotId).toBe(snapshot.id);
+      expect(blueprinted.stdout).not.toContain("secret");
       const domId =
         snapshot.evidence.find((item) => item.kind === "dom")?.id ?? "";
       const domFile = join(root, "page.html");
@@ -387,6 +414,7 @@ describe("velltric command against a real daemon", () => {
       ]);
       expect(written.code).toBe(0);
       expect(readFileSync(domFile, "utf8")).toContain("<p>app</p>");
+      expect(readFileSync(domFile, "utf8")).toContain("<h1>Welcome</h1>");
       expect(readFileSync(domFile, "utf8")).not.toContain("secret");
       const outside = await velltric(
         dataDirectory,

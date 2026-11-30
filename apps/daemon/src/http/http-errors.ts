@@ -1,6 +1,7 @@
 import {
   CaptureNotInScopeError,
   CaptureTimeoutError,
+  BlueprintNotFoundError,
   EvidenceNotFoundError,
   SnapshotNotFoundError,
   BrowserUnavailableError,
@@ -81,6 +82,10 @@ export function mapError(error: unknown): MappedError {
 
   if (error instanceof SnapshotNotFoundError) {
     return mapped(404, "snapshot_not_found", error.message);
+  }
+
+  if (error instanceof BlueprintNotFoundError) {
+    return mapped(404, "blueprint_not_found", error.message);
   }
 
   if (error instanceof EvidenceNotFoundError) {

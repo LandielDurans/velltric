@@ -558,7 +558,10 @@ describe("velltric capture, snapshot and evidence", () => {
       runCli(argv, output, recording(sent, "secret-token", status, body));
 
     const codes = [
-      await run(["capture", "s1"], 201, snapshot),
+      await run(["capture", "s1"], 201, {
+        ...snapshot,
+        blueprintId: "01890000-0000-7000-a000-000000000009",
+      }),
       await run(["snapshot", "list", project.id], 200, {
         snapshots: [snapshot],
       }),
@@ -583,11 +586,179 @@ describe("velltric capture, snapshot and evidence", () => {
     expect(output.stdout).toStrictEqual([
       `Captured snapshot ${line}`,
       ...details,
+      "  blueprint 01890000-0000-7000-a000-000000000009",
       line,
       "No snapshots.",
       line,
       ...details,
     ]);
+  });
+
+  it("says when a capture derived no blueprint", async () => {
+    const output = recorder();
+
+    await runCli(
+      ["capture", "s1"],
+      output,
+      recording([], "secret-token", 201, { ...snapshot, blueprintId: null }),
+    );
+
+    expect(output.stdout.at(-1)).toBe("  no blueprint derived");
+  });
+
+  describe("blueprint get", () => {
+    const zero = (keys: string[]) =>
+      Object.fromEntries(keys.map((key) => [key, 0]));
+    // C1 CSI, a bidirectional override and DEL in page text.
+    const title = `Shop\u009b31m \u202eevil\u007f`;
+    const blueprint = {
+      schemaVersion: 1,
+      kind: "reference",
+      id: "01890000-0000-7000-a000-000000000009",
+      projectId: project.id,
+      referenceId: null,
+      revision: 1,
+      target: {
+        url: "https://app.example/app",
+        title,
+        language: "en",
+        viewport: { width: 1280, height: 800 },
+        capturedAt: "2026-11-30T12:00:00.000Z",
+        state: "default",
+      },
+      structure: {
+        headings: [],
+        landmarks: {
+          elements: zero([
+            "header",
+            "nav",
+            "main",
+            "aside",
+            "footer",
+            "form",
+            "section",
+            "article",
+          ]),
+          roles: zero([
+            "banner",
+            "navigation",
+            "main",
+            "complementary",
+            "contentinfo",
+            "form",
+            "region",
+            "search",
+          ]),
+        },
+        links: {
+          total: 0,
+          sameOrigin: 0,
+          otherOrigin: 0,
+          nonHttp: 0,
+          sameOriginPaths: [],
+        },
+        images: { total: 0, withoutAlt: 0 },
+        forms: {
+          total: 0,
+          fields: zero([
+            "text",
+            "search",
+            "email",
+            "url",
+            "tel",
+            "password",
+            "number",
+            "range",
+            "date",
+            "datetime-local",
+            "month",
+            "week",
+            "time",
+            "color",
+            "checkbox",
+            "radio",
+            "file",
+            "hidden",
+            "select",
+            "textarea",
+          ]),
+          buttons: 0,
+        },
+      },
+      style: {
+        colors: [],
+        fontFamilies: [],
+        fontSizes: [],
+        fontWeights: [],
+        samples: [],
+      },
+      coverage: {
+        pages: 1,
+        viewports: [{ width: 1280, height: 800 }],
+        states: ["default"],
+        notCovered: ["other_pages"],
+      },
+      limitations: [],
+      provenance: {
+        snapshotId: snapshot.id,
+        evidence: [],
+        producer: { name: "velltric", version: "0.1.0" },
+        derivedAt: "2026-11-30T12:00:01.000Z",
+      },
+    };
+
+    it("prints the newest blueprint, or one snapshot's, as JSON with page text escaped", async () => {
+      const output = recorder();
+      const sent: Sent[] = [];
+
+      const codes = [
+        await runCli(
+          ["blueprint", "get", project.id],
+          output,
+          recording(sent, "secret-token", 200, blueprint),
+        ),
+        await runCli(
+          ["--json", "blueprint", "get", project.id, "--snapshot", snapshot.id],
+          output,
+          recording(sent, "secret-token", 200, blueprint),
+        ),
+      ];
+
+      expect(codes).toStrictEqual([exitCodes.success, exitCodes.success]);
+      expect(sent.map((request) => request.url)).toStrictEqual([
+        `http://127.0.0.1:43210/api/v1/projects/${project.id}/blueprint`,
+        `http://127.0.0.1:43210/api/v1/projects/${project.id}/blueprint?snapshotId=${snapshot.id}`,
+      ]);
+      const [pretty = "", compact = ""] = output.stdout;
+      expect(JSON.parse(pretty)).toStrictEqual(blueprint);
+      expect(pretty).toContain('\n  "schemaVersion": 1,');
+      expect(JSON.parse(compact)).toStrictEqual(blueprint);
+      expect(compact).not.toContain("\n");
+      for (const printed of [pretty, compact]) {
+        expect(printed).not.toMatch(/[\u007f-\u009f\u202e]/);
+        expect(printed).toContain("Shop\\u009b31m \\u202eevil\\u007f");
+      }
+    });
+
+    it("exits with 5 when there is no blueprint", async () => {
+      const output = recorder();
+
+      const code = await runCli(
+        ["blueprint", "get", project.id],
+        output,
+        recording([], "secret-token", 404, {
+          error: {
+            code: "blueprint_not_found",
+            message: "The blueprint does not exist.",
+          },
+        }),
+      );
+
+      expect(code).toBe(exitCodes.apiError);
+      expect(output.stderr).toStrictEqual([
+        "The blueprint does not exist. (blueprint_not_found)",
+      ]);
+    });
   });
 
   it("writes evidence content to a new file only, never to the terminal", async () => {

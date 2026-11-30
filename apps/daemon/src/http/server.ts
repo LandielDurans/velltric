@@ -23,9 +23,12 @@ import {
   type ScopeGrantIdSource,
   type ScopeGrantStore,
   type ArtifactStore,
+  BlueprintId,
   type Evidence,
   EvidenceId,
+  getBlueprint,
   getEvidence,
+  getProjectBlueprint,
   getSnapshot,
   listSnapshots,
   readEvidence,
@@ -58,6 +61,9 @@ import {
   type SessionBody,
   sessionBody,
   sessionListBody,
+  blueprintBody,
+  blueprintQuery,
+  captureBody,
   type EvidenceBody,
   evidenceBody,
   type SnapshotBody,
@@ -423,11 +429,16 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
     projects.post<{ Params: { id: string } }>(
       "/api/v1/sessions/:id/capture",
       async (request, reply) => {
-        const { snapshot, evidence } =
+        const { snapshot, evidence, blueprint } =
           await dependencies.sessionManager.capture(
             SessionId.from(request.params.id),
           );
-        return reply.code(201).send(toSnapshotBody(snapshot, evidence));
+        return reply.code(201).send(
+          captureBody.parse({
+            ...toSnapshotBody(snapshot, evidence),
+            blueprintId: blueprint?.id ?? null,
+          }),
+        );
       },
     );
 
@@ -458,6 +469,48 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
         );
         return reply.send(toSnapshotBody(snapshot, evidence));
       },
+    );
+
+    // Blueprints: derived from captures, their texts are sanitized page data.
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/blueprint",
+      (request, reply) => {
+        const projectId = ProjectId.from(request.params.id);
+        const parsed = blueprintQuery.safeParse(request.query);
+
+        if (!parsed.success) {
+          throw invalidRequest(parsed.error);
+        }
+
+        const { snapshotId } = parsed.data;
+        return reply.send(
+          blueprintBody.parse(
+            getProjectBlueprint(
+              {
+                projectStore: dependencies.projectStore,
+                snapshotStore: dependencies.snapshotStore,
+              },
+              projectId,
+              snapshotId === undefined
+                ? undefined
+                : SnapshotId.from(snapshotId),
+            ),
+          ),
+        );
+      },
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/blueprints/:id",
+      (request, reply) =>
+        reply.send(
+          blueprintBody.parse(
+            getBlueprint(
+              { snapshotStore: dependencies.snapshotStore },
+              BlueprintId.from(request.params.id),
+            ),
+          ),
+        ),
     );
 
     projects.get<{ Params: { id: string } }>(

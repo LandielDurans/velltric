@@ -1513,8 +1513,11 @@ describe("captures and evidence", () => {
       "dom",
       "css",
     ]);
-    expect(listed.json()).toStrictEqual({ snapshots: [captured.json()] });
-    expect(got.json()).toStrictEqual(captured.json());
+    // A snapshot, as listed and read, is the capture without its blueprint.
+    const { blueprintId, ...stored } = captured.json<{ blueprintId: string }>();
+    expect(blueprintId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(listed.json()).toStrictEqual({ snapshots: [stored] });
+    expect(got.json()).toStrictEqual(stored);
     expect(metadata.json()).toMatchObject({
       id: dom?.id,
       snapshotId: snapshot.id,
@@ -1594,6 +1597,91 @@ describe("captures and evidence", () => {
       [400, "invalid_snapshot_id"],
       [400, "invalid_evidence_id"],
       [404, "project_not_found"],
+    ]);
+  });
+
+  it("serves the blueprint of a capture by project, by snapshot and by identifier", async () => {
+    const { server, projectId, sessionId } = await opened();
+    const captured = (await capture(server, sessionId)).json<{
+      id: string;
+      blueprintId: string;
+    }>();
+
+    const latest = await server.inject({
+      url: `/api/v1/projects/${projectId}/blueprint`,
+      headers: authorized,
+    });
+    const bySnapshot = await server.inject({
+      url: `/api/v1/projects/${projectId}/blueprint?snapshotId=${captured.id}`,
+      headers: authorized,
+    });
+    const byId = await server.inject({
+      url: `/api/v1/blueprints/${captured.blueprintId}`,
+      headers: authorized,
+    });
+
+    expect(latest.statusCode).toBe(200);
+    expect(latest.json()).toMatchObject({
+      schemaVersion: 1,
+      kind: "reference",
+      id: captured.blueprintId,
+      projectId,
+      target: { url: "https://app.example/app/home", state: "default" },
+      style: {
+        samples: [],
+        colors: [{ value: "rgb(255, 0, 0)", elements: 1 }],
+      },
+      provenance: { snapshotId: captured.id },
+    });
+    expect(bySnapshot.json()).toStrictEqual(latest.json());
+    expect(byId.json()).toStrictEqual(latest.json());
+    expect(latest.body).not.toContain("secret");
+  });
+
+  it("answers 404 and 400 for missing blueprints and invalid blueprint requests", async () => {
+    const { server, projectId } = await opened();
+    const unknown = "01890000-0000-7000-a000-0000000000ff";
+
+    const responses = await Promise.all(
+      [
+        `/api/v1/projects/${projectId}/blueprint`,
+        `/api/v1/projects/${projectId}/blueprint?snapshotId=${unknown}`,
+        `/api/v1/blueprints/${unknown}`,
+        `/api/v1/projects/${secondId}/blueprint`,
+        "/api/v1/blueprints/not-an-id",
+        `/api/v1/projects/${projectId}/blueprint?snapshotId=not-an-id`,
+        `/api/v1/projects/${projectId}/blueprint?snapshot=${unknown}`,
+      ].map((url) => server.inject({ url, headers: authorized })),
+    );
+
+    expect(
+      responses.map((response) => [
+        response.statusCode,
+        errorOf(response.body).code,
+      ]),
+    ).toStrictEqual([
+      [404, "blueprint_not_found"],
+      [404, "snapshot_not_found"],
+      [404, "blueprint_not_found"],
+      [404, "project_not_found"],
+      [400, "invalid_blueprint_id"],
+      [400, "invalid_snapshot_id"],
+      [400, "invalid_request"],
+    ]);
+  });
+
+  it("requires a token for every blueprint route", async () => {
+    const { server, projectId } = await opened();
+
+    const responses = await Promise.all(
+      [
+        `/api/v1/projects/${projectId}/blueprint`,
+        `/api/v1/blueprints/${firstId}`,
+      ].map((url) => server.inject({ url, headers: { host } })),
+    );
+
+    expect(responses.map((response) => response.statusCode)).toStrictEqual([
+      401, 401,
     ]);
   });
 
