@@ -18,9 +18,9 @@ import {
 } from "./blueprint.js";
 import {
   type DomNode,
-  redactedUrl,
   redactSecrets,
   sanitizeUrl,
+  strippedUrl,
 } from "./sanitize.js";
 import type { CaptureLimitation, EvidenceKind, Viewport } from "./snapshot.js";
 
@@ -54,8 +54,11 @@ export interface BlueprintSource {
   readonly derivedAt: string;
 }
 
-/** Characters of raw text read for a value, beyond its limit: a secret cut
- * at the end of what is read must lie past what is kept. */
+/**
+ * Characters of collapsed text read for a value beyond its limit: a secret
+ * cut at the end of what is read lies past what is kept, or is long enough
+ * to be redacted as a run.
+ */
 const readAhead = 1024;
 
 /** At most `limit` UTF-16 units, never splitting a surrogate pair. */
@@ -67,10 +70,50 @@ function cut(text: string, limit: number): string {
   return text.slice(0, code >= 0xdc00 && code <= 0xdfff ? limit - 1 : limit);
 }
 
-/** Whitespace collapsed, secrets redacted, then cut to `limit`. */
-function cleanText(raw: string, limit: number): string {
-  return cut(redactSecrets(raw.replace(/[ \t\n\f\r]+/g, " ").trim()), limit);
+/**
+ * `text` followed by `raw` with every run of ASCII whitespace collapsed to
+ * one space and control characters left out, read only until the result is
+ * `maximum` long. Collapsing while reading keeps what is read bounded by
+ * what is kept, whatever padding a page adds.
+ */
+function appendCollapsed(text: string, raw: string, maximum: number): string {
+  if (text.length >= maximum) {
+    return text;
+  }
+  const kept: string[] = [];
+  let length = text.length;
+  let space = text.endsWith(" ");
+  for (let index = 0; index < raw.length && length < maximum; index += 1) {
+    const code = raw.charCodeAt(index);
+    if (
+      code === 32 ||
+      code === 9 ||
+      code === 10 ||
+      code === 12 ||
+      code === 13
+    ) {
+      if (!space) {
+        kept.push(" ");
+        length += 1;
+        space = true;
+      }
+    } else if (code > 31 && (code < 127 || code > 159)) {
+      kept.push(raw.charAt(index));
+      length += 1;
+      space = false;
+    }
+  }
+  return text + kept.join("");
 }
+
+/** Collapsed text with its secrets redacted, then cut to `limit`. */
+function cleanText(collapsed: string, limit: number): string {
+  return cut(redactSecrets(collapsed.trim()), limit);
+}
+
+/** Raw page text read, collapsed, redacted and cut to `limit`. */
+const pageText = (raw: string, limit: number) =>
+  cleanText(appendCollapsed("", raw, limit + readAhead), limit);
 
 const htmlName = (node: DomNode & { kind: "element" }) =>
   node.name.toUpperCase();
@@ -113,16 +156,18 @@ interface Location {
 const nowhere: Location = { origin: "", scheme: "", path: "/" };
 
 /**
- * Resolves a sanitized link target against `base` as browsers do for `http`
- * and `https`: its origin and path, `"nonHttp"` for another scheme or a
- * redacted URL, `"unknown"` when it cannot be parsed.
+ * Resolves a link target, stripped as `strippedUrl` does, against `base` as
+ * browsers do for `http` and `https`: its origin and path, `"nonHttp"` for
+ * another scheme or one that carries content or code, `"unknown"` when it
+ * cannot be resolved. Relative targets are resolved by the URL parser too, so
+ * paths are encoded and their dot segments removed as browsers do.
  */
 function resolveLink(
-  target: string,
+  target: string | undefined,
   base: Location,
   urlParser: UrlParser,
 ): Location | "nonHttp" | "unknown" {
-  if (target === redactedUrl) {
+  if (target === undefined) {
     return "nonHttp";
   }
   // Browsers read backslashes as slashes in http and https URLs.
@@ -136,18 +181,31 @@ function resolveLink(
     if (lower !== "http" && lower !== "https") {
       return "nonHttp";
     }
-    if (lower === base.scheme && !rest.startsWith("//")) {
-      // "http:page" is relative to a base of the same scheme.
-      return { ...base, path: resolvedPath(base.path, rest) };
-    }
-    absolute = slashed;
+    // "http:page" is relative to a base of the same scheme.
+    absolute =
+      lower === base.scheme && !rest.startsWith("//")
+        ? relativeTo(base, rest)
+        : slashed;
   } else if (slashed.startsWith("//")) {
     absolute = `${base.scheme}:${slashed}`;
   } else {
-    return { ...base, path: resolvedPath(base.path, slashed) };
+    absolute = relativeTo(base, slashed);
   }
 
-  return locate(urlParser, absolute) ?? "unknown";
+  return base.origin === "" && !/^[A-Za-z]+:\/\//.test(absolute)
+    ? "unknown"
+    : (locate(urlParser, absolute) ?? "unknown");
+}
+
+/** A relative reference written as an absolute URL on `base`'s origin. */
+function relativeTo(base: Location, reference: string): string {
+  if (reference === "") {
+    return `${base.origin}${base.path}`;
+  }
+  if (reference.startsWith("/")) {
+    return `${base.origin}${reference}`;
+  }
+  return `${base.origin}${base.path.slice(0, base.path.lastIndexOf("/") + 1)}${reference}`;
 }
 
 /** The location of an absolute URL, or `undefined` if it is not one. */
@@ -161,18 +219,6 @@ function locate(urlParser: UrlParser, url: string): Location | undefined {
         scheme: parts.scheme.toLowerCase(),
         path: withoutDotSegments(parts.path),
       };
-}
-
-/** A relative reference resolved against a base path. */
-function resolvedPath(basePath: string, reference: string): string {
-  if (reference === "") {
-    return basePath;
-  }
-  if (reference.startsWith("/")) {
-    return withoutDotSegments(reference);
-  }
-  const directory = basePath.slice(0, basePath.lastIndexOf("/") + 1);
-  return withoutDotSegments(`${directory}${reference}`);
 }
 
 const zeroCounts = <K extends string>(keys: readonly K[]): Record<K, number> =>
@@ -199,7 +245,8 @@ const hiddenContent = new Set([
   "TEMPLATE",
   "TEXTAREA",
 ]);
-// Elements whose subtrees are not HTML: their names mean something else.
+// Elements whose subtrees are not HTML: their names mean something else,
+// except inside an SVG `foreignObject`, whose content is HTML again.
 const foreignRoots = new Set(["SVG", "MATH"]);
 const buttonInputTypes = new Set(["submit", "reset", "button", "image"]);
 const fieldKinds = new Set<string>(formFieldKinds);
@@ -229,9 +276,11 @@ export function deriveBlueprint(
   urlParser: UrlParser,
 ): Blueprint {
   const limitations = new Set<BlueprintLimitation>(source.limitations);
-  const pageUrl = sanitizeUrl(source.url);
-  const page = locate(urlParser, pageUrl) ?? nowhere;
-  let linkBase: Location = page;
+  // The origin is read before secrets are redacted: a host that looks like a
+  // token must still match itself.
+  const page = locate(urlParser, strippedUrl(source.url) ?? "") ?? nowhere;
+  let baseHref: string | undefined;
+  const hrefs: string[] = [];
 
   let title: string | undefined;
   let titleText = "";
@@ -268,22 +317,19 @@ export function deriveBlueprint(
       if (hiddenDepth > 0) {
         continue;
       }
-      if (
-        inTitle &&
-        titleText.length < textLimit(blueprintLimits.titleLength)
-      ) {
-        titleText += node.value.slice(
-          0,
+      if (inTitle) {
+        titleText = appendCollapsed(
+          titleText,
+          node.value,
           textLimit(blueprintLimits.titleLength),
         );
       }
       for (const heading of openHeadings) {
-        if (heading.text.length < textLimit(blueprintLimits.headingLength)) {
-          heading.text += node.value.slice(
-            0,
-            textLimit(blueprintLimits.headingLength),
-          );
-        }
+        heading.text = appendCollapsed(
+          heading.text,
+          node.value,
+          textLimit(blueprintLimits.headingLength),
+        );
       }
       continue;
     }
@@ -296,6 +342,8 @@ export function deriveBlueprint(
       const name = htmlName(node);
       if (foreignRoots.has(name)) {
         childForeign = true;
+      } else if (foreign && name === "FOREIGNOBJECT") {
+        childForeign = false;
       }
 
       if (!foreign) {
@@ -304,7 +352,7 @@ export function deriveBlueprint(
           pending.push({ close: "hidden" });
         }
         if (name === "HTML" && language === undefined) {
-          language = cleanText(
+          language = pageText(
             attribute(node, "lang") ?? "",
             blueprintLimits.languageLength,
           );
@@ -314,14 +362,8 @@ export function deriveBlueprint(
           titleText = "";
           pending.push({ close: "title" });
         }
-        if (name === "BASE" && linkBase === page) {
-          const href = attribute(node, "href");
-          if (href !== undefined) {
-            const resolved = resolveLink(sanitizeUrl(href), page, urlParser);
-            // Relative links resolve against the base, on whatever origin it
-            // has; one that is not http makes them leave the page's origin.
-            linkBase = typeof resolved === "string" ? nowhere : resolved;
-          }
+        if (name === "BASE") {
+          baseHref ??= attribute(node, "href");
         }
 
         const level = /^H([1-6])$/.exec(name)?.[1];
@@ -347,30 +389,9 @@ export function deriveBlueprint(
 
         const href = attribute(node, "href");
         if ((name === "A" || name === "AREA") && href !== undefined) {
-          links.total += 1;
-          const link = resolveLink(sanitizeUrl(href), linkBase, urlParser);
-          if (link === "nonHttp") {
-            links.nonHttp += 1;
-          } else if (
-            link === "unknown" ||
-            page.origin === "" ||
-            link.origin !== page.origin
-          ) {
-            links.otherOrigin += 1;
-          } else {
-            links.sameOrigin += 1;
-            const path = cut(
-              redactSecrets(link.path),
-              blueprintLimits.linkPathLength,
-            );
-            if (!paths.has(path)) {
-              if (paths.size < blueprintLimits.linkPaths) {
-                paths.add(path);
-              } else {
-                limitations.add("links_truncated");
-              }
-            }
-          }
+          // Classified after the walk: the first base applies to every link,
+          // wherever it is.
+          hrefs.push(href);
         }
 
         if (name === "IMG") {
@@ -414,6 +435,43 @@ export function deriveBlueprint(
     }
   }
 
+  // The first base with an http or https URL; browsers ignore one that
+  // cannot be resolved or that carries content or code.
+  const resolvedBase =
+    baseHref === undefined
+      ? undefined
+      : resolveLink(strippedUrl(baseHref), page, urlParser);
+  const linkBase =
+    resolvedBase === undefined || typeof resolvedBase === "string"
+      ? page
+      : resolvedBase;
+  for (const href of hrefs) {
+    links.total += 1;
+    const link = resolveLink(strippedUrl(href), linkBase, urlParser);
+    if (link === "nonHttp") {
+      links.nonHttp += 1;
+    } else if (
+      link === "unknown" ||
+      page.origin === "" ||
+      link.origin !== page.origin
+    ) {
+      links.otherOrigin += 1;
+    } else {
+      links.sameOrigin += 1;
+      const path = cut(
+        redactSecrets(link.path),
+        blueprintLimits.linkPathLength,
+      );
+      if (!paths.has(path)) {
+        if (paths.size < blueprintLimits.linkPaths) {
+          paths.add(path);
+        } else {
+          limitations.add("links_truncated");
+        }
+      }
+    }
+  }
+
   // Styles: how many rendered elements use each value.
   const styles =
     source.styles.length > blueprintLimits.styledElements
@@ -422,11 +480,20 @@ export function deriveBlueprint(
   if (styles !== source.styles) {
     limitations.add("styles_truncated");
   }
-  const value = (raw: string) =>
-    cleanText(
-      cut(raw, textLimit(blueprintLimits.styleValueLength)),
-      blueprintLimits.styleValueLength,
-    );
+  // Elements share their computed values, so each distinct one is cleaned
+  // once, however long it is.
+  const cleaned = new Map<string, string>();
+  const value = (raw: string) => {
+    let clean = cleaned.get(raw);
+    if (clean === undefined) {
+      clean = pageText(raw, blueprintLimits.styleValueLength);
+      cleaned.set(raw, clean);
+    }
+    return clean;
+  };
+  // HTML names are uppercase in an HTML document, where SVG's `a` is not; in
+  // an XHTML document every name is lowercase.
+  const htmlCase = styles.some((element) => element.name === "BODY");
   const colors = new Map<string, number>();
   const families = new Map<string, number>();
   const sizes = new Map<string, number>();
@@ -457,11 +524,10 @@ export function deriveBlueprint(
     add(sizes, clean.fontSize);
     add(weights, clean.fontWeight);
 
-    // HTML elements only: their names are uppercase, unlike SVG's `a`.
     const sample = element.name.toLowerCase();
     if (
       sampleElements.has(sample) &&
-      element.name === element.name.toUpperCase() &&
+      (!htmlCase || element.name === element.name.toUpperCase()) &&
       !samples.has(sample as StyleSampleElement)
     ) {
       samples.set(sample as StyleSampleElement, clean);
@@ -476,7 +542,7 @@ export function deriveBlueprint(
     referenceId: source.referenceId,
     revision: 1,
     target: {
-      url: pageUrl,
+      url: sanitizeUrl(source.url),
       title: title ?? "",
       language: language ?? "",
       viewport: {

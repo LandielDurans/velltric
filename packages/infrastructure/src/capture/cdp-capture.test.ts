@@ -103,7 +103,7 @@ describe("domTreeOf", () => {
 });
 
 describe("styledElementsOf", () => {
-  // Strings: 0 BODY, 1 DIV, 2 SPAN, 3-9 the computed values.
+  // Strings: 0 BODY, 1 DIV, 2 SPAN, 3-9 the computed values, 10 ::before.
   const strings = [
     "BODY",
     "DIV",
@@ -115,6 +115,7 @@ describe("styledElementsOf", () => {
     "400",
     "normal",
     "rgb(1, 2, 3)",
+    "::before",
   ];
   const values = [3, 4, 3, 5, 6, 7, 8];
 
@@ -127,7 +128,7 @@ describe("styledElementsOf", () => {
       strings,
       documents: [
         {
-          nodes: { nodeName: [0, 1, 2, 1, 1] },
+          nodes: { nodeName: [0, 1, 2, 1, 1, 10] },
           layout: { nodeIndex, styles, bounds },
         },
       ],
@@ -137,7 +138,7 @@ describe("styledElementsOf", () => {
   it("lists kept elements with a non-empty box, once each, in document order", () => {
     const result = styledElementsOf(
       snapshot(
-        [3, 0, 1, 1, 2, 4],
+        [3, 0, 1, 1, 2, 4, 5],
         [
           [0, 0, 10, 10],
           [0, 0, 1280, 800],
@@ -145,13 +146,15 @@ describe("styledElementsOf", () => {
           [0, 0, 5, 5],
           [0, 0, 0, 10],
           [0, 0, 10, 10],
+          [0, 0, 10, 10],
         ],
-        [values, values, [9, 4, 9, 5, 6, 7, 8], values, values, values],
+        [values, values, [9, 4, 9, 5, 6, 7, 8], values, values, values, values],
       ),
-      new Set([0, 1, 2, 3]),
+      new Set([0, 1, 2, 3, 5]),
     );
 
-    // Node 4 is not kept (a shadow tree) and node 2 has an empty box.
+    // Node 4 is not kept (a shadow tree), node 2 has an empty box and node 5
+    // is a pseudo-element.
     expect(result.map((element) => element.name)).toStrictEqual([
       "BODY",
       "DIV",

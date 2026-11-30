@@ -279,10 +279,13 @@ const counts = (keys: readonly string[]): Check =>
   exactly(Object.fromEntries(keys.map((key) => [key, count])));
 const uuid: Check = (value) =>
   typeof value === "string" && isCanonicalUuidV7(value);
+// A real instant, written as `toISOString` writes it: lenient dates such
+// as February 30 or 24:00 do not survive the round trip.
 const timestamp: Check = (value) =>
   typeof value === "string" &&
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) &&
-  !Number.isNaN(Date.parse(value));
+  !Number.isNaN(Date.parse(value)) &&
+  new Date(value).toISOString() === value;
 const viewport = exactly({ width: positive, height: positive });
 const styleValue = text(blueprintLimits.styleValueLength);
 const usage = exactly({ value: styleValue, elements: positive });
@@ -353,7 +356,8 @@ const isBlueprint = exactly({
   }),
   coverage: exactly({
     pages: literal(1),
-    viewports: list(viewport, 1),
+    viewports: (value) =>
+      Array.isArray(value) && value.length === 1 && viewport(value[0]),
     states: (value) =>
       Array.isArray(value) && value.length === 1 && value[0] === "default",
     notCovered: list(oneOf(notCovered), notCovered.length, true),

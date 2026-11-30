@@ -166,6 +166,13 @@ describe("parseBlueprint", () => {
       ],
     ],
     ["a zero viewport", ["target", "viewport", "width"], 0],
+    ["no viewport", ["coverage", "viewports"], []],
+    [
+      "a date that does not exist",
+      ["target", "capturedAt"],
+      "2026-02-30T00:00:00.000Z",
+    ],
+    ["the hour 24", ["provenance", "derivedAt"], "2026-01-01T24:00:00.000Z"],
   ] as [string, Path, unknown][])(
     "rejects %s, naming no value",
     (_description, path, value) => {

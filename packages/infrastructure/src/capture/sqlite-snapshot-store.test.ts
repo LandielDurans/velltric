@@ -406,6 +406,10 @@ describe("SqliteSnapshotStore on a file, with raw writes", () => {
       `UPDATE blueprints SET content = '{"schemaVersion":2,"corrupted":true}'`,
     ],
     [
+      "content whose heading level is out of range",
+      "UPDATE blueprints SET content = json_set(content, '$.structure.headings[0].level', 7)",
+    ],
+    [
       "an identifier that differs from its content",
       `UPDATE blueprints SET id = '${id(2099)}'`,
     ],

@@ -263,10 +263,72 @@ describe("deriveBlueprint structure", () => {
       otherOrigin: 1,
       sameOriginPaths: ["/home"],
     });
+    const before = derive(
+      page(
+        element("A", [["href", "first"]]),
+        element("BASE", [["href", "https://other.example/"]]),
+        element("A", [["href", "second"]]),
+      ),
+    );
+
+    // Browsers ignore a base that carries code, and apply the first base to
+    // every link, even one before it.
     expect(notHttp.structure.links).toMatchObject({
-      sameOrigin: 0,
-      otherOrigin: 1,
+      sameOrigin: 1,
+      otherOrigin: 0,
+      sameOriginPaths: ["/docs/cart"],
     });
+    expect(before.structure.links).toMatchObject({
+      sameOrigin: 0,
+      otherOrigin: 2,
+    });
+  });
+
+  it("matches the page's own host even when it looks like a token", () => {
+    const blueprint = derive(
+      page(
+        element("A", [["href", "/b"]]),
+        element("A", [
+          ["href", "https://0123456789abcdef0123456789abcdef.example/c"],
+        ]),
+      ),
+      { url: "https://0123456789abcdef0123456789abcdef.example/a" },
+    );
+
+    expect(blueprint.target.url).toBe("https://[redacted].example/a");
+    expect(blueprint.structure.links).toMatchObject({
+      sameOrigin: 2,
+      otherOrigin: 0,
+      sameOriginPaths: ["/b", "/c"],
+    });
+  });
+
+  it("reads HTML inside an SVG foreignObject as HTML again", () => {
+    const blueprint = derive(
+      page(
+        element(
+          "svg",
+          [],
+          [
+            element(
+              "foreignObject",
+              [],
+              [
+                element("H2", [], [text("Inside")]),
+                element("A", [["href", "/inside"]]),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+
+    expect(blueprint.structure.headings).toStrictEqual([
+      { level: 2, text: "Inside" },
+    ]);
+    expect(blueprint.structure.links.sameOriginPaths).toStrictEqual([
+      "/inside",
+    ]);
   });
 
   it("counts images, forms, fields by type and buttons, never their names or values", () => {
@@ -416,6 +478,39 @@ describe("deriveBlueprint sanitization", () => {
     }
   });
 
+  it("redacts a secret that padding would push past what is read", () => {
+    const token = "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx2Yz";
+    const padded = `${" ".repeat(1190)}Title ${token}`;
+    const blueprint = derive(
+      {
+        kind: "document",
+        children: [
+          element(
+            "HTML",
+            [],
+            [
+              element("HEAD", [], [element("TITLE", [], [text(padded)])]),
+              element("BODY", [], [element("H1", [], [text(padded)])]),
+            ],
+          ),
+        ],
+      },
+      { styles: [styled("BODY", { fontFamily: `"${padded}"` })] },
+    );
+
+    expect(blueprint.target.title).toBe("Title [redacted]");
+    expect(blueprint.structure.headings[0]?.text).toBe("Title [redacted]");
+    expect(blueprint.style.fontFamilies[0]?.value).toBe('" Title [redacted]"');
+    expect(JSON.stringify(blueprint)).not.toContain("Ab1Cd2");
+  });
+
+  it("leaves control characters out of texts", () => {
+    const control = String.fromCharCode(1, 27, 127, 155);
+    const blueprint = derive(page(element("H1", [], [text(`a${control}b`)])));
+
+    expect(blueprint.structure.headings[0]?.text).toBe("ab");
+  });
+
   it("strips the query and credentials of the page URL", () => {
     const blueprint = derive(page(), {
       url: "https://app.example/docs?session=abc",
@@ -530,6 +625,16 @@ describe("deriveBlueprint styles", () => {
     ).toStrictEqual(["body", "h1", "a", "button"]);
     expect(blueprint.style.samples[2]?.color).toBe("rgb(0, 0, 238)");
     expect(blueprint.style.samples[3]?.fontSize).toBe("14px");
+  });
+
+  it("takes samples from lowercase names in an XHTML document", () => {
+    const blueprint = derive(page(), {
+      styles: [styled("body"), styled("h1", { fontSize: "32px" })],
+    });
+
+    expect(
+      blueprint.style.samples.map((sample) => sample.element),
+    ).toStrictEqual(["body", "h1"]);
   });
 
   it("keeps the most used values of each list and counts at most 50 000 elements", () => {

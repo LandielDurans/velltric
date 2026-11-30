@@ -251,14 +251,24 @@ function withoutUserInfo(url: string): string {
  * stay relative.
  */
 export function sanitizeUrl(value: string): string {
+  const stripped = strippedUrl(value);
+  return stripped === undefined ? redactedUrl : redactSecrets(stripped);
+}
+
+/**
+ * A URL as `sanitizeUrl` writes it, before its secrets are redacted, or
+ * `undefined` for one that carries content or code. For reading where a URL
+ * points; anything written from it must still be redacted.
+ */
+export function strippedUrl(value: string): string | undefined {
   const url = normalizeUrl(value);
 
   if (droppedSchemes.test(url.toLowerCase())) {
-    return redactedUrl;
+    return undefined;
   }
 
   const cut = url.search(/[?#]/);
-  return redactSecrets(withoutUserInfo(cut === -1 ? url : url.slice(0, cut)));
+  return withoutUserInfo(cut === -1 ? url : url.slice(0, cut));
 }
 
 /** HTML's whitespace: what `srcset` and other lists split on. */

@@ -52,8 +52,10 @@ type Built =
 
 /**
  * Turns the main document of a DOM snapshot into a tree. Nodes of shadow
- * trees, and everything under them, are left out and reported; so are
- * pseudo-elements and node types a document cannot serialize.
+ * trees, and everything under them, are left out and reported, and so are
+ * node types a document cannot serialize. Pseudo-elements are kept as
+ * elements named like `::before`; the sanitizer drops them, since HTML
+ * cannot carry such names.
  */
 export function domTreeOf(snapshot: DomSnapshot): {
   document: DomNode;
@@ -155,8 +157,8 @@ export function domTreeOf(snapshot: DomSnapshot): {
 }
 
 /**
- * The computed styles of the main document's kept elements that are rendered
- * with a non-empty box, in document order, at most one more than
+ * The computed styles of the main document's kept elements, pseudo-elements
+ * excepted, that are rendered with a non-empty box, in document order, at most one more than
  * `blueprintLimits.styledElements` so that a longer list can be reported.
  */
 export function styledElementsOf(
@@ -175,6 +177,7 @@ export function styledElementsOf(
     const values = layout?.styles?.[position];
     if (
       !elementIndices.has(index) ||
+      string(main?.nodes.nodeName?.[index]).startsWith("::") ||
       seen.has(index) ||
       values === undefined ||
       box === undefined ||

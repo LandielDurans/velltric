@@ -47,6 +47,7 @@ import {
 import { getBlueprint, getProjectBlueprint } from "./evidence-queries.js";
 import {
   SessionManager,
+  type SessionManagerPorts,
   sessionIdleTimeout,
   sessionLimit,
 } from "./session-manager.js";
@@ -328,7 +329,7 @@ function setup(dns: Record<string, string[]> = {}) {
   const resolver: HostResolver = {
     resolve: (host) => Promise.resolve(dns[host] ?? []),
   };
-  const manager = new SessionManager({
+  const ports: SessionManagerPorts = {
     projectStore: projects,
     scopeGrantStore: grants,
     urlParser: parser,
@@ -353,9 +354,11 @@ function setup(dns: Record<string, string[]> = {}) {
         return id;
       },
     },
-  });
+  };
+  const manager = new SessionManager(ports);
   return {
     manager,
+    ports,
     grants,
     browser,
     events,
@@ -1091,6 +1094,22 @@ describe("SessionManager capture blueprints", () => {
     expect(evidence).toHaveLength(3);
     expect(snapshotStore.snapshots).toHaveLength(1);
     expect(snapshotStore.blueprints).toHaveLength(0);
+  });
+
+  it("stores no blueprint that fails its own validation", async () => {
+    const context = setup(publicDns);
+    context.grants.add(projectA, "https://app.example", "/");
+    const manager = new SessionManager({
+      ...context.ports,
+      producer: { name: "velltric", version: "v".repeat(101) },
+    });
+    const session = await manager.open(a);
+    await manager.navigate(session.id, "https://app.example/");
+
+    const { snapshot, blueprint } = await manager.capture(session.id);
+
+    expect(blueprint).toBeUndefined();
+    expect(snapshot.limitations).toStrictEqual(["blueprint_not_derived"]);
   });
 
   it("stores no blueprint larger than its limit", async () => {
