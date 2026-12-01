@@ -5,6 +5,7 @@ Wire contracts shared by the Velltric daemon and its clients, defined with Zod.
 | Export                              | Describes                                                                                                                                                       |
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `healthBody`                        | Response of `GET /api/v1/health`                                                                                                                                |
+| `serviceStatusBody`                 | Response of `GET /api/v1/service/status`: `{ status, instanceId, version, schemaVersion, capabilities, limits }`                                                |
 | `projectBody`                       | A project on the wire: `{ id, name }`                                                                                                                           |
 | `createProjectRequest`              | Body of `POST /api/v1/projects`: `{ name }`                                                                                                                     |
 | `projectListBody`                   | Response of `GET /api/v1/projects`: `{ projects }`                                                                                                              |

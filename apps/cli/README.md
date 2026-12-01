@@ -13,31 +13,31 @@ The package declares a `velltric` binary for a future installation. The packages
 
 ## Commands
 
-| Command                                                                                        | Does                                                                                               |
-| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `velltric status`                                                                              | Shows whether the daemon answers, with its version, instance and port                              |
-| `velltric project create <name>`                                                               | Creates a project                                                                                  |
-| `velltric project list`                                                                        | Lists projects, unordered                                                                          |
-| `velltric project get <id>`                                                                    | Shows a project                                                                                    |
-| `velltric reference add [--primary] <projectId> <url>`                                         | Registers a reference, complementary unless `--primary`; it grants no scope and is not contacted   |
-| `velltric reference list <projectId>`                                                          | Lists the references of a project as `<id>  <role>  <url>`                                         |
-| `velltric scope grant [--path-prefix <prefix>] [--allow-private-network] <projectId> <origin>` | Grants navigation within an exact origin and path prefix, after you type the host name             |
-| `velltric scope list <projectId>`                                                              | Lists the grants of a project as `<id>  <origin><prefix>  <network>`                               |
-| `velltric scope revoke <projectId> <grantId>`                                                  | Revokes a grant, after you type its identifier                                                     |
-| `velltric scope check <projectId> <url>`                                                       | Shows whether navigating to the URL is allowed, with the checked addresses, or why not             |
-| `velltric session open <projectId>`                                                            | Opens a headless browser session for the project                                                   |
-| `velltric session list <projectId>`                                                            | Lists the open sessions of the project                                                             |
-| `velltric session navigate <sessionId> <url>`                                                  | Loads a URL within the granted scope and prints the final URL, the status and the blocked requests |
-| `velltric session close <sessionId>`                                                           | Closes a session                                                                                   |
-| `velltric capture <sessionId>`                                                                 | Captures the page loaded in a session and prints the snapshot with its evidence and its blueprint  |
-| `velltric snapshot list <projectId>`                                                           | Lists the newest snapshots as `<id> <time> <url> complete                                          | partial` |
-| `velltric snapshot get <snapshotId>`                                                           | Shows a snapshot, its evidence and its limitations                                                 |
-| `velltric evidence get <evidenceId> --output <file>`                                           | Writes the sanitized content to a new file; it never prints it and never replaces a file           |
-| `velltric blueprint get <projectId> [--snapshot <id>]`                                         | Prints the project's newest blueprint, or that of the snapshot, as JSON                            |
-| `velltric scan <projectId> <sessionId> <url> [--wait]`                                         | Starts a scan and prints the queued job; with `--wait`, waits until it ends                        |
-| `velltric job get <jobId>`                                                                     | Shows a job: its state, stage, result or error                                                     |
-| `velltric job cancel <jobId>`                                                                  | Cancels a queued job, or stops a running one before its next step                                  |
-| `velltric job list <projectId>`                                                                | Lists the newest jobs of a project                                                                 |
+| Command                                                                                        | Does                                                                                                      |
+| ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `velltric status`                                                                              | Shows whether the daemon answers, with its version, instance and port, then what it can do and its limits |
+| `velltric project create <name>`                                                               | Creates a project                                                                                         |
+| `velltric project list`                                                                        | Lists projects, unordered                                                                                 |
+| `velltric project get <id>`                                                                    | Shows a project                                                                                           |
+| `velltric reference add [--primary] <projectId> <url>`                                         | Registers a reference, complementary unless `--primary`; it grants no scope and is not contacted          |
+| `velltric reference list <projectId>`                                                          | Lists the references of a project as `<id>  <role>  <url>`                                                |
+| `velltric scope grant [--path-prefix <prefix>] [--allow-private-network] <projectId> <origin>` | Grants navigation within an exact origin and path prefix, after you type the host name                    |
+| `velltric scope list <projectId>`                                                              | Lists the grants of a project as `<id>  <origin><prefix>  <network>`                                      |
+| `velltric scope revoke <projectId> <grantId>`                                                  | Revokes a grant, after you type its identifier                                                            |
+| `velltric scope check <projectId> <url>`                                                       | Shows whether navigating to the URL is allowed, with the checked addresses, or why not                    |
+| `velltric session open <projectId>`                                                            | Opens a headless browser session for the project                                                          |
+| `velltric session list <projectId>`                                                            | Lists the open sessions of the project                                                                    |
+| `velltric session navigate <sessionId> <url>`                                                  | Loads a URL within the granted scope and prints the final URL, the status and the blocked requests        |
+| `velltric session close <sessionId>`                                                           | Closes a session                                                                                          |
+| `velltric capture <sessionId>`                                                                 | Captures the page loaded in a session and prints the snapshot with its evidence and its blueprint         |
+| `velltric snapshot list <projectId>`                                                           | Lists the newest snapshots as `<id> <time> <url> complete                                                 | partial` |
+| `velltric snapshot get <snapshotId>`                                                           | Shows a snapshot, its evidence and its limitations                                                        |
+| `velltric evidence get <evidenceId> --output <file>`                                           | Writes the sanitized content to a new file; it never prints it and never replaces a file                  |
+| `velltric blueprint get <projectId> [--snapshot <id>]`                                         | Prints the project's newest blueprint, or that of the snapshot, as JSON                                   |
+| `velltric scan <projectId> <sessionId> <url> [--wait]`                                         | Starts a scan and prints the queued job; with `--wait`, waits until it ends                               |
+| `velltric job get <jobId>`                                                                     | Shows a job: its state, stage, result or error                                                            |
+| `velltric job cancel <jobId>`                                                                  | Cancels a queued job, or stops a running one before its next step                                         |
+| `velltric job list <projectId>`                                                                | Lists the newest jobs of a project                                                                        |
 
 Global options:
 

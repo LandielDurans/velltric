@@ -17,6 +17,7 @@ const project = await client.createProject("Checkout redesign");
 | Method                                                                 | Request                                                                                      |
 | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | `health()`                                                             | `GET /health`                                                                                |
+| `serviceStatus()`                                                      | `GET /service/status`                                                                        |
 | `createProject(name)`                                                  | `POST /projects`                                                                             |
 | `listProjects()`                                                       | `GET /projects`                                                                              |
 | `getProject(id)`                                                       | `GET /projects/:id` (the identifier is URL-encoded)                                          |
