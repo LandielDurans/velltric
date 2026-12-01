@@ -8,6 +8,7 @@ import {
   addReferenceRequest,
   blueprintBody,
   blueprintQuery,
+  eventsQuery,
   captureBody,
   evidenceBody,
   snapshotBody,
@@ -601,6 +602,16 @@ describe("job contract", () => {
     ],
   ])("rejects %s", (_description, schema, value) => {
     expect(schema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe("events contract", () => {
+  it("takes exactly one project identifier", () => {
+    expect(eventsQuery.safeParse({ projectId: "p" }).success).toBe(true);
+    expect(eventsQuery.safeParse({}).success).toBe(false);
+    expect(
+      eventsQuery.safeParse({ projectId: "p", lastEventId: "1" }).success,
+    ).toBe(false);
   });
 });
 

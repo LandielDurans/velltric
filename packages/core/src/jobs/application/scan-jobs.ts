@@ -70,12 +70,22 @@ export interface ScanSessions {
   }>;
 }
 
+/**
+ * Notifies that a job changed: its state, its stage or its result. A
+ * notification only; the job store stays authoritative. Never throws.
+ */
+export interface JobEvents {
+  publish(job: Job): void;
+}
+
 export interface ScanJobsPorts extends CheckScopePorts {
   readonly jobStore: JobStore;
   readonly jobIdSource: JobIdSource;
   readonly clock: Clock;
   readonly timer: Timer;
   readonly sessions: ScanSessions;
+  /** Told of every change recorded; none when absent. */
+  readonly jobEvents?: JobEvents;
 }
 
 /** A job the executor holds: queued or running. */
@@ -192,6 +202,7 @@ export class ScanJobs {
       limitations: [],
     };
     this.#ports.jobStore.add(job);
+    this.#notify(job);
     const entry: Entry = { job, url: input.url, deadline: undefined };
     if (this.#stopped) {
       // Submitted while the daemon stops: it will never run.
@@ -408,6 +419,15 @@ export class ScanJobs {
     } catch {
       // The job's state in memory stays right; the store reports its own
       // failures when read.
+    }
+    this.#notify(job);
+  }
+
+  #notify(job: Job): void {
+    try {
+      this.#ports.jobEvents?.publish(job);
+    } catch {
+      // A notification never stops the executor.
     }
   }
 

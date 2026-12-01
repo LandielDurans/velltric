@@ -25,12 +25,14 @@ import {
   WhatwgUrlParser,
 } from "@velltric/infrastructure";
 import { createHash } from "node:crypto";
+import { get } from "node:http";
 import { connect } from "node:net";
 
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { bodyLimit, buildServer } from "./server.js";
+import { JobEventBus } from "./job-event-bus.js";
+import { acceptsMarkdown, bodyLimit, buildServer } from "./server.js";
 
 const token = "test-token-0123456789abcdefghijklmnopqrstuv";
 const adminToken = "admin-token-0123456789abcdefghijklmnopqrs";
@@ -242,8 +244,14 @@ function sessionManagerFor(
 function managersFor(
   database: SqliteWorkspaceDatabase,
   artifactStore: ArtifactStore,
-): { sessionManager: SessionManager; scanJobs: ScanJobs } {
+): {
+  sessionManager: SessionManager;
+  scanJobs: ScanJobs;
+  jobEventBus: JobEventBus;
+  keepAliveInterval: number;
+} {
   const sessionManager = sessionManagerFor(database, artifactStore);
+  const jobEventBus = new JobEventBus(2);
   const scanJobs = new ScanJobs({
     projectStore: database.projects,
     scopeGrantStore: database.scopeGrants,
@@ -263,13 +271,15 @@ function managersFor(
       },
     },
     sessions: sessionManager,
+    jobEvents: jobEventBus,
   });
   openHandles.push({
     close: () => {
+      jobEventBus.closeAll();
       scanJobs.stop();
     },
   });
-  return { sessionManager, scanJobs };
+  return { sessionManager, scanJobs, jobEventBus, keepAliveInterval: 50 };
 }
 
 function serverWith(
@@ -374,7 +384,7 @@ describe("service status", () => {
         scanProfiles: ["basic"],
         evidenceKinds: ["screenshot", "dom", "css"],
         blueprintSchemaVersions: [1],
-        events: false,
+        events: true,
       },
       limits: {
         openSessions: 4,
@@ -2112,6 +2122,219 @@ describe("captures and evidence", () => {
       [400, "invalid_snapshot_id"],
       [400, "invalid_project_id"],
     ]);
+  });
+
+  /** Opens an event stream over a real connection; returns what it reads. */
+  async function stream(server: FastifyInstance, projectId: string) {
+    if (server.server.address() === null) {
+      await server.listen({ host: "127.0.0.1", port: 0 });
+    }
+    const address = server.server.address();
+    const boundTo =
+      typeof address === "object" && address !== null ? address.port : 0;
+    return new Promise<{
+      status: number;
+      type: string | undefined;
+      text: () => string;
+      ended: Promise<void>;
+      close: () => void;
+    }>((resolve, reject) => {
+      const request = get(
+        {
+          host: "127.0.0.1",
+          port: boundTo,
+          path: `/api/v1/events?projectId=${projectId}`,
+          headers: { ...authorized },
+        },
+        (response) => {
+          let text = "";
+          response.setEncoding("utf8");
+          response.on("data", (chunk: string) => (text += chunk));
+          const ended = new Promise<void>((done) => {
+            response.on("end", done);
+            response.on("close", done);
+          });
+          resolve({
+            status: response.statusCode ?? 0,
+            type: response.headers["content-type"],
+            text: () => text,
+            ended,
+            close: () => request.destroy(),
+          });
+        },
+      );
+      request.on("error", reject);
+    });
+  }
+
+  /** Waits until `condition` holds, a few seconds at most. */
+  async function until(condition: () => boolean): Promise<void> {
+    for (let attempt = 0; attempt < 300 && !condition(); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(condition()).toBe(true);
+  }
+
+  it("streams a project's job events, with keep-alive comments, and ends when the project is deleted", async () => {
+    const { server, projectId, sessionId } = await opened();
+    const events = await stream(server, projectId);
+
+    await server.inject({
+      method: "POST",
+      url: "/api/v1/scans",
+      headers: authorized,
+      payload: {
+        projectId,
+        sessionId,
+        url: "https://app.example/app?k=secret",
+      },
+    });
+    await until(() => events.text().includes('"state":"completed"'));
+    await until(() => events.text().includes(": keep-alive"));
+
+    expect(events.status).toBe(200);
+    expect(events.type).toBe("text/event-stream; charset=utf-8");
+    expect(events.text().startsWith(": open\n\n")).toBe(true);
+    const states = events
+      .text()
+      .split("\n\n")
+      .filter((block) => block.startsWith("event: job\n"))
+      .map(
+        (block) =>
+          (
+            JSON.parse(block.slice("event: job\ndata: ".length)) as {
+              state: string;
+            }
+          ).state,
+      );
+    expect(states).toStrictEqual(["queued", "running", "running", "completed"]);
+    expect(events.text()).not.toContain("secret");
+
+    await server.inject({
+      method: "DELETE",
+      url: `/api/v1/sessions/${sessionId}`,
+      headers: authorized,
+    });
+    const deleted = await server.inject({
+      method: "DELETE",
+      url: `/api/v1/projects/${projectId}`,
+      headers: asAdmin,
+    });
+    expect(deleted.statusCode).toBe(204);
+    await events.ended;
+  });
+
+  it("refuses a stream beyond the limit, for an unknown project, or without a token", async () => {
+    const { server, projectId } = await opened();
+    // A HEAD request has no stream to hold, so it takes no place.
+    const heads = await Promise.all(
+      [1, 2].map(() =>
+        server.inject({
+          method: "HEAD",
+          url: `/api/v1/events?projectId=${projectId}`,
+          headers: authorized,
+        }),
+      ),
+    );
+    const first = await stream(server, projectId);
+    const second = await stream(server, projectId);
+    const third = await stream(server, projectId);
+    await third.ended;
+    const unknownProject = await server.inject({
+      url: `/api/v1/events?projectId=${secondId}`,
+      headers: authorized,
+    });
+    const noProject = await server.inject({
+      url: "/api/v1/events",
+      headers: authorized,
+    });
+    const anonymous = await server.inject({
+      url: `/api/v1/events?projectId=${projectId}`,
+      headers: { host },
+    });
+
+    expect([first.status, second.status, third.status]).toStrictEqual([
+      200, 200, 429,
+    ]);
+    expect(errorOf(third.text()).code).toBe("too_many_streams");
+    expect(heads.map((head) => head.statusCode)).toStrictEqual([404, 404]);
+    expect(unknownProject.statusCode).toBe(404);
+    expect(noProject.statusCode).toBe(400);
+    expect(anonymous.statusCode).toBe(401);
+
+    // A stream the client closes makes room for another.
+    first.close();
+    await first.ended;
+    // The server sees the close a moment later; until then it may refuse.
+    let fourth = await stream(server, projectId);
+    for (
+      let attempt = 0;
+      attempt < 100 && fourth.status === 429;
+      attempt += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      fourth = await stream(server, projectId);
+    }
+    expect(fourth.status).toBe(200);
+    for (const open of [second, fourth]) {
+      open.close();
+    }
+  });
+
+  it("answers a blueprint as Markdown when asked, and as JSON otherwise", async () => {
+    const { server, projectId, sessionId } = await opened();
+    const captured = (await capture(server, sessionId)).json<{
+      blueprintId: string;
+    }>();
+
+    const markdown = await server.inject({
+      url: `/api/v1/blueprints/${captured.blueprintId}`,
+      headers: { ...authorized, accept: "text/markdown" },
+    });
+    const latest = await server.inject({
+      url: `/api/v1/projects/${projectId}/blueprint`,
+      headers: {
+        ...authorized,
+        accept: "text/markdown, application/json;q=0.5",
+      },
+    });
+    const json = await server.inject({
+      url: `/api/v1/blueprints/${captured.blueprintId}`,
+      headers: { ...authorized, accept: "application/json" },
+    });
+
+    expect(markdown.headers["content-type"]).toBe(
+      "text/markdown; charset=utf-8",
+    );
+    expect(markdown.headers["x-content-type-options"]).toBe("nosniff");
+    expect([markdown.headers.vary, json.headers.vary]).toStrictEqual([
+      "accept",
+      "accept",
+    ]);
+    expect(markdown.body.startsWith("# Reference blueprint\n")).toBe(true);
+    expect(markdown.body).toContain("untrusted data");
+    expect(latest.body).toBe(markdown.body);
+    expect(json.json()).toMatchObject({ id: captured.blueprintId });
+    expect(
+      [
+        "text/markdown",
+        "TEXT/Markdown; charset=utf-8",
+        "application/json;q=0.5, text/markdown;q=0.9",
+        "text/markdown, application/json",
+        "*/*;q=1, text/markdown;q=0.2",
+      ].map(acceptsMarkdown),
+    ).toStrictEqual([true, true, true, true, true]);
+    expect(
+      [
+        undefined,
+        "*/*",
+        "text/*",
+        "text/markdownish",
+        "text/markdown;q=0",
+        "text/markdown; q=0.000",
+        "application/json, text/markdown;q=0.1",
+      ].map(acceptsMarkdown),
+    ).toStrictEqual([false, false, false, false, false, false, false]);
   });
 
   it("requires a token for every scan and job route", async () => {

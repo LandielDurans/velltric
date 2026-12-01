@@ -721,14 +721,64 @@ describe("velltric scan and job", () => {
     error: "navigation_failed",
   };
 
-  /** Answers the scan with `job`, then each reading with the next body. */
-  function scripted(readings: unknown[], calls: string[]) {
+  const eventsUrl = `GET http://127.0.0.1:43210/api/v1/events?projectId=${project.id}`;
+
+  /**
+   * Answers the scan with `job`, then each reading with the next body. The
+   * event stream is answered by `events`; by default it is refused, as by a
+   * daemon without events.
+   */
+  function scripted(
+    readings: unknown[],
+    calls: string[],
+    events: () => Promise<Response> = () =>
+      json(404, { error: { code: "not_found", message: "Not found." } }),
+  ) {
     return connectionWith((method, url) => {
       calls.push(`${method} ${url}`);
+      if (url.includes("/events?")) {
+        return events();
+      }
       return method === "POST"
         ? json(202, job)
         : json(200, readings.shift() ?? readings.at(-1));
     });
+  }
+
+  /**
+   * An event stream that sends the given jobs once the scan was submitted,
+   * then ends, or fails when `cut`.
+   */
+  function streaming(
+    calls: string[],
+    jobs: unknown[],
+    cut = false,
+  ): () => Promise<Response> {
+    return () => {
+      const encoder = new TextEncoder();
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(encoder.encode(": open\n\n"));
+          while (!calls.some((call) => call.startsWith("POST"))) {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+          }
+          for (const item of jobs) {
+            controller.enqueue(
+              encoder.encode(`event: job\ndata: ${JSON.stringify(item)}\n\n`),
+            );
+          }
+          if (cut) {
+            controller.error(new Error("connection reset"));
+          }
+          // Otherwise left open, as by a daemon that keeps the stream.
+        },
+      });
+      return Promise.resolve(
+        new Response(body, {
+          headers: { "content-type": "text/event-stream; charset=utf-8" },
+        }),
+      );
+    };
   }
 
   it("starts a scan and prints the queued job without waiting", async () => {
@@ -768,6 +818,7 @@ describe("velltric scan and job", () => {
     expect(code).toBe(exitCodes.success);
     expect(pauses).toStrictEqual([500, 500]);
     expect(calls).toStrictEqual([
+      eventsUrl,
       "POST http://127.0.0.1:43210/api/v1/scans",
       `GET http://127.0.0.1:43210/api/v1/jobs/${job.id}`,
       `GET http://127.0.0.1:43210/api/v1/jobs/${job.id}`,
@@ -780,6 +831,92 @@ describe("velltric scan and job", () => {
       "  limitations: blueprint_not_derived",
     ]);
   });
+
+  it("follows the job by its events with --wait, without reading it", async () => {
+    const output = recorder();
+    const calls: string[] = [];
+    const pauses: number[] = [];
+
+    const code = await runCli(
+      ["scan", "--wait", project.id, job.sessionId, "https://app.example/app"],
+      output,
+      scripted([], calls, streaming(calls, [job, running, partial])),
+      {
+        pause: (milliseconds) => {
+          pauses.push(milliseconds);
+          return Promise.resolve();
+        },
+      },
+    );
+
+    expect(code).toBe(exitCodes.success);
+    expect(pauses).toStrictEqual([]);
+    expect(calls).toStrictEqual([
+      eventsUrl,
+      "POST http://127.0.0.1:43210/api/v1/scans",
+    ]);
+    expect(output.stdout[0]).toBe(
+      `${job.id}  partial (capturing)  https://app.example/app`,
+    );
+  });
+
+  it("reads the job when the event stream is cut before it ended", async () => {
+    const output = recorder();
+    const calls: string[] = [];
+
+    const code = await runCli(
+      ["scan", "--wait", project.id, job.sessionId, "https://app.example/app"],
+      output,
+      scripted([partial], calls, streaming(calls, [running], true)),
+      { pause: () => Promise.resolve() },
+    );
+
+    expect(code).toBe(exitCodes.success);
+    expect(calls).toStrictEqual([
+      eventsUrl,
+      "POST http://127.0.0.1:43210/api/v1/scans",
+      `GET http://127.0.0.1:43210/api/v1/jobs/${job.id}`,
+    ]);
+    expect(output.stdout[0]).toBe(
+      `${job.id}  partial (capturing)  https://app.example/app`,
+    );
+  });
+
+  it("ignores events of other jobs, and a stream that never opens", async () => {
+    const output = recorder();
+    const calls: string[] = [];
+    const other = { ...partial, id: "01890000-0000-7000-a000-0000000000ff" };
+
+    const code = await runCli(
+      ["scan", "--wait", project.id, job.sessionId, "https://app.example/app"],
+      output,
+      scripted([], calls, streaming(calls, [other, failed])),
+      { pause: () => Promise.resolve() },
+    );
+    expect(code).toBe(exitCodes.apiError);
+    expect(output.stdout[0]).toBe(
+      `${job.id}  failed (navigating)  https://app.example/app`,
+    );
+
+    // A stream whose answer never comes is given up after a while.
+    const stalled = recorder();
+    const stalledCalls: string[] = [];
+    const code2 = await runCli(
+      ["scan", "--wait", project.id, job.sessionId, "https://app.example/app"],
+      stalled,
+      scripted(
+        [partial],
+        stalledCalls,
+        () => new Promise<Response>(() => undefined),
+      ),
+      { pause: () => Promise.resolve() },
+    );
+    expect(code2).toBe(exitCodes.success);
+    expect(stalledCalls.slice(1)).toStrictEqual([
+      "POST http://127.0.0.1:43210/api/v1/scans",
+      `GET http://127.0.0.1:43210/api/v1/jobs/${job.id}`,
+    ]);
+  }, 15_000);
 
   it("exits with 5 when the job it waited for failed, printing the job as JSON with --json", async () => {
     const output = recorder();
@@ -1098,6 +1235,53 @@ describe("velltric capture, snapshot and evidence", () => {
         expect(printed).not.toMatch(/[\u007f-\u009f\u202e]/);
         expect(printed).toContain("Shop\\u009b31m \\u202eevil\\u007f");
       }
+    });
+
+    it("prints it as Markdown with --markdown, with control and direction characters escaped", async () => {
+      const output = recorder();
+      const accepted: (string | null)[] = [];
+      const markdown = `# Reference blueprint\n\n- Title: Shop${String.fromCharCode(0x1b)}[31m ${String.fromCharCode(0x202e)}evil\n`;
+      const connection = () =>
+        Promise.resolve({
+          dataDirectory: "/d",
+          port: 1,
+          instanceId: "i",
+          client: new VelltricClient({
+            baseUrl: "http://127.0.0.1:43210/api/v1",
+            token: "secret-token",
+            fetch: (_input, init) => {
+              accepted.push(new Headers(init?.headers).get("accept"));
+              return Promise.resolve(
+                new Response(markdown, {
+                  headers: { "content-type": "text/markdown; charset=utf-8" },
+                }),
+              );
+            },
+          }),
+        });
+
+      const code = await runCli(
+        ["blueprint", "get", project.id, "--markdown"],
+        output,
+        connection,
+      );
+      const refused = await runCli(
+        ["--json", "blueprint", "get", project.id, "--markdown"],
+        output,
+        connection,
+      );
+
+      expect([code, refused]).toStrictEqual([
+        exitCodes.success,
+        exitCodes.failure,
+      ]);
+      expect(accepted).toStrictEqual(["text/markdown"]);
+      expect(output.stdout).toStrictEqual([
+        "# Reference blueprint\n\n- Title: Shop\\u001b[31m \\u202eevil",
+      ]);
+      expect(output.stderr).toStrictEqual([
+        "Choose either --json or --markdown.",
+      ]);
     });
 
     it("exits with 5 when there is no blueprint", async () => {

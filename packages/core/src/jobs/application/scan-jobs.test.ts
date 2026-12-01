@@ -241,7 +241,7 @@ class Timers {
   }
 }
 
-function setup() {
+function setup(jobEvents?: { publish(job: Job): void }) {
   const sessions = new Sessions();
   const jobStore = new Jobs();
   const timers = new Timers();
@@ -262,6 +262,7 @@ function setup() {
     clock: { now: () => (now += 1000) },
     timer: timers,
     sessions,
+    ...(jobEvents === undefined ? {} : { jobEvents }),
   });
   const submit = (
     sessionNumber = 1,
@@ -669,6 +670,47 @@ describe("ScanJobs cancellation", () => {
     expect(() =>
       jobs.cancel(JobId.from("01890000-0000-7000-a000-0000000000ff")),
     ).toThrow(JobNotFoundError);
+  });
+});
+
+describe("ScanJobs events", () => {
+  it("publishes every change it records, in order", async () => {
+    const published: Job[] = [];
+    const { submit, sessions, jobStore } = setup({
+      publish: (job) => published.push(job),
+    });
+
+    const job = await submit();
+    await settle();
+    sessions.navigations[0]?.resolve(loaded);
+    await settle();
+    sessions.captures[0]?.resolve(captured());
+    await settle();
+
+    expect(published).toStrictEqual(
+      jobStore.saved.filter((saved) => saved.id.equals(job.id)),
+    );
+    expect(published.map((item) => item.state)).toStrictEqual([
+      "queued",
+      "running",
+      "running",
+      "completed",
+    ]);
+  });
+
+  it("goes on when publishing fails", async () => {
+    const { submit, sessions, jobs } = setup({
+      publish: () => {
+        throw new Error("subscriber gone");
+      },
+    });
+
+    const job = await submit();
+    await settle();
+    sessions.navigations[0]?.reject(new NavigationFailedError());
+    await settle();
+
+    expect(jobs.get(job.id).state).toBe("failed");
   });
 });
 

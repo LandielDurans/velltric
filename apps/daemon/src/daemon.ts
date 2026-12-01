@@ -20,6 +20,7 @@ import {
 } from "@velltric/infrastructure";
 
 import { buildServer } from "./http/server.js";
+import { JobEventBus } from "./http/job-event-bus.js";
 import { dataFiles } from "@velltric/client/node";
 import {
   acquireInstanceLock,
@@ -146,6 +147,7 @@ export async function startDaemon(
       await sessionManager.closeAll();
     });
 
+    const jobEventBus = new JobEventBus();
     // Jobs a previous run left unfinished are interrupted before anything
     // new is accepted; this run's are interrupted before sessions and the
     // store close.
@@ -169,6 +171,7 @@ export async function startDaemon(
         },
       },
       sessions: sessionManager,
+      jobEvents: jobEventBus,
     });
     scanJobs.recover();
     cleanups.push(() => {
@@ -190,6 +193,7 @@ export async function startDaemon(
       hostResolver,
       sessionManager,
       scanJobs,
+      jobEventBus,
       snapshotStore: database.snapshots,
       artifactStore,
       token,
@@ -219,6 +223,11 @@ export async function startDaemon(
       },
     });
     cleanups.push(() => server.close());
+    // Event streams never end on their own: they close before the server
+    // waits for its connections.
+    cleanups.push(() => {
+      jobEventBus.closeAll();
+    });
 
     await server.listen({ host: "127.0.0.1", port: 0 });
     const address = server.server.address() as AddressInfo;

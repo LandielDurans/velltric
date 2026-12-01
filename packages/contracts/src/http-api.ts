@@ -240,6 +240,9 @@ export const blueprintQuery = z.strictObject({
   snapshotId: z.string().optional(),
 });
 
+/** Selects the project whose job events a stream sends. */
+export const eventsQuery = z.strictObject({ projectId: z.string() });
+
 const count = z.number().int().min(0);
 const viewportBody = z.strictObject({
   width: z.number().int().positive(),

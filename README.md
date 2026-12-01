@@ -60,7 +60,7 @@ What the Foundation does not do:
 
 - It observes one page at one desktop viewport, in the state it loads in: no other viewports or states, no interaction, no login.
 - It derives a basic blueprint. A Quick Scan, components, a design system, accessibility and behavior come in later increments.
-- It sends no notifications: jobs are followed by polling.
+- It notifies only of job changes, through an event stream that `velltric scan --wait` follows; nothing else is pushed.
 - It deletes nothing on its own: you delete a project or a snapshot with `velltric project delete` or `velltric snapshot delete`, which ask you to confirm, and `velltric status` shows how much is stored. No agent can delete.
 - Secret redaction in captured text is a heuristic, and the screenshot is not altered.
 

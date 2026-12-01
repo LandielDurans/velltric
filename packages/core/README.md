@@ -170,6 +170,7 @@ Each capture also derives a `Blueprint` (schema version 1, `kind: "reference"`),
 - `referenceId` is the project's reference on the page's origin whose path is the longest prefix of the page's path at a segment boundary, or `null`.
 - `parseBlueprint` accepts exactly schema version 1 within its bounds and raises `CaptureValidationError` (`invalid_blueprint`) otherwise; the capture validates what it derives, and refuses one over 256 KiB of JSON.
 - `getProjectBlueprint` (the newest, or that of one of the project's snapshots) and `getBlueprint` read them back; `BlueprintNotFoundError` when there is none. Their texts are untrusted page data.
+- `blueprintMarkdown` renders a blueprint as Markdown, for reading; it is never stored. It opens with a notice that its texts come from a page and are untrusted data, then has fixed sections: target, coverage (with what it does not cover and the limitations), structure (headings as a nested list, each at most one level below the one before it, landmarks, links, images and forms), style (colors, fonts, sizes, weights, samples) and provenance. Titles and headings go through `markdownText`, which collapses whitespace, escapes every ASCII punctuation character but `<` and `&` with a backslash, writes `<` and `&` as entities and puts a zero-width space in what GitHub-flavored Markdown would link on its own (`www.`, `://`, `@`); URLs, paths, language and style values go through `markdownCode`, a code span whose fence is longer than any run of backticks inside.
 
 ## Deletion
 
@@ -190,6 +191,7 @@ Deleting is the person's act; callers must have their authority (the daemon requ
 - **Cancellation** (`cancel`): a queued job is cancelled at once; a running one becomes `cancelling` and stops before its next step, so no capture starts after cancellation was asked; one cancelled while capturing ends with the capture's outcome. A finished job raises `JobFinishedError`.
 - **Recovery:** `recover` marks the jobs a previous process left `queued`, `running` or `cancelling` as `interrupted`; `stop` interrupts this process's jobs and starts no other, and a scan submitted while it stops is recorded `interrupted` at once. Jobs are never resumed.
 - Time limits use a `Timer` port, and a store failure while a job runs does not stop the executor.
+- **Events:** every change `ScanJobs` records, from submission to the final state, is then published to the optional `JobEvents` port; a publisher that fails is ignored. Events are notifications only: the `JobStore` stays authoritative.
 
 ## Provisional choices
 

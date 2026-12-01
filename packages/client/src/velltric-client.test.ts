@@ -1,4 +1,9 @@
-import { createServer, type IncomingMessage, type Server } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -64,6 +69,45 @@ async function serve(
     requests,
     port,
   };
+}
+
+/** Starts a server that answers every request with `handler`. */
+async function serveWith(
+  handler: (request: IncomingMessage, response: ServerResponse) => void,
+): Promise<VelltricClient> {
+  const server = createServer(handler);
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return new VelltricClient({
+    baseUrl: `http://127.0.0.1:${String(port)}/api/v1`,
+    token,
+  });
+}
+
+const streamedJob = {
+  id: "j1",
+  projectId: "p/1",
+  sessionId: "s1",
+  kind: "scan",
+  profile: "basic",
+  state: "running",
+  stage: "navigating",
+  targetUrl: "https://a.example/app",
+  createdAt: "2026-11-30T12:00:00.000Z",
+  startedAt: "2026-11-30T12:00:01.000Z",
+  finishedAt: null,
+  result: null,
+  error: null,
+  limitations: [],
+};
+
+async function collect<T>(iterable: AsyncIterable<T>): Promise<T[]> {
+  const items: T[] = [];
+  for await (const item of iterable) {
+    items.push(item);
+  }
+  return items;
 }
 
 async function failureOf(promise: Promise<unknown>): Promise<unknown> {
@@ -442,6 +486,160 @@ describe("VelltricClient", () => {
     expect(await failureOf(newer.client.getBlueprint("b"))).toBeInstanceOf(
       InvalidResponseError,
     );
+  });
+
+  it("reads blueprints as Markdown, asking for it and checking what comes back", async () => {
+    const seen: { url: string | undefined; accept: string | undefined }[] = [];
+    let type = "text/markdown; charset=utf-8";
+    const client = await serveWith((request, response) => {
+      seen.push({ url: request.url, accept: request.headers.accept });
+      response.writeHead(200, { "content-type": type });
+      response.end("# Reference blueprint\n");
+    });
+
+    expect(await client.getBlueprintMarkdown("b/1")).toBe(
+      "# Reference blueprint\n",
+    );
+    await client.getProjectBlueprintMarkdown("p/1", "s/1");
+    await client.getProjectBlueprintMarkdown("p/1");
+    expect(seen).toStrictEqual([
+      { url: "/api/v1/blueprints/b%2F1", accept: "text/markdown" },
+      {
+        url: "/api/v1/projects/p%2F1/blueprint?snapshotId=s%2F1",
+        accept: "text/markdown",
+      },
+      { url: "/api/v1/projects/p%2F1/blueprint", accept: "text/markdown" },
+    ]);
+
+    type = "application/json";
+    expect(await failureOf(client.getBlueprintMarkdown("b"))).toBeInstanceOf(
+      InvalidResponseError,
+    );
+    const missing = await serve(
+      404,
+      JSON.stringify({
+        error: { code: "blueprint_not_found", message: "No." },
+      }),
+    );
+    expect(
+      await failureOf(missing.client.getBlueprintMarkdown("b")),
+    ).toMatchObject({ status: 404, code: "blueprint_not_found" });
+  });
+
+  it("iterates a project's job events, however the stream is cut into chunks", async () => {
+    const seen: { url: string | undefined; accept: string | undefined }[] = [];
+    const client = await serveWith((request, response) => {
+      seen.push({ url: request.url, accept: request.headers.accept });
+      response.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+      });
+      const event = `event: job\r\ndata: ${JSON.stringify(streamedJob)}\r\n\r\n`;
+      // Cut between the carriage return and the line feed of a CRLF.
+      const cut = event.indexOf("\r\n") + 1;
+      response.write(": open\n\n");
+      response.write(event.slice(0, cut));
+      setTimeout(() => {
+        response.write(event.slice(cut));
+        response.write("event: other\ndata: {}\n\n: keep-alive\n\n");
+        response.end(
+          `event: job\ndata: ${JSON.stringify({ ...streamedJob, state: "completed" })}\n\n`,
+        );
+      }, 20);
+    });
+
+    let opened = 0;
+    const jobs = await collect(
+      client.jobEvents("p/1", {
+        onOpen: () => {
+          opened += 1;
+        },
+      }),
+    );
+
+    expect(jobs.map((job) => job.state)).toStrictEqual([
+      "running",
+      "completed",
+    ]);
+    expect(jobs[0]).toStrictEqual(streamedJob);
+    expect(opened).toBe(1);
+    expect(seen).toStrictEqual([
+      { url: "/api/v1/events?projectId=p%2F1", accept: "text/event-stream" },
+    ]);
+  });
+
+  it("refuses an event that is not a job, a stream that is not one, and an error body", async () => {
+    const answer = (status: number, type: string, body: string) =>
+      serveWith((_request, response) => {
+        response.writeHead(status, { "content-type": type });
+        response.end(body);
+      });
+    const eventStream = "text/event-stream";
+
+    const leaking = await answer(
+      200,
+      eventStream,
+      `event: job\ndata: ${JSON.stringify({ ...streamedJob, html: "<p>" })}\n\n`,
+    );
+    const garbled = await answer(200, eventStream, "event: job\ndata: {\n\n");
+    const json = await answer(200, "application/json", "{}");
+    const endless = await answer(200, eventStream, "x".repeat(1024 * 1024 + 1));
+    const crowded = await answer(
+      429,
+      "application/json",
+      JSON.stringify({
+        error: { code: "too_many_streams", message: "Too many." },
+      }),
+    );
+
+    let opened = 0;
+    const onOpen = () => {
+      opened += 1;
+    };
+    for (const client of [leaking, garbled, json, endless]) {
+      expect(
+        await failureOf(collect(client.jobEvents("p", { onOpen }))),
+      ).toBeInstanceOf(InvalidResponseError);
+    }
+    // Only the streams that were event streams opened.
+    expect(opened).toBe(3);
+    expect(
+      await failureOf(collect(crowded.jobEvents("p", { onOpen }))),
+    ).toMatchObject({
+      status: 429,
+      code: "too_many_streams",
+    });
+  });
+
+  it("stops reading when the loop is left or the signal aborts", async () => {
+    const closed: Promise<void>[] = [];
+    const client = await serveWith((_request, response) => {
+      closed.push(
+        new Promise((resolve) => {
+          response.on("close", () => {
+            resolve();
+          });
+        }),
+      );
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(`event: job\ndata: ${JSON.stringify(streamedJob)}\n\n`);
+    });
+
+    for await (const job of client.jobEvents("p")) {
+      expect(job.id).toBe("j1");
+      break;
+    }
+    const controller = new AbortController();
+    const received: string[] = [];
+    for await (const job of client.jobEvents("p", {
+      signal: controller.signal,
+    })) {
+      received.push(job.id);
+      controller.abort();
+    }
+
+    expect(received).toStrictEqual(["j1"]);
+    await Promise.all(closed);
+    expect(closed).toHaveLength(2);
   });
 
   it("reads the service status and refuses one that names a data directory", async () => {
