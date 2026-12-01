@@ -393,6 +393,7 @@ export const jobErrorCode = z.enum([
   "session_not_found",
   "browser_unavailable",
   "job_timeout",
+  "url_too_long",
   "job_failed",
 ]);
 

@@ -47,7 +47,7 @@ Global options:
 
 ## Scans
 
-`scan --wait` reads the job every half second, ten minutes at most, then prints it. It exits with 0 when the job ended `completed` or `partial`, and with 5 when it `failed`, was `cancelled` or was `interrupted`, with the job's error code on standard error. Without `--wait`, follow the job with `job get`.
+`scan --wait` reads the job every half second, then prints it. It exits with 0 when the job ended `completed` or `partial`, and with 5 when it `failed`, was `cancelled` or was `interrupted`, with the job's error code on standard error. After an hour, enough for a full queue on one session, it prints the job as it is and exits with 1. Without `--wait`, follow the job with `job get`.
 
 ## Granting scope
 

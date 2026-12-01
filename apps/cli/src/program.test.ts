@@ -660,6 +660,43 @@ describe("velltric scan and job", () => {
     ]);
   });
 
+  it("prints the job and exits with 1 when it has not finished after an hour", async () => {
+    const output = recorder();
+    const started = Date.now();
+    let now = started;
+    const realNow = Date.now;
+    Date.now = () => now;
+    try {
+      const code = await runCli(
+        [
+          "scan",
+          "--wait",
+          project.id,
+          job.sessionId,
+          "https://app.example/app",
+        ],
+        output,
+        scripted([running, running, running, running], []),
+        {
+          pause: () => {
+            now += 20 * 60 * 1000;
+            return Promise.resolve();
+          },
+        },
+      );
+
+      expect(code).toBe(exitCodes.failure);
+      expect(output.stdout[0]).toBe(
+        `${job.id}  running (capturing)  https://app.example/app`,
+      );
+      expect(output.stderr).toStrictEqual([
+        `The job has not finished yet; read it with: velltric job get ${job.id}`,
+      ]);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
   it("shows, cancels and lists jobs", async () => {
     const output = recorder();
     const sent: Sent[] = [];

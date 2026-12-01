@@ -246,6 +246,34 @@ describe("SqliteJobStore with raw writes", () => {
     ],
     ["a started job without a start time", "UPDATE jobs SET started_at = NULL"],
     [
+      "a finished job with no stage after starting",
+      "UPDATE jobs SET stage = NULL",
+    ],
+    [
+      "a queued job with a stage",
+      "UPDATE jobs SET state = 'queued', started_at = NULL, finished_at = NULL, result = NULL, limitations = '[]'",
+    ],
+    [
+      "a finish before the start",
+      "UPDATE jobs SET finished_at = '2026-11-30T12:00:00.000Z'",
+    ],
+    [
+      "a start before the creation",
+      "UPDATE jobs SET started_at = '2026-01-01T00:00:00.000Z'",
+    ],
+    [
+      "a target with a query string",
+      "UPDATE jobs SET target_url = 'https://app.example/app?corrupted=1'",
+    ],
+    [
+      "a target with credentials",
+      "UPDATE jobs SET target_url = 'https://corrupted:pw@app.example/app'",
+    ],
+    [
+      "a result URL with a fragment",
+      `UPDATE jobs SET result = json_set(result, '$.url', 'https://app.example/#corrupted')`,
+    ],
+    [
       "a queued job with a start time",
       "UPDATE jobs SET state = 'queued', finished_at = NULL, result = NULL, limitations = '[]'",
     ],

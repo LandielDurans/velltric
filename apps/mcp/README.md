@@ -50,7 +50,7 @@ The adapter reads `daemon.json` again at every tool call, so the daemon can rest
 | `velltric_blueprint_get`  | `{ projectId: string, snapshotId?: string }`                                                      | `{ blueprint, notice }`                                       | read-only                                                  |
 | `velltric_scan`           | `{ projectId: string, sessionId: string, url: string, profile?: string }`                         | the queued job                                                | not read-only, not destructive, not idempotent, open world |
 | `velltric_job_get`        | `{ jobId: string }`                                                                               | the job                                                       | read-only                                                  |
-| `velltric_job_cancel`     | `{ jobId: string }`                                                                               | the job                                                       | not read-only, not destructive, idempotent                 |
+| `velltric_job_cancel`     | `{ jobId: string }`                                                                               | the job                                                       | not read-only, not destructive, not idempotent             |
 
 Each result carries the API body as `structuredContent`, validated by the output schema from `@velltric/contracts`, and the same JSON as a text block. MCP requires an object schema, so `velltric_scope_check` declares the decision as one object in which `addresses` is present only when navigation is allowed.
 

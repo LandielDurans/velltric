@@ -61,6 +61,7 @@ export type JobErrorCode =
   | "session_not_found"
   | "browser_unavailable"
   | "job_timeout"
+  | "url_too_long"
   | "job_failed";
 
 export const jobErrorCodes: readonly JobErrorCode[] = [
@@ -71,8 +72,25 @@ export const jobErrorCodes: readonly JobErrorCode[] = [
   "session_not_found",
   "browser_unavailable",
   "job_timeout",
+  "url_too_long",
   "job_failed",
 ];
+
+/** Longest URL a job records, as its target or its result, in characters. */
+export const maximumJobUrlLength = 2048;
+
+/**
+ * An HTTP status as a job records it: one outside 100 to 599, which a page
+ * can send, is recorded as `null`, like a missing response.
+ */
+export function recordedStatus(status: number | null): number | null {
+  return status !== null &&
+    Number.isSafeInteger(status) &&
+    status >= 100 &&
+    status <= 599
+    ? status
+    : null;
+}
 
 /** Limitations that make a scan partial. */
 export const partialScanLimitations: readonly CaptureLimitation[] = [
@@ -86,7 +104,10 @@ export const partialScanLimitations: readonly CaptureLimitation[] = [
 export interface ScanResult {
   /** The final URL, without query string or fragment. */
   readonly url: string;
-  /** HTTP status of the main document, or `null` without a response. */
+  /**
+   * HTTP status of the main document, or `null` without a response or when
+   * it is outside 100 to 599.
+   */
   readonly status: number | null;
   readonly blockedRequests: number;
   readonly snapshotId: string;

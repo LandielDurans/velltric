@@ -57,7 +57,10 @@ const parser: UrlParser = {
       password: "",
       host: (match[2] ?? "").toLowerCase(),
       port: match[3] ?? "",
-      path: match[4] ?? "/",
+      // Non-ASCII is percent-encoded, as the WHATWG parser does.
+      path: (match[4] ?? "/").replace(/[^ -~]/gu, (character) =>
+        encodeURIComponent(character),
+      ),
       hasQuery: match[5] !== undefined,
       hasFragment: match[6] !== undefined,
     };
@@ -129,18 +132,23 @@ class Sessions implements ScanSessions {
       : [];
   }
 
-  navigate(sessionId: SessionId, url: string): Promise<NavigationResult> {
+  /** Navigates, asks `proceed`, then captures, each step answered by the test. */
+  async scan(
+    sessionId: SessionId,
+    url: string,
+    proceed: (navigation: NavigationResult) => boolean,
+  ) {
     this.calls.push(`navigate ${sessionId.value.slice(-1)} ${url}`);
-    const answer = deferred<NavigationResult>();
-    this.navigations.push(answer);
-    return answer.promise;
-  }
-
-  capture(sessionId: SessionId): Promise<CaptureResult> {
+    const navigated = deferred<NavigationResult>();
+    this.navigations.push(navigated);
+    const navigation = await navigated.promise;
+    if (!proceed(navigation)) {
+      return { navigation, capture: undefined };
+    }
     this.calls.push(`capture ${sessionId.value.slice(-1)}`);
-    const answer = deferred<CaptureResult>();
-    this.captures.push(answer);
-    return answer.promise;
+    const captured = deferred<CaptureResult>();
+    this.captures.push(captured);
+    return { navigation, capture: await captured.promise };
   }
 }
 
@@ -437,6 +445,52 @@ describe("ScanJobs submission", () => {
     expect(sessions.calls).toStrictEqual([]);
   });
 
+  it("refuses a URL that normalizing makes too long to record", async () => {
+    const { jobs, jobStore } = setup();
+
+    const error = await failure(() =>
+      jobs.submit({
+        projectId: projectA,
+        sessionId: session(1),
+        url: `https://app.example/app/${"é".repeat(1000)}`,
+      }),
+    );
+
+    expect(error).toBeInstanceOf(NavigationBlockedError);
+    expect(error).toHaveProperty("reason", "invalid_url");
+    expect(jobStore.saved).toStrictEqual([]);
+  });
+
+  it("records a status outside 100 to 599 as no status", async () => {
+    const { submit, sessions, jobs } = setup();
+    const job = await submit();
+    await settle();
+    sessions.navigations[0]?.resolve({ ...loaded, status: 799 });
+    await settle();
+    sessions.captures[0]?.resolve(captured());
+    await settle();
+
+    expect(jobs.get(job.id).result?.status).toBeNull();
+  });
+
+  it("fails without capturing when the final URL is too long to record", async () => {
+    const { submit, sessions, jobs } = setup();
+    const job = await submit();
+    await settle();
+    sessions.navigations[0]?.resolve({
+      ...loaded,
+      url: `https://app.example/app/${"a".repeat(2048)}`,
+    });
+    await settle();
+
+    expect(jobs.get(job.id)).toMatchObject({
+      state: "failed",
+      error: "url_too_long",
+      result: null,
+    });
+    expect(sessions.captures).toHaveLength(0);
+  });
+
   it("accepts the basic profile by name", async () => {
     const { jobs } = setup();
 
@@ -517,6 +571,24 @@ describe("ScanJobs execution limits", () => {
     ]);
     expect(jobs.get(slow.id).state).toBe("failed");
     expect(jobs.get(next.id).state).toBe("running");
+  });
+
+  it("fails a job whose deadline passes while it captures, whatever the capture brings later", async () => {
+    const { submit, sessions, jobs, timers } = setup();
+    const job = await submit();
+    await settle();
+    sessions.navigations[0]?.resolve(loaded);
+    await settle();
+
+    timers.started[0]?.fire();
+    sessions.captures[0]?.resolve(captured());
+    await settle();
+
+    expect(jobs.get(job.id)).toMatchObject({
+      state: "failed",
+      error: "job_timeout",
+      result: null,
+    });
   });
 
   it("cancels the deadline of a job that ends in time", async () => {
@@ -615,13 +687,27 @@ describe("ScanJobs recovery and stop", () => {
     await settle();
 
     jobs.stop();
+    // The deadline goes at once, though the navigation still runs.
+    expect(timers.started[0]?.cancelled).toBe(true);
     sessions.navigations[0]?.resolve(loaded);
     await settle();
 
     expect(jobs.get(running.id).state).toBe("interrupted");
     expect(jobs.get(waiting.id).state).toBe("interrupted");
     expect(sessions.calls).toHaveLength(1);
-    expect(timers.started[0]?.cancelled).toBe(true);
+  });
+
+  it("interrupts at once a scan submitted while stopping, which never runs", async () => {
+    const { submit, jobs, sessions } = setup();
+
+    const submitted = submit();
+    jobs.stop();
+    const job = await submitted;
+    await settle();
+
+    expect(job.state).toBe("interrupted");
+    expect(jobs.get(job.id).state).toBe("interrupted");
+    expect(sessions.calls).toStrictEqual([]);
   });
 
   it("lists a project's jobs newest first and refuses an unknown project", async () => {

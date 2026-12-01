@@ -45,8 +45,11 @@ export interface PersonalAccess {
   readonly pause?: (milliseconds: number) => Promise<void>;
 }
 
-/** How often `scan --wait` reads its job, and for how long at most. */
-const jobPolling = { interval: 500, limit: 10 * 60 * 1000 } as const;
+/**
+ * How often `scan --wait` reads its job, and for how long at most: enough
+ * for a full queue on one session, 21 jobs of 120 seconds each.
+ */
+const jobPolling = { interval: 500, limit: 60 * 60 * 1000 } as const;
 
 /** A job that `scan --wait` followed ended without its result. */
 class JobUnsuccessfulError extends Error {
@@ -558,14 +561,11 @@ export async function runCli(
         [projectId = "", sessionId = "", url = ""],
       ) => {
         let job = await client.scan({ projectId, sessionId, url });
+        const unfinished = () =>
+          ["queued", "running", "cancelling"].includes(job.state);
         if (scan.opts<{ wait?: boolean }>().wait === true) {
           const started = Date.now();
-          while (["queued", "running", "cancelling"].includes(job.state)) {
-            if (Date.now() - started > jobPolling.limit) {
-              throw new Error(
-                `The job has not finished yet; read it with: velltric job get ${job.id}`,
-              );
-            }
+          while (unfinished() && Date.now() - started <= jobPolling.limit) {
             await pause(jobPolling.interval);
             job = await client.getJob(job.id);
           }
@@ -576,6 +576,11 @@ export async function runCli(
             output.out(line);
           }
         });
+        if (scan.opts<{ wait?: boolean }>().wait === true && unfinished()) {
+          throw new Error(
+            `The job has not finished yet; read it with: velltric job get ${job.id}`,
+          );
+        }
         if (["failed", "cancelled", "interrupted"].includes(job.state)) {
           throw new JobUnsuccessfulError(
             `The scan ended ${job.state}${job.error === null ? "" : ` (${job.error})`}.`,

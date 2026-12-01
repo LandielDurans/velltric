@@ -203,6 +203,13 @@ function isId(value: unknown, build: (text: string) => unknown): boolean {
   }
 }
 
+/**
+ * A URL as a job records it: `http` or `https`, an origin and a path, with
+ * no credentials, query string or fragment, at most 2048 characters.
+ */
+const isRecordedUrl = (value: string) =>
+  value.length <= 2048 && /^https?:\/\/[^/?#@]+(?:\/[^?#]*)?$/.test(value);
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -211,7 +218,7 @@ function resultFrom(value: unknown): ScanResult {
     !isRecord(value) ||
     Object.keys(value).length !== 5 ||
     typeof value["url"] !== "string" ||
-    value["url"].length > 2048 ||
+    !isRecordedUrl(value["url"]) ||
     !(
       value["status"] === null ||
       (Number.isSafeInteger(value["status"]) &&
@@ -256,7 +263,7 @@ function jobFromRow(row: unknown): Job {
     !(stage === null || (jobStages as readonly string[]).includes(stage)) ||
     kind !== "scan" ||
     !(scanProfiles as readonly string[]).includes(profile) ||
-    targetUrl.length > 2048 ||
+    !isRecordedUrl(targetUrl) ||
     ![createdAt, startedAt, finishedAt].every(
       (time) => time === null || isTimestamp(time),
     ) ||
@@ -275,10 +282,13 @@ function jobFromRow(row: unknown): Job {
     (state === "failed") !== (error !== null) ||
     (state === "completed" || state === "partial") !== (resultText !== null) ||
     (state === "partial") !== limitations.length > 0 ||
-    // Only a job that never ran lacks a start time.
-    (state === "queued" && startedAt !== null) ||
+    // Only a job that never ran lacks a start time and a stage.
+    (state === "queued" && (startedAt !== null || stage !== null)) ||
     (!["queued", "cancelled", "interrupted"].includes(state) &&
-      startedAt === null)
+      (startedAt === null || stage === null)) ||
+    // Times are in order.
+    (startedAt !== null && startedAt < createdAt) ||
+    (finishedAt !== null && finishedAt < (startedAt ?? createdAt))
   ) {
     throw new StoredJobIntegrityError();
   }

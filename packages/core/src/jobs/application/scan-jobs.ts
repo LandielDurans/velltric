@@ -23,7 +23,9 @@ import {
   type Job,
   type JobErrorCode,
   type JobState,
+  maximumJobUrlLength,
   partialScanLimitations,
+  recordedStatus,
   type ScanProfile,
   scanProfiles,
   transition,
@@ -54,8 +56,18 @@ export const jobLimits = {
 /** The browser sessions a scan drives, as the session manager offers them. */
 export interface ScanSessions {
   list(projectId: ProjectId): readonly SessionView[];
-  navigate(sessionId: SessionId, url: string): Promise<NavigationResult>;
-  capture(sessionId: SessionId): Promise<CaptureResult>;
+  /**
+   * Navigates, then captures when `proceed` agrees, in one turn of the
+   * session's call queue: no other call on the session runs between them.
+   */
+  scan(
+    sessionId: SessionId,
+    url: string,
+    proceed: (navigation: NavigationResult) => boolean,
+  ): Promise<{
+    readonly navigation: NavigationResult;
+    readonly capture: CaptureResult | undefined;
+  }>;
 }
 
 export interface ScanJobsPorts extends CheckScopePorts {
@@ -151,6 +163,12 @@ export class ScanJobs {
     if (!decision.allowed) {
       throw new NavigationBlockedError(decision.reason);
     }
+    // Normalizing can lengthen a URL (non-ASCII is percent-encoded): one
+    // that is too long to record is refused here, not stored.
+    const targetUrl = this.#withoutQuery(input.url);
+    if (targetUrl.length > maximumJobUrlLength) {
+      throw new NavigationBlockedError("invalid_url");
+    }
     // Checked again: the session or the room may have gone meanwhile.
     if (!ownsSession()) {
       throw new SessionNotFoundError(input.sessionId);
@@ -165,7 +183,7 @@ export class ScanJobs {
       profile: profile as ScanProfile,
       state: "queued",
       stage: null,
-      targetUrl: this.#withoutQuery(input.url),
+      targetUrl,
       createdAt: this.#now(),
       startedAt: null,
       finishedAt: null,
@@ -174,7 +192,13 @@ export class ScanJobs {
       limitations: [],
     };
     this.#ports.jobStore.add(job);
-    this.#queue.push({ job, url: input.url, deadline: undefined });
+    const entry: Entry = { job, url: input.url, deadline: undefined };
+    if (this.#stopped) {
+      // Submitted while the daemon stops: it will never run.
+      this.#finish(entry, "interrupted", {});
+      return entry.job;
+    }
+    this.#queue.push(entry);
     this.#pump();
 
     return job;
@@ -300,21 +324,37 @@ export class ScanJobs {
         }
       });
 
-      const navigation = await this.#ports.sessions.navigate(
+      // Both steps run in one turn of the session's queue; between them,
+      // a cancellation or a deadline that came during the navigation stops
+      // the job before anything is captured.
+      // Set inside the callback, which the compiler does not follow.
+      const stopped = { tooLong: false };
+      const { navigation, capture } = await this.#ports.sessions.scan(
         entry.job.sessionId,
         entry.url,
+        (loaded) => {
+          if (entry.job.state !== "running") {
+            return false;
+          }
+          stopped.tooLong = loaded.url.length > maximumJobUrlLength;
+          if (stopped.tooLong) {
+            return false;
+          }
+          this.#record(entry, { ...entry.job, stage: "capturing" });
+          return true;
+        },
       );
       if (isFinished(entry.job.state)) {
         return;
       }
-      if (entry.job.state === "cancelling") {
+      if (entry.job.state === "cancelling" && capture === undefined) {
         this.#finish(entry, "cancelled", {});
         return;
       }
-
-      this.#record(entry, { ...entry.job, stage: "capturing" });
-      const capture = await this.#ports.sessions.capture(entry.job.sessionId);
-      if (isFinished(entry.job.state)) {
+      if (capture === undefined) {
+        this.#finish(entry, "failed", {
+          error: stopped.tooLong ? "url_too_long" : "job_failed",
+        });
         return;
       }
 
@@ -326,7 +366,7 @@ export class ScanJobs {
       this.#finish(entry, limitations.length === 0 ? "completed" : "partial", {
         result: {
           url: navigation.url,
-          status: navigation.status,
+          status: recordedStatus(navigation.status),
           blockedRequests: navigation.blockedRequests,
           snapshotId: capture.snapshot.id.value,
           blueprintId: capture.blueprint?.id ?? null,
