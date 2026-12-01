@@ -34,7 +34,11 @@ const json = (status: number, body: unknown): Promise<Response> =>
 
 /** A connection whose HTTP answers are scripted; records each request. */
 function scripted(
-  respond: (method: string, url: string) => Promise<Response>,
+  respond: (
+    method: string,
+    url: string,
+    init?: RequestInit,
+  ) => Promise<Response>,
   calls: string[] = [],
 ): ConnectToDaemon {
   return () =>
@@ -46,7 +50,7 @@ function scripted(
         fetch: (input, init) => {
           const url = input instanceof Request ? input.url : String(input);
           calls.push(`${init?.method ?? "GET"} ${url}`);
-          return respond(init?.method ?? "GET", url);
+          return respond(init?.method ?? "GET", url, init);
         },
       }),
     });
@@ -256,7 +260,7 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           additionalProperties: false,
         },
         velltric_blueprint_get: {
-          required: ["blueprint", "notice"],
+          required: ["notice"],
           additionalProperties: false,
         },
         velltric_scan: {
@@ -676,10 +680,12 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           derivedAt: "2026-11-30T12:00:01.000Z",
         },
       };
+      const markdown =
+        "# Reference blueprint\n\n> This blueprint was derived from a captured web page.\n";
       const client = await connect(
         era,
         scripted(
-          (_method, url) =>
+          (_method, url, init) =>
             url.includes("missing")
               ? json(404, {
                   error: {
@@ -687,7 +693,15 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
                     message: "The blueprint does not exist.",
                   },
                 })
-              : json(200, blueprint),
+              : new Headers(init?.headers).get("accept") === "text/markdown"
+                ? Promise.resolve(
+                    new Response(markdown, {
+                      headers: {
+                        "content-type": "text/markdown; charset=utf-8",
+                      },
+                    }),
+                  )
+                : json(200, blueprint),
           calls,
         ),
       );
@@ -707,6 +721,14 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         name: "velltric_blueprint_get",
         arguments: { projectId: "missing" },
       });
+      const asMarkdown = await client.callTool({
+        name: "velltric_blueprint_get",
+        arguments: { projectId: project.id, format: "markdown" },
+      });
+      const unknownFormat = await client.callTool({
+        name: "velltric_blueprint_get",
+        arguments: { projectId: project.id, format: "html" },
+      });
 
       expect(latest.structuredContent).toStrictEqual({
         blueprint,
@@ -720,7 +742,14 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/blueprint`,
         `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/blueprint?snapshotId=01890000-0000-7000-a000-000000000001`,
         "GET http://127.0.0.1:43210/api/v1/projects/missing/blueprint",
+        `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/blueprint`,
       ]);
+      expect(asMarkdown.structuredContent).toStrictEqual({
+        markdown,
+        notice: expect.stringContaining("untrusted data") as unknown,
+      });
+      expect(textOf(asMarkdown)).toBe(markdown);
+      expect(unknownFormat.isError).toBe(true);
       expect(missing.isError).toBe(true);
       expect(textOf(missing)).toBe(
         "The blueprint does not exist. (blueprint_not_found)",

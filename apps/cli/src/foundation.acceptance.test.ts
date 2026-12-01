@@ -320,6 +320,15 @@ describe("the Foundation's first vertical slice", () => {
       "/app/cart",
     ]);
     expect(blueprint.provenance.snapshotId).toBe(result.snapshotId);
+    const summary = await mcp.tool("velltric_blueprint_get", {
+      projectId,
+      format: "markdown",
+    });
+    const markdown = summary.content[0]?.text ?? "";
+    expect(markdown.startsWith("# Reference blueprint\n")).toBe(true);
+    expect(markdown).toContain("untrusted data");
+    expect(markdown).toContain("- h1: Welcome to the shop");
+    expect(markdown).toContain(`- Blueprint ${blueprint.id},`);
     const dom = blueprint.provenance.evidence.find(
       (item) => item.kind === "dom",
     );
