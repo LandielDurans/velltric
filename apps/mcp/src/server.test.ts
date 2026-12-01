@@ -853,6 +853,22 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
       });
     });
 
+    it("offers no tool that deletes anything, and says only the person can", async () => {
+      const client = await connect(
+        era,
+        scripted(() => json(200, {})),
+      );
+
+      const { tools } = await client.listTools();
+
+      expect(
+        tools.filter((tool) => /delete|remove|erase|purge/i.test(tool.name)),
+      ).toStrictEqual([]);
+      expect(
+        tools.find((tool) => tool.name === "velltric_status")?.description,
+      ).toContain("only the person can delete");
+    });
+
     it("offers no tool that grants or revokes scope", async () => {
       const client = await connect(
         era,

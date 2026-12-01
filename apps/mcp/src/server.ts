@@ -108,7 +108,7 @@ export function createVelltricMcpServer(
     {
       title: "Velltric status",
       description:
-        "Check whether the local Velltric daemon is running, and learn what it can do before acting: its version, database schema, scan profiles, evidence kinds, blueprint schema versions, whether events exist, and its limits on sessions, jobs and sizes.",
+        "Check whether the local Velltric daemon is running, and learn what it can do before acting: its version, database schema, scan profiles, evidence kinds, blueprint schema versions, whether events exist, its limits on sessions, jobs and sizes, and how much is stored. Stored data is never deleted by a tool: only the person can delete, with `velltric project delete` or `velltric snapshot delete`.",
       outputSchema: serviceStatusBody,
       annotations: { readOnlyHint: true },
     },
