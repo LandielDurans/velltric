@@ -219,6 +219,33 @@ describe("SqliteSnapshotStore", () => {
     expect(store.listEvidence(second.id)).toStrictEqual([]);
   });
 
+  it("deletes a snapshot with its evidence and blueprint, and returns the digests they referred to", () => {
+    const store = setup().snapshots;
+    const [first, second] = [snapshot(1), snapshot(2)];
+    store.addSnapshot(
+      first,
+      [evidence(first, 1, "dom"), evidence(first, 2, "css")],
+      blueprint(first, 1),
+    );
+    // Evidence 11 has the same digest as evidence 1.
+    store.addSnapshot(second, [evidence(second, 11, "dom")]);
+
+    expect(store.countSnapshots()).toBe(2);
+    expect(store.deleteSnapshot(first.id)?.toSorted()).toStrictEqual([
+      sha("1"),
+      sha("2"),
+    ]);
+    expect(store.findSnapshot(first.id)).toBeUndefined();
+    expect(store.listEvidence(first.id)).toStrictEqual([]);
+    expect(store.findBlueprintOfSnapshot(first.id)).toBeUndefined();
+    expect([...store.referencedDigests([sha("1"), sha("2")])]).toStrictEqual([
+      sha("1"),
+    ]);
+    expect([...store.referencedDigests()]).toStrictEqual([sha("1")]);
+    expect(store.countSnapshots()).toBe(1);
+    expect(store.deleteSnapshot(first.id)).toBeUndefined();
+  });
+
   it("refuses evidence of another snapshot or project, and a missing project", () => {
     const store = setup().snapshots;
     const first = snapshot(1);

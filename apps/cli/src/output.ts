@@ -1,5 +1,6 @@
 import type {
   HealthBody,
+  ServiceStatusBody,
   JobBody,
   ProjectBody,
   ReferenceBody,
@@ -39,6 +40,37 @@ export function terminalJson(value: unknown, indent?: number): string {
   );
 }
 
+/** Whether a terminal could act on a character instead of showing it. */
+function actsOnTerminal(code: number): boolean {
+  return (
+    (code < 0x20 && code !== 0x09 && code !== 0x0a) ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x061c ||
+    code === 0x200e ||
+    code === 0x200f ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2066 && code <= 0x2069)
+  );
+}
+
+/**
+ * Text for a terminal: control characters other than line breaks and tabs,
+ * and characters that reorder or break lines, are written as `\uXXXX`, so a
+ * page text cannot move the cursor, recolor the screen or disguise itself.
+ */
+export function terminalText(text: string): string {
+  let shown = "";
+  for (const character of text) {
+    const code = character.charCodeAt(0);
+    shown += actsOnTerminal(code)
+      ? `\\u${code.toString(16).padStart(4, "0")}`
+      : character;
+  }
+  return shown;
+}
+
 export function projectLine(project: ProjectBody): string {
   return `${project.id}  ${project.name}`;
 }
@@ -49,6 +81,24 @@ export function referenceLine(reference: ReferenceBody): string {
 
 export function statusLine(health: HealthBody, port: number): string {
   return `Velltric daemon is running: version ${health.version}, instance ${health.instanceId}, port ${String(port)}.`;
+}
+
+/** The status line, then what the service can do and its limits. */
+export function serviceStatusLines(
+  status: ServiceStatusBody,
+  port: number,
+): string[] {
+  const { capabilities, limits, usage } = status;
+  const megabytes = (bytes: number) => {
+    const value = bytes / (1024 * 1024);
+    return `${Number.isInteger(value) ? String(value) : value.toFixed(1)} MB`;
+  };
+  return [
+    statusLine(status, port),
+    `  database schema ${String(status.schemaVersion)}; scan profiles: ${capabilities.scanProfiles.join(", ")}; evidence: ${capabilities.evidenceKinds.join(", ")}; blueprint schema ${capabilities.blueprintSchemaVersions.join(", ")}; events: ${capabilities.events ? "yes" : "no"}`,
+    `  limits: ${String(limits.openSessions)} sessions, idle ${String(limits.sessionIdleSeconds / 60)} min; ${String(limits.runningJobs)} running and ${String(limits.waitingJobs)} waiting jobs of ${String(limits.jobSeconds)} s at most; screenshot ${megabytes(limits.screenshotBytes)}, HTML ${megabytes(limits.domBytes)}, CSS ${megabytes(limits.cssBytes)}, blueprint ${String(limits.blueprintBytes / 1024)} KiB`,
+    `  stored: ${String(usage.projects)} projects, ${String(usage.snapshots)} snapshots, ${String(usage.artifactFiles)} evidence files (${megabytes(usage.artifactBytes)}), database ${megabytes(usage.databaseBytes)}`,
+  ];
 }
 
 export function scopeGrantLine(grant: ScopeGrantBody): string {

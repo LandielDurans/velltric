@@ -9,12 +9,14 @@ import {
   DaemonNotRunningError,
   type LocalDaemonConnection,
 } from "@velltric/client/node";
+import type { JobBody } from "@velltric/contracts";
 import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 import { Command, CommanderError } from "commander";
 
 import { exitCodes } from "./exit-codes.js";
+import { JobWatch } from "./job-watch.js";
 import {
   type Output,
   projectLine,
@@ -27,8 +29,9 @@ import {
   snapshotLines,
   jobLine,
   jobLines,
-  statusLine,
+  serviceStatusLines,
   terminalJson,
+  terminalText,
 } from "./output.js";
 import { processTerminal, type Terminal } from "./terminal.js";
 
@@ -46,10 +49,50 @@ export interface PersonalAccess {
 }
 
 /**
- * How often `scan --wait` reads its job, and for how long at most: enough
- * for a full queue on one session, 21 jobs of 120 seconds each.
+ * How often `scan --wait` reads its job without events, and for how long at
+ * most: enough for a full queue on one session, 21 jobs of 120 seconds
+ * each. While events arrive, the job is still read when none came for
+ * `quiet` milliseconds, so the result never depends on them.
  */
-const jobPolling = { interval: 500, limit: 60 * 60 * 1000 } as const;
+const jobPolling = {
+  interval: 500,
+  limit: 60 * 60 * 1000,
+  quiet: 10_000,
+} as const;
+
+const unfinishedStates: readonly string[] = ["queued", "running", "cancelling"];
+
+/**
+ * Waits until a job ends or the limit passes: by its events while the
+ * stream works, by reading the job every interval otherwise.
+ */
+async function waitForJob(
+  client: VelltricClient,
+  submitted: JobBody,
+  watch: JobWatch | undefined,
+  pause: (milliseconds: number) => Promise<void>,
+): Promise<JobBody> {
+  let job = submitted;
+  const started = Date.now();
+  const left = () => jobPolling.limit - (Date.now() - started);
+  while (unfinishedStates.includes(job.state) && left() >= 0) {
+    if (watch?.working === true) {
+      const version = watch.version;
+      const seen = watch.take(job.id);
+      if (seen !== undefined) {
+        job = seen;
+        continue;
+      }
+      if (!(await watch.changed(version, Math.min(jobPolling.quiet, left())))) {
+        job = await client.getJob(job.id);
+      }
+    } else {
+      await pause(jobPolling.interval);
+      job = await client.getJob(job.id);
+    }
+  }
+  return job;
+}
 
 /** A job that `scan --wait` followed ended without its result. */
 class JobUnsuccessfulError extends Error {
@@ -153,17 +196,62 @@ export async function runCli(
 
   program
     .command("status")
-    .description("show whether the daemon is running")
+    .description(
+      "show whether the daemon is running, what it can do and its limits",
+    )
     .action(
       withDaemon(async ({ client, port }, options) => {
-        const health = await client.health();
-        print(options, health, () => {
-          output.out(statusLine(health, port));
+        const status = await client.serviceStatus();
+        print(options, status, () => {
+          for (const line of serviceStatusLines(status, port)) {
+            output.out(line);
+          }
         });
       }),
     );
 
   const project = program.command("project").description("manage projects");
+
+  project
+    .command("delete")
+    .argument("<projectId>", "project identifier")
+    .description(
+      "delete a project and everything stored for it; asks you to type its name to confirm",
+    )
+    .action(
+      withDaemon(
+        async ({ client }, options, [projectId = ""]) => {
+          const found = await client.getProject(projectId);
+          const [references, grants, snapshots, jobs] = await Promise.all([
+            client.listReferences(found.id),
+            client.listScopeGrants(found.id),
+            client.listSnapshots(found.id),
+            client.listJobs(found.id),
+          ]);
+          const atLeast = (count: number, limit: number) =>
+            count >= limit ? `${String(count)} or more` : String(count);
+          await confirm(
+            [
+              `The project ${found.name} (${found.id}) will be deleted, with:`,
+              `  ${String(references.references.length)} references`,
+              `  ${String(grants.grants.length)} scope grants`,
+              `  ${atLeast(snapshots.snapshots.length, 100)} snapshots, with their evidence and blueprints`,
+              `  ${atLeast(jobs.jobs.length, 100)} jobs`,
+              "This cannot be undone.",
+            ],
+            "Type the project name to confirm: ",
+            // Compared as the answer is, with surrounding brackets dropped.
+            withoutBrackets(found.name.toLowerCase()),
+            "Deleting",
+          );
+          await client.deleteProject(found.id);
+          if (options.json !== true) {
+            output.out(`Deleted project ${found.id}.`);
+          }
+        },
+        (options) => connectAsAdmin(options),
+      ),
+    );
 
   project
     .command("create")
@@ -259,17 +347,19 @@ export async function runCli(
     );
 
   /**
-   * Asks the person at the terminal to type `expected` back. Scope changes are
-   * refused without an interactive terminal; there is no option to skip this.
+   * Asks the person at the terminal to type `expected` back. Scope changes and
+   * deletions are refused without an interactive terminal; there is no option
+   * to skip this.
    */
   const confirm = async (
     summary: readonly string[],
     prompt: string,
     expected: string,
+    change = "Granting or revoking navigation scope",
   ): Promise<void> => {
     if (!terminal.interactive) {
       throw new NotConfirmedError(
-        "Granting or revoking navigation scope needs a person at an interactive terminal; nothing was changed.",
+        `${change} needs a person at an interactive terminal; nothing was changed.`,
       );
     }
 
@@ -505,7 +595,37 @@ export async function runCli(
 
   const snapshot = program
     .command("snapshot")
-    .description("read captured snapshots");
+    .description("read and delete captured snapshots");
+
+  snapshot
+    .command("delete")
+    .argument("<snapshotId>", "snapshot identifier")
+    .description(
+      "delete a snapshot with its evidence and blueprint; asks you to type its identifier to confirm",
+    )
+    .action(
+      withDaemon(
+        async ({ client }, options, [snapshotId = ""]) => {
+          const found = await client.getSnapshot(snapshotId);
+          await confirm(
+            [
+              "This snapshot will be deleted, with its evidence and blueprint:",
+              `  ${snapshotLine(found)}`,
+              `  ${String(found.evidence.length)} evidence records`,
+              "Jobs that name it keep their record. This cannot be undone.",
+            ],
+            "Type the snapshot identifier to confirm: ",
+            found.id.toLowerCase(),
+            "Deleting",
+          );
+          await client.deleteSnapshot(found.id);
+          if (options.json !== true) {
+            output.out(`Deleted snapshot ${found.id}.`);
+          }
+        },
+        (options) => connectAsAdmin(options),
+      ),
+    );
 
   snapshot
     .command("list")
@@ -560,15 +680,21 @@ export async function runCli(
         options,
         [projectId = "", sessionId = "", url = ""],
       ) => {
-        let job = await client.scan({ projectId, sessionId, url });
-        const unfinished = () =>
-          ["queued", "running", "cancelling"].includes(job.state);
-        if (scan.opts<{ wait?: boolean }>().wait === true) {
-          const started = Date.now();
-          while (unfinished() && Date.now() - started <= jobPolling.limit) {
-            await pause(jobPolling.interval);
-            job = await client.getJob(job.id);
+        const wait = scan.opts<{ wait?: boolean }>().wait === true;
+        const unfinished = () => unfinishedStates.includes(job.state);
+        // The stream opens before the scan starts, so no change is missed.
+        const stream = new AbortController();
+        let job: JobBody;
+        try {
+          const watch = wait
+            ? await JobWatch.open(client, projectId, stream.signal)
+            : undefined;
+          job = await client.scan({ projectId, sessionId, url });
+          if (wait) {
+            job = await waitForJob(client, job, watch, pause);
           }
+        } finally {
+          stream.abort();
         }
 
         print(options, job, () => {
@@ -576,7 +702,7 @@ export async function runCli(
             output.out(line);
           }
         });
-        if (scan.opts<{ wait?: boolean }>().wait === true && unfinished()) {
+        if (wait && unfinished()) {
           throw new Error(
             `The job has not finished yet; read it with: velltric job get ${job.id}`,
           );
@@ -649,13 +775,33 @@ export async function runCli(
       "--snapshot <snapshotId>",
       "read the blueprint of this snapshot instead of the newest one",
     )
+    .option(
+      "--markdown",
+      "print it as Markdown, a readable summary, instead of JSON",
+    )
     .description(
       "print a project's blueprint as JSON; its texts are untrusted page data",
     );
 
   blueprintGet.action(
     withDaemon(async ({ client }, options, [projectId = ""]) => {
-      const { snapshot } = blueprintGet.opts<{ snapshot?: string }>();
+      const { snapshot, markdown } = blueprintGet.opts<{
+        snapshot?: string;
+        markdown?: boolean;
+      }>();
+      if (markdown === true) {
+        if (options.json === true) {
+          throw new Error("Choose either --json or --markdown.");
+        }
+        // The Markdown escapes page texts for a Markdown viewer; the
+        // terminal still gets control and direction characters escaped.
+        output.out(
+          terminalText(
+            await client.getProjectBlueprintMarkdown(projectId, snapshot),
+          ).trimEnd(),
+        );
+        return;
+      }
       const blueprint = await client.getProjectBlueprint(projectId, snapshot);
       // JSON either way: the texts it holds are page data, escaped so the
       // terminal shows them as text.

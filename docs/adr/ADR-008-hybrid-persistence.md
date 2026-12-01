@@ -36,7 +36,7 @@ Decided for evidence (VLT-FND-012):
 
 - Evidence content is stored once, content-addressed by the SHA-256 of its sanitized bytes, under `artifacts/sha256/<first two hex digits>/<digest>` in the data directory, with mode `0o600` under `0o700` directories on Linux. A file is written to a temporary name, synced and renamed, and published before the database rows that refer to it are committed. Temporary files left by an interrupted publication are removed at start; content that no longer matches its digest is refused when read.
 - Schema version 4 adds `STRICT` tables `snapshots` and `evidence`; a composite foreign key keeps every evidence record in its snapshot's project. Versions 1 to 3 are upgraded only when they hold exactly the schema this code wrote at that version.
-- There is no deletion, retention or garbage collection of artifacts yet; disk usage grows with each capture.
+- Deletion and reclamation are decided below (VLT-FND-016).
 
 Decided for blueprints (VLT-FND-013):
 
@@ -44,7 +44,14 @@ Decided for blueprints (VLT-FND-013):
 
 Decided for jobs (VLT-FND-014):
 
-- Schema version 6 adds a `STRICT` table `jobs`: identifier, project, session, kind (`scan`), profile, state, stage, target URL without query string or fragment, creation, start and finish times, result and limitations as JSON, and error code. A row is validated when read, including the agreement between state, times, result and error, and a stored job that fails is reported with `StoredJobIntegrityError`. Version 5 is upgraded only when it holds exactly the schema this code wrote. Jobs are never deleted yet.
+- Schema version 6 adds a `STRICT` table `jobs`: identifier, project, session, kind (`scan`), profile, state, stage, target URL without query string or fragment, creation, start and finish times, result and limitations as JSON, and error code. A row is validated when read, including the agreement between state, times, result and error, and a stored job that fails is reported with `StoredJobIntegrityError`. Version 5 is upgraded only when it holds exactly the schema this code wrote. Jobs are deleted with their project.
+
+Decided for deletion and storage reclamation (VLT-FND-016):
+
+- Deleting a project removes it with its references, scope grants, snapshots, evidence records, blueprints and jobs in one transaction. It is refused while the project has an open session or an unfinished job.
+- Deleting a snapshot removes it with its evidence records and blueprint in one transaction. Jobs whose result names it keep their record, whose identifiers then answer `404`.
+- After a deletion commits, the content its evidence referred to is removed when no remaining evidence record refers to it. Because content is shared by digest and a capture publishes before it records, a publication and a release of the same digest never run at the same time, and content published in the last ten minutes, by this process or by the file's time, is kept. A removal never fails a deletion, and the start-up sweep never fails a start: what is left is removed at a later start, when the daemon removes every content no record refers to before it serves.
+- There is no automatic retention: nothing is deleted unless the person asks. The service status reports the stored projects, snapshots, evidence files and their bytes, and the database's bytes. Adaptive retention stays open for the Knowledge increment.
 
 ## Consequences
 

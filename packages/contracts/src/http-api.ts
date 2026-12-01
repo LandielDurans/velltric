@@ -53,7 +53,44 @@ export const errorBody = z.strictObject({
 export type ProjectBody = z.infer<typeof projectBody>;
 export type CreateProjectRequest = z.infer<typeof createProjectRequest>;
 export type ProjectListBody = z.infer<typeof projectListBody>;
+/**
+ * What the service can do and its limits; never a project, URL, path or
+ * credential.
+ */
+export const serviceStatusBody = z.strictObject({
+  status: z.literal("ok"),
+  instanceId: z.string(),
+  version: z.string(),
+  schemaVersion: z.number().int().positive(),
+  capabilities: z.strictObject({
+    scanProfiles: z.array(z.string()),
+    evidenceKinds: z.array(z.enum(["screenshot", "dom", "css"])),
+    blueprintSchemaVersions: z.array(z.number().int().positive()),
+    events: z.boolean(),
+  }),
+  limits: z.strictObject({
+    openSessions: z.number().int().positive(),
+    sessionIdleSeconds: z.number().int().positive(),
+    runningJobs: z.number().int().positive(),
+    waitingJobs: z.number().int().positive(),
+    jobSeconds: z.number().int().positive(),
+    screenshotBytes: z.number().int().positive(),
+    domBytes: z.number().int().positive(),
+    cssBytes: z.number().int().positive(),
+    blueprintBytes: z.number().int().positive(),
+  }),
+  /** What is stored: counts and bytes, never names or paths. */
+  usage: z.strictObject({
+    projects: z.number().int().min(0),
+    snapshots: z.number().int().min(0),
+    artifactFiles: z.number().int().min(0),
+    artifactBytes: z.number().int().min(0),
+    databaseBytes: z.number().int().min(0),
+  }),
+});
+
 export type HealthBody = z.infer<typeof healthBody>;
+export type ServiceStatusBody = z.infer<typeof serviceStatusBody>;
 export type ErrorBody = z.infer<typeof errorBody>;
 export type ReferenceBody = z.infer<typeof referenceBody>;
 export type AddReferenceRequest = z.infer<typeof addReferenceRequest>;
@@ -202,6 +239,9 @@ export const captureBody = snapshotBody.extend({
 export const blueprintQuery = z.strictObject({
   snapshotId: z.string().optional(),
 });
+
+/** Selects the project whose job events a stream sends. */
+export const eventsQuery = z.strictObject({ projectId: z.string() });
 
 const count = z.number().int().min(0);
 const viewportBody = z.strictObject({

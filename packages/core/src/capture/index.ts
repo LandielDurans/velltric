@@ -51,6 +51,11 @@ export {
   type UsageCount,
 } from "./domain/blueprint.js";
 export {
+  blueprintMarkdown,
+  markdownCode,
+  markdownText,
+} from "./domain/blueprint-markdown.js";
+export {
   type BlueprintSource,
   deriveBlueprint,
   type StyledElement,
@@ -92,6 +97,7 @@ export {
   SnapshotNotFoundError,
 } from "./application/capture-errors.js";
 export {
+  deleteSnapshot,
   getBlueprint,
   getEvidence,
   getProjectBlueprint,

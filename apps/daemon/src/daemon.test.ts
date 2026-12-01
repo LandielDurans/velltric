@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -86,6 +89,39 @@ describe("startDaemon", () => {
     expect(second.instanceId).not.toBe(first.instanceId);
   });
 
+  it("ends open event streams when it stops", async () => {
+    const dataDirectory = join(root, "data");
+    const daemon = await start(dataDirectory);
+    const token = (await readDaemonState(dataDirectory))?.token ?? "";
+    const base = `http://127.0.0.1:${String(daemon.port)}/api/v1`;
+    const headers = { authorization: `Bearer ${token}` };
+    const projectId = (
+      (await (
+        await fetch(`${base}/projects`, {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({ name: "Streams" }),
+        })
+      ).json()) as { id: string }
+    ).id;
+    const events = await fetch(`${base}/events?projectId=${projectId}`, {
+      headers,
+    });
+    const reader = events.body?.getReader();
+    const opening = await reader?.read();
+
+    await daemon.stop();
+    running.splice(running.indexOf(daemon), 1);
+
+    expect(events.headers.get("content-type")).toBe(
+      "text/event-stream; charset=utf-8",
+    );
+    expect(
+      new TextDecoder().decode(opening?.value as Uint8Array | undefined),
+    ).toBe(": open\n\n");
+    expect((await reader?.read())?.done).toBe(true);
+  });
+
   it("writes a new admin token for each instance, apart from the ordinary token", async () => {
     const dataDirectory = join(root, "data");
     const adminOf = () =>
@@ -159,5 +195,26 @@ describe("startDaemon", () => {
       stage: "navigating",
       finishedAt: expect.stringMatching(/^\d{4}-/) as unknown,
     });
+  });
+
+  it("removes, before serving, evidence content that no record refers to", async () => {
+    const dataDirectory = join(root, "data");
+    const first = await start(dataDirectory);
+    await first.stop();
+    running.splice(running.indexOf(first), 1);
+    // What a crash between a publication and its record leaves behind.
+    const orphan = createHash("sha256").update("orphan").digest("hex");
+    const shard = join(
+      dataDirectory,
+      "artifacts",
+      "sha256",
+      orphan.slice(0, 2),
+    );
+    mkdirSync(shard, { recursive: true });
+    writeFileSync(join(shard, orphan), "orphan");
+
+    await start(dataDirectory);
+
+    expect(existsSync(join(shard, orphan))).toBe(false);
   });
 });

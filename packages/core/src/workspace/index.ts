@@ -57,6 +57,13 @@ export { grantScope, type GrantScopePorts } from "./application/grant-scope.js";
 export { revokeScopeGrant } from "./application/revoke-scope-grant.js";
 export { listScopeGrants } from "./application/list-scope-grants.js";
 export {
+  deleteProject,
+  type ProjectActivity,
+  type ProjectEraser,
+  ProjectInUseError,
+  type StorageReclaimer,
+} from "./application/delete-project.js";
+export {
   checkScope,
   checkScopeConnection,
   type CheckScopePorts,

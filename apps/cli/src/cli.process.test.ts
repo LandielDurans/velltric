@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -12,13 +13,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { VelltricApiError } from "@velltric/client";
+import { VelltricApiError, VelltricClient } from "@velltric/client";
 import {
   connectToLocalDaemon,
   connectToLocalDaemonAsAdmin,
 } from "@velltric/client/node";
 import { daemonAdminStateSchema, daemonStateSchema } from "@velltric/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { runCli } from "./program.js";
 
 // Both entry points are built before tests by `pnpm run check`.
 const cliEntry = fileURLToPath(new URL("../dist/main.js", import.meta.url));
@@ -82,6 +85,31 @@ function velltric(
   });
 }
 
+/**
+ * Starts a daemon when `spawnIt`, then reads the token the data directory
+ * records, after a short wait when there is none yet.
+ */
+async function startDaemonOnce(
+  dataDirectory: string,
+  spawnIt: boolean,
+): Promise<string> {
+  if (spawnIt) {
+    daemons.push(
+      spawn(process.execPath, [daemonEntry, "--data-dir", dataDirectory], {
+        stdio: "ignore",
+      }),
+    );
+  }
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  try {
+    return daemonStateSchema.parse(
+      JSON.parse(readFileSync(join(dataDirectory, "daemon.json"), "utf8")),
+    ).token;
+  } catch {
+    return "";
+  }
+}
+
 async function startDaemon(dataDirectory: string): Promise<string> {
   const daemon = spawn(
     process.execPath,
@@ -105,7 +133,102 @@ async function startDaemon(dataDirectory: string): Promise<string> {
   throw new Error("The daemon did not start in time.");
 }
 
+/** The evidence files stored in a data directory. */
+function artifactFiles(dataDirectory: string): string[] {
+  const root = join(dataDirectory, "artifacts", "sha256");
+  return readdirSync(root).flatMap((shard) =>
+    readdirSync(join(root, shard)).filter((name) => !name.startsWith(".")),
+  );
+}
+
 describe("velltric command against a real daemon", () => {
+  it("deletes a snapshot as the person, and its files go at the next start", async () => {
+    const dataDirectory = join(root, "data");
+    const firstToken = await startDaemon(dataDirectory);
+    const site = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/html" });
+      response.end("<h1>Deleted soon</h1>");
+    });
+    await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
+    try {
+      const origin = `http://127.0.0.1:${String((site.address() as AddressInfo).port)}`;
+      const projectId = (
+        JSON.parse(
+          (await velltric(dataDirectory, "--json", "project", "create", "Temp"))
+            .stdout,
+        ) as { id: string }
+      ).id;
+      const admin = await connectToLocalDaemonAsAdmin({ dataDirectory });
+      await admin.client.grantScope(projectId, {
+        origin,
+        pathPrefix: "/app",
+        allowPrivateNetwork: true,
+      });
+      const sessionId = (
+        JSON.parse(
+          (
+            await velltric(
+              dataDirectory,
+              "--json",
+              "session",
+              "open",
+              projectId,
+            )
+          ).stdout,
+        ) as { id: string }
+      ).id;
+      await velltric(
+        dataDirectory,
+        "session",
+        "navigate",
+        sessionId,
+        `${origin}/app/`,
+      );
+      const snapshotId = (
+        JSON.parse(
+          (await velltric(dataDirectory, "--json", "capture", sessionId))
+            .stdout,
+        ) as { id: string }
+      ).id;
+      expect(artifactFiles(dataDirectory)).toHaveLength(3);
+
+      // The CLI asks a person to confirm in a terminal; here the person's
+      // admin connection deletes directly.
+      await admin.client.deleteSnapshot(snapshotId);
+      const gone = await velltric(dataDirectory, "snapshot", "get", snapshotId);
+
+      expect(gone.code).toBe(5);
+      expect(gone.stderr).toContain("snapshot_not_found");
+      // Just published, the files are kept in case a capture refers to them.
+      expect(artifactFiles(dataDirectory)).toHaveLength(3);
+
+      const [daemon] = daemons;
+      if (daemon !== undefined) {
+        const exited = new Promise((resolve) => daemon.once("exit", resolve));
+        daemon.kill();
+        await exited;
+      }
+      // Wait for the new daemon's own state, not a file the old one left.
+      let token = firstToken;
+      for (
+        let attempt = 0;
+        attempt < 100 && (token === firstToken || token === "");
+        attempt += 1
+      ) {
+        token = await startDaemonOnce(dataDirectory, attempt === 0);
+      }
+
+      expect(artifactFiles(dataDirectory)).toStrictEqual([]);
+      const status = JSON.parse(
+        (await velltric(dataDirectory, "--json", "status")).stdout,
+      ) as { usage: { snapshots: number; artifactFiles: number } };
+      expect(status.usage).toMatchObject({ snapshots: 0, artifactFiles: 0 });
+    } finally {
+      site.closeAllConnections();
+      await new Promise((resolve) => site.close(resolve));
+    }
+  }, 90_000);
+
   it("runs every command in human and JSON output", async () => {
     const dataDirectory = join(root, "data");
     const token = await startDaemon(dataDirectory);
@@ -120,7 +243,11 @@ describe("velltric command against a real daemon", () => {
     expect(status.code).toBe(0);
     expect(status.stdout).toMatch(/^Velltric daemon is running: version /);
     const statusJson = await run("--json", "status");
-    expect(JSON.parse(statusJson.stdout)).toMatchObject({ status: "ok" });
+    expect(JSON.parse(statusJson.stdout)).toMatchObject({
+      status: "ok",
+      schemaVersion: 6,
+      capabilities: { scanProfiles: ["basic"], events: true },
+    });
 
     const created = await run("project", "create", "Checkout");
     expect(created.code).toBe(0);
@@ -495,6 +622,154 @@ describe("velltric command against a real daemon", () => {
       for (const result of [inside, outside, redirected]) {
         expect(result.stdout + result.stderr).not.toContain("secret");
       }
+    } finally {
+      site.closeAllConnections();
+      await new Promise((resolve) => site.close(resolve));
+    }
+  }, 90_000);
+
+  it("waits for a scan by its events, and by reading the job once the stream is cut", async () => {
+    const dataDirectory = join(root, "data");
+    const token = await startDaemon(dataDirectory);
+    const { port: daemonPort } = daemonStateSchema.parse(
+      JSON.parse(readFileSync(join(dataDirectory, "daemon.json"), "utf8")),
+    );
+    const site = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/html" });
+      response.end("<title>App home</title><h1>Welcome</h1>");
+    });
+    await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = site.address() as AddressInfo;
+      const origin = `http://127.0.0.1:${String(port)}`;
+      const admin = await connectToLocalDaemonAsAdmin({ dataDirectory });
+      const projectId = (await admin.client.createProject("Events")).id;
+      await admin.client.grantScope(projectId, {
+        origin,
+        pathPrefix: "/app",
+        allowPrivateNetwork: true,
+      });
+      const sessionId = (await admin.client.openSession(projectId)).id;
+
+      // The CLI runs in this process, through a fetch that records each
+      // request and, when `cut`, breaks the event stream after its first
+      // event.
+      const calls: string[] = [];
+      let cut = false;
+      const recorded: typeof fetch = async (input, init) => {
+        const url = new URL(
+          input instanceof Request ? input.url : String(input),
+        );
+        calls.push(`${init?.method ?? "GET"} ${url.pathname}`);
+        const response = await fetch(input, init);
+        if (
+          !cut ||
+          !url.pathname.endsWith("/events") ||
+          response.body === null
+        ) {
+          return response;
+        }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        const broken = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            const chunk = (await reader.read()) as {
+              done: boolean;
+              value?: Uint8Array;
+            };
+            if (chunk.done || chunk.value === undefined) {
+              controller.close();
+              return;
+            }
+            controller.enqueue(chunk.value);
+            if (decoder.decode(chunk.value).includes("event: job")) {
+              await reader.cancel();
+              controller.error(new Error("connection reset"));
+            }
+          },
+        });
+        return new Response(broken, {
+          status: response.status,
+          headers: response.headers,
+        });
+      };
+      const connect = () =>
+        Promise.resolve({
+          client: new VelltricClient({
+            baseUrl: `http://127.0.0.1:${String(daemonPort)}/api/v1`,
+            token,
+            fetch: recorded,
+          }),
+          dataDirectory,
+          port: daemonPort,
+          instanceId: "local",
+        });
+      const pauses: number[] = [];
+      const scan = async () => {
+        const output = {
+          stdout: [] as string[],
+          stderr: [] as string[],
+          out(line: string) {
+            this.stdout.push(line);
+          },
+          error(line: string) {
+            this.stderr.push(line);
+          },
+        };
+        calls.length = 0;
+        const code = await runCli(
+          [
+            "--json",
+            "scan",
+            "--wait",
+            projectId,
+            sessionId,
+            `${origin}/app/home`,
+          ],
+          output,
+          connect,
+          {
+            pause: (milliseconds) => {
+              pauses.push(milliseconds);
+              return new Promise((resolve) =>
+                setTimeout(resolve, milliseconds),
+              );
+            },
+          },
+        );
+        return {
+          code,
+          stderr: output.stderr,
+          job: JSON.parse(output.stdout.join("\n")) as {
+            id: string;
+            state: string;
+          },
+        };
+      };
+
+      const followed = await scan();
+      expect(followed.stderr).toStrictEqual([]);
+      expect(followed.code).toBe(0);
+      expect(followed.job.state).toBe("completed");
+      // Followed by its events: no reading every interval. A step slower
+      // than 10 seconds may add a reading of the job, never a pause.
+      expect(calls.slice(0, 2)).toStrictEqual([
+        "GET /api/v1/events",
+        "POST /api/v1/scans",
+      ]);
+      expect(pauses).toStrictEqual([]);
+
+      cut = true;
+      const recovered = await scan();
+      expect(recovered.stderr).toStrictEqual([]);
+      expect(recovered.code).toBe(0);
+      expect(recovered.job.state).toBe("completed");
+      expect(calls.slice(0, 3)).toStrictEqual([
+        "GET /api/v1/events",
+        "POST /api/v1/scans",
+        `GET /api/v1/jobs/${recovered.job.id}`,
+      ]);
+      expect(pauses.length).toBeGreaterThan(0);
     } finally {
       site.closeAllConnections();
       await new Promise((resolve) => site.close(resolve));

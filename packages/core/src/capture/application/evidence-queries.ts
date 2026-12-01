@@ -88,6 +88,31 @@ export async function readEvidence(
   return { evidence, content: await ports.artifactStore.read(evidence.sha256) };
 }
 
+/**
+ * Deletes a snapshot with its evidence records and blueprint, then releases
+ * the content no other evidence refers to. `SnapshotNotFoundError` when
+ * there is none. Jobs whose result names the snapshot keep their record.
+ * Deleting is the person's act: callers must have their authority.
+ */
+export async function deleteSnapshot(
+  ports: {
+    readonly snapshotStore: SnapshotStore;
+    readonly artifactStore: ArtifactStore;
+  },
+  id: SnapshotId,
+): Promise<void> {
+  const digests = ports.snapshotStore.deleteSnapshot(id);
+
+  if (digests === undefined) {
+    throw new SnapshotNotFoundError();
+  }
+
+  const referenced = ports.snapshotStore.referencedDigests(digests);
+  await ports.artifactStore.release(digests, (sha256) =>
+    referenced.has(sha256),
+  );
+}
+
 /** A blueprint; `BlueprintNotFoundError` when there is none. */
 export function getBlueprint(
   ports: { readonly snapshotStore: SnapshotStore },

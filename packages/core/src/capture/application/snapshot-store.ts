@@ -36,4 +36,17 @@ export interface SnapshotStore {
   findBlueprint(id: BlueprintId): Blueprint | undefined;
   findBlueprintOfSnapshot(snapshotId: SnapshotId): Blueprint | undefined;
   findLatestBlueprint(projectId: ProjectId): Blueprint | undefined;
+  /**
+   * Deletes a snapshot with its evidence records and blueprint, together or
+   * not at all, and returns the digests its evidence referred to; `undefined`
+   * when there is no such snapshot.
+   */
+  deleteSnapshot(id: SnapshotId): readonly string[] | undefined;
+  /**
+   * The digests that evidence records refer to: all of them, or those among
+   * `among`. One read, whatever the number of digests.
+   */
+  referencedDigests(among?: readonly string[]): ReadonlySet<string>;
+  /** How many snapshots are stored, in every project. */
+  countSnapshots(): number;
 }

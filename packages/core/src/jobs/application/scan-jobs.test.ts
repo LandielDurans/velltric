@@ -241,7 +241,7 @@ class Timers {
   }
 }
 
-function setup() {
+function setup(jobEvents?: { publish(job: Job): void }) {
   const sessions = new Sessions();
   const jobStore = new Jobs();
   const timers = new Timers();
@@ -262,6 +262,7 @@ function setup() {
     clock: { now: () => (now += 1000) },
     timer: timers,
     sessions,
+    ...(jobEvents === undefined ? {} : { jobEvents }),
   });
   const submit = (
     sessionNumber = 1,
@@ -672,6 +673,47 @@ describe("ScanJobs cancellation", () => {
   });
 });
 
+describe("ScanJobs events", () => {
+  it("publishes every change it records, in order", async () => {
+    const published: Job[] = [];
+    const { submit, sessions, jobStore } = setup({
+      publish: (job) => published.push(job),
+    });
+
+    const job = await submit();
+    await settle();
+    sessions.navigations[0]?.resolve(loaded);
+    await settle();
+    sessions.captures[0]?.resolve(captured());
+    await settle();
+
+    expect(published).toStrictEqual(
+      jobStore.saved.filter((saved) => saved.id.equals(job.id)),
+    );
+    expect(published.map((item) => item.state)).toStrictEqual([
+      "queued",
+      "running",
+      "running",
+      "completed",
+    ]);
+  });
+
+  it("goes on when publishing fails", async () => {
+    const { submit, sessions, jobs } = setup({
+      publish: () => {
+        throw new Error("subscriber gone");
+      },
+    });
+
+    const job = await submit();
+    await settle();
+    sessions.navigations[0]?.reject(new NavigationFailedError());
+    await settle();
+
+    expect(jobs.get(job.id).state).toBe("failed");
+  });
+});
+
 describe("ScanJobs recovery and stop", () => {
   it("marks the jobs a previous process left unfinished as interrupted", () => {
     const { jobs, jobStore } = setup();
@@ -708,6 +750,36 @@ describe("ScanJobs recovery and stop", () => {
     expect(job.state).toBe("interrupted");
     expect(jobs.get(job.id).state).toBe("interrupted");
     expect(sessions.calls).toStrictEqual([]);
+  });
+
+  it("says whether a project has a job queued or running", async () => {
+    const { submit, jobs, sessions } = setup();
+
+    expect(jobs.hasUnfinished(projectA)).toBe(false);
+    await submit(1);
+    await submit(1);
+    await settle();
+    expect(jobs.hasUnfinished(projectA)).toBe(true);
+    expect(jobs.hasUnfinished(projectB)).toBe(false);
+
+    sessions.navigations[0]?.reject(new NavigationFailedError());
+    await settle();
+    sessions.navigations[1]?.reject(new NavigationFailedError());
+    await settle();
+    expect(jobs.hasUnfinished(projectA)).toBe(false);
+  });
+
+  it("counts a waiting job of a project whose running job has already timed out", async () => {
+    const { submit, jobs, timers } = setup();
+    await submit(1);
+    await submit(1);
+    await settle();
+
+    // The first job is finished but its step still runs; the second waits.
+    timers.started[0]?.fire();
+    await settle();
+
+    expect(jobs.hasUnfinished(projectA)).toBe(true);
   });
 
   it("lists a project's jobs newest first and refuses an unknown project", async () => {

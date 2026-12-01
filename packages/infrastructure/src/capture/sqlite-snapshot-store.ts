@@ -56,9 +56,33 @@ export class SqliteSnapshotStore implements SnapshotStore {
   readonly #findBlueprint: Database.Statement<[string]>;
   readonly #findBlueprintOfSnapshot: Database.Statement<[string]>;
   readonly #findLatestBlueprint: Database.Statement<[string]>;
+  readonly #snapshotDigests: Database.Statement<[string]>;
+  readonly #deleteBlueprintOf: Database.Statement<[string]>;
+  readonly #deleteEvidenceOf: Database.Statement<[string]>;
+  readonly #deleteSnapshot: Database.Statement<[string]>;
+  readonly #allDigests: Database.Statement<[]>;
+  readonly #digestsAmong: Database.Statement<[string]>;
+  readonly #countSnapshots: Database.Statement<[]>;
 
   constructor(database: Database.Database) {
     this.#database = database;
+    this.#snapshotDigests = database.prepare(
+      "SELECT DISTINCT sha256 FROM evidence WHERE snapshot_id = ?",
+    );
+    this.#deleteBlueprintOf = database.prepare(
+      "DELETE FROM blueprints WHERE snapshot_id = ?",
+    );
+    this.#deleteEvidenceOf = database.prepare(
+      "DELETE FROM evidence WHERE snapshot_id = ?",
+    );
+    this.#deleteSnapshot = database.prepare(
+      "DELETE FROM snapshots WHERE id = ?",
+    );
+    this.#allDigests = database.prepare("SELECT DISTINCT sha256 FROM evidence");
+    this.#digestsAmong = database.prepare(
+      "SELECT DISTINCT sha256 FROM evidence WHERE sha256 IN (SELECT value FROM json_each(?))",
+    );
+    this.#countSnapshots = database.prepare("SELECT count(*) FROM snapshots");
     this.#insertSnapshot = database.prepare(
       `INSERT INTO snapshots (${snapshotColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     );
@@ -210,6 +234,35 @@ export class SqliteSnapshotStore implements SnapshotStore {
   findLatestBlueprint(projectId: ProjectId): Blueprint | undefined {
     const row: unknown = this.#findLatestBlueprint.get(projectId.value);
     return row === undefined ? undefined : blueprintFromRow(row);
+  }
+
+  deleteSnapshot(id: SnapshotId): readonly string[] | undefined {
+    return this.#database.transaction(() => {
+      const digests = this.#snapshotDigests
+        .pluck()
+        .all(id.value)
+        .filter((digest): digest is string => typeof digest === "string");
+      this.#deleteBlueprintOf.run(id.value);
+      this.#deleteEvidenceOf.run(id.value);
+      return this.#deleteSnapshot.run(id.value).changes === 1
+        ? digests
+        : undefined;
+    })();
+  }
+
+  referencedDigests(among?: readonly string[]): ReadonlySet<string> {
+    const rows =
+      among === undefined
+        ? this.#allDigests.pluck().all()
+        : this.#digestsAmong.pluck().all(JSON.stringify(among));
+    return new Set(
+      rows.filter((digest): digest is string => typeof digest === "string"),
+    );
+  }
+
+  countSnapshots(): number {
+    const count: unknown = this.#countSnapshots.pluck().get();
+    return typeof count === "number" ? count : 0;
   }
 }
 
