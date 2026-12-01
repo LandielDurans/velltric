@@ -589,6 +589,37 @@ describe("VelltricClient", () => {
     );
   });
 
+  it("deletes projects and snapshots with encoded identifiers, expecting 204", async () => {
+    const project = await serve(204, "");
+    await project.client.deleteProject("p/1");
+    expect(project.requests[0]).toMatchObject({
+      method: "DELETE",
+      url: "/api/v1/projects/p%2F1",
+    });
+
+    const snapshot = await serve(204, "");
+    await snapshot.client.deleteSnapshot("s/1");
+    expect(snapshot.requests[0]).toMatchObject({
+      method: "DELETE",
+      url: "/api/v1/snapshots/s%2F1",
+    });
+
+    const inUse = await serve(
+      409,
+      JSON.stringify({
+        error: { code: "project_in_use", message: "In use." },
+      }),
+    );
+    expect(await failureOf(inUse.client.deleteProject("p"))).toHaveProperty(
+      "code",
+      "project_in_use",
+    );
+    const answered = await serve(200, JSON.stringify({ deleted: true }));
+    expect(await failureOf(answered.client.deleteSnapshot("s"))).toBeInstanceOf(
+      InvalidResponseError,
+    );
+  });
+
   it("refuses a revocation answered with anything but 204", async () => {
     const { client } = await serve(200, JSON.stringify({ revoked: true }));
 

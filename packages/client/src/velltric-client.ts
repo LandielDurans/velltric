@@ -175,6 +175,27 @@ export class VelltricClient {
     );
   }
 
+  /**
+   * Deletes a project and everything stored for it. Needs the admin token:
+   * deleting is the person's act.
+   */
+  deleteProject(projectId: string): Promise<void> {
+    return this.#request(
+      "DELETE",
+      `/projects/${encodeURIComponent(projectId)}`,
+      noContent,
+    );
+  }
+
+  /** Deletes a snapshot with its evidence and blueprint. Needs the admin token. */
+  deleteSnapshot(snapshotId: string): Promise<void> {
+    return this.#request(
+      "DELETE",
+      `/snapshots/${encodeURIComponent(snapshotId)}`,
+      noContent,
+    );
+  }
+
   /** Asks whether navigating to `url` is within the project's scope. */
   checkScope(projectId: string, url: string): Promise<ScopeDecisionBody> {
     return this.#request(
