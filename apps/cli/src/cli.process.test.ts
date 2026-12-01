@@ -13,13 +13,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { VelltricApiError } from "@velltric/client";
+import { VelltricApiError, VelltricClient } from "@velltric/client";
 import {
   connectToLocalDaemon,
   connectToLocalDaemonAsAdmin,
 } from "@velltric/client/node";
 import { daemonAdminStateSchema, daemonStateSchema } from "@velltric/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { runCli } from "./program.js";
 
 // Both entry points are built before tests by `pnpm run check`.
 const cliEntry = fileURLToPath(new URL("../dist/main.js", import.meta.url));
@@ -620,6 +622,154 @@ describe("velltric command against a real daemon", () => {
       for (const result of [inside, outside, redirected]) {
         expect(result.stdout + result.stderr).not.toContain("secret");
       }
+    } finally {
+      site.closeAllConnections();
+      await new Promise((resolve) => site.close(resolve));
+    }
+  }, 90_000);
+
+  it("waits for a scan by its events, and by reading the job once the stream is cut", async () => {
+    const dataDirectory = join(root, "data");
+    const token = await startDaemon(dataDirectory);
+    const { port: daemonPort } = daemonStateSchema.parse(
+      JSON.parse(readFileSync(join(dataDirectory, "daemon.json"), "utf8")),
+    );
+    const site = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/html" });
+      response.end("<title>App home</title><h1>Welcome</h1>");
+    });
+    await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = site.address() as AddressInfo;
+      const origin = `http://127.0.0.1:${String(port)}`;
+      const admin = await connectToLocalDaemonAsAdmin({ dataDirectory });
+      const projectId = (await admin.client.createProject("Events")).id;
+      await admin.client.grantScope(projectId, {
+        origin,
+        pathPrefix: "/app",
+        allowPrivateNetwork: true,
+      });
+      const sessionId = (await admin.client.openSession(projectId)).id;
+
+      // The CLI runs in this process, through a fetch that records each
+      // request and, when `cut`, breaks the event stream after its first
+      // event.
+      const calls: string[] = [];
+      let cut = false;
+      const recorded: typeof fetch = async (input, init) => {
+        const url = new URL(
+          input instanceof Request ? input.url : String(input),
+        );
+        calls.push(`${init?.method ?? "GET"} ${url.pathname}`);
+        const response = await fetch(input, init);
+        if (
+          !cut ||
+          !url.pathname.endsWith("/events") ||
+          response.body === null
+        ) {
+          return response;
+        }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        const broken = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            const chunk = (await reader.read()) as {
+              done: boolean;
+              value?: Uint8Array;
+            };
+            if (chunk.done || chunk.value === undefined) {
+              controller.close();
+              return;
+            }
+            controller.enqueue(chunk.value);
+            if (decoder.decode(chunk.value).includes("event: job")) {
+              await reader.cancel();
+              controller.error(new Error("connection reset"));
+            }
+          },
+        });
+        return new Response(broken, {
+          status: response.status,
+          headers: response.headers,
+        });
+      };
+      const connect = () =>
+        Promise.resolve({
+          client: new VelltricClient({
+            baseUrl: `http://127.0.0.1:${String(daemonPort)}/api/v1`,
+            token,
+            fetch: recorded,
+          }),
+          dataDirectory,
+          port: daemonPort,
+          instanceId: "local",
+        });
+      const pauses: number[] = [];
+      const scan = async () => {
+        const output = {
+          stdout: [] as string[],
+          stderr: [] as string[],
+          out(line: string) {
+            this.stdout.push(line);
+          },
+          error(line: string) {
+            this.stderr.push(line);
+          },
+        };
+        calls.length = 0;
+        const code = await runCli(
+          [
+            "--json",
+            "scan",
+            "--wait",
+            projectId,
+            sessionId,
+            `${origin}/app/home`,
+          ],
+          output,
+          connect,
+          {
+            pause: (milliseconds) => {
+              pauses.push(milliseconds);
+              return new Promise((resolve) =>
+                setTimeout(resolve, milliseconds),
+              );
+            },
+          },
+        );
+        return {
+          code,
+          stderr: output.stderr,
+          job: JSON.parse(output.stdout.join("\n")) as {
+            id: string;
+            state: string;
+          },
+        };
+      };
+
+      const followed = await scan();
+      expect(followed.stderr).toStrictEqual([]);
+      expect(followed.code).toBe(0);
+      expect(followed.job.state).toBe("completed");
+      // Followed by its events: no reading every interval. A step slower
+      // than 10 seconds may add a reading of the job, never a pause.
+      expect(calls.slice(0, 2)).toStrictEqual([
+        "GET /api/v1/events",
+        "POST /api/v1/scans",
+      ]);
+      expect(pauses).toStrictEqual([]);
+
+      cut = true;
+      const recovered = await scan();
+      expect(recovered.stderr).toStrictEqual([]);
+      expect(recovered.code).toBe(0);
+      expect(recovered.job.state).toBe("completed");
+      expect(calls.slice(0, 3)).toStrictEqual([
+        "GET /api/v1/events",
+        "POST /api/v1/scans",
+        `GET /api/v1/jobs/${recovered.job.id}`,
+      ]);
+      expect(pauses.length).toBeGreaterThan(0);
     } finally {
       site.closeAllConnections();
       await new Promise((resolve) => site.close(resolve));
