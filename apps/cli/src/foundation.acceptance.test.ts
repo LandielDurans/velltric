@@ -107,7 +107,18 @@ async function connectAdapter(dataDirectory: string) {
     { stdio: ["pipe", "pipe", "ignore"] },
   );
   processes.push(adapter);
-  const waiting = new Map<number, (message: unknown) => void>();
+  const waiting = new Map<
+    number,
+    { resolve: (message: unknown) => void; reject: (error: Error) => void }
+  >();
+  // A crashed adapter fails every pending request at once, not at the
+  // test's timeout.
+  adapter.once("exit", (code) => {
+    for (const pending of waiting.values()) {
+      pending.reject(new Error(`The MCP adapter exited with ${String(code)}.`));
+    }
+    waiting.clear();
+  });
   let buffered = "";
   adapter.stdout.setEncoding("utf8").on("data", (chunk: string) => {
     buffered += chunk;
@@ -115,10 +126,33 @@ async function connectAdapter(dataDirectory: string) {
     while (newline !== -1) {
       const line = buffered.slice(0, newline);
       buffered = buffered.slice(newline + 1);
-      const message = JSON.parse(line) as { id?: number };
-      if (message.id !== undefined) {
-        waiting.get(message.id)?.(message);
+      let message: { id?: number; error?: unknown };
+      try {
+        message = JSON.parse(line) as { id?: number; error?: unknown };
+      } catch {
+        // Only protocol messages may reach stdout; anything else fails the
+        // requests waiting for an answer.
+        for (const pending of waiting.values()) {
+          pending.reject(
+            new Error("The MCP adapter wrote a line that is not JSON."),
+          );
+        }
+        waiting.clear();
+        return;
+      }
+      const pending =
+        message.id === undefined ? undefined : waiting.get(message.id);
+      if (message.id !== undefined && pending !== undefined) {
         waiting.delete(message.id);
+        if (message.error === undefined) {
+          pending.resolve(message);
+        } else {
+          pending.reject(
+            new Error(
+              `The MCP adapter answered an error: ${JSON.stringify(message.error)}`,
+            ),
+          );
+        }
       }
       newline = buffered.indexOf("\n");
     }
@@ -127,7 +161,17 @@ async function connectAdapter(dataDirectory: string) {
   const request = (method: string, params: unknown): Promise<unknown> => {
     const id = nextId;
     nextId += 1;
-    const answered = new Promise((resolve) => waiting.set(id, resolve));
+    const answered = new Promise((resolve, reject) => {
+      waiting.set(id, { resolve, reject });
+      // Each request answers within seconds; one that does not fails here.
+      setTimeout(() => {
+        if (waiting.delete(id)) {
+          reject(
+            new Error(`The MCP adapter did not answer ${method} in time.`),
+          );
+        }
+      }, 30_000).unref();
+    });
     adapter.stdin.write(
       `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`,
     );

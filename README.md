@@ -39,13 +39,22 @@ The Foundation observes one page of an application you are authorized to observe
    node apps/cli/dist/main.js scope grant --path-prefix /app <projectId> https://app.example
    ```
 
+   A development server on your machine, such as `http://localhost:3000`, is a private destination: grant it with `--allow-private-network`.
+
 4. Register the MCP adapter in your agent's host, as `apps/mcp/README.md` shows. An agent then uses, in order:
    1. `velltric_status`, to learn what the service can do and its limits;
-   2. `velltric_session_open`;
-   3. `velltric_scan` with the session and a URL in the scope, followed with `velltric_job_get` until the job ends;
-   4. `velltric_blueprint_get`, and `velltric_evidence_get` for the screenshot, HTML or CSS.
+   2. `velltric_project_list` or `velltric_project_get`, to find the project, and optionally `velltric_reference_add`, so blueprints name the application they observe;
+   3. `velltric_session_open` with the project;
+   4. `velltric_scan` with the project, the session and a URL in the scope, followed with `velltric_job_get` until the job ends;
+   5. `velltric_blueprint_get`, and `velltric_evidence_get` for the screenshot, HTML or CSS.
 
-   The same steps are available from the command line: `velltric session open`, `velltric scan --wait`, `velltric blueprint get`.
+   The same steps are available from the command line:
+
+   ```sh
+   node apps/cli/dist/main.js session open <projectId>
+   node apps/cli/dist/main.js scan --wait <projectId> <sessionId> https://app.example/app/home
+   node apps/cli/dist/main.js blueprint get <projectId>
+   ```
 
 What the Foundation does not do:
 

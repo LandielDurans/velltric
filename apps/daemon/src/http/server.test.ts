@@ -329,7 +329,7 @@ describe("health", () => {
 });
 
 describe("service status", () => {
-  it("answers what the service can do and its limits, with the ordinary token only", async () => {
+  it("answers what the service can do and its limits, to a token holder only", async () => {
     const server = serverWith();
 
     const status = await server.inject({
@@ -339,6 +339,10 @@ describe("service status", () => {
     const anonymous = await server.inject({
       url: "/api/v1/service/status",
       headers: { host },
+    });
+    const asPerson = await server.inject({
+      url: "/api/v1/service/status",
+      headers: asAdmin,
     });
 
     expect(status.statusCode).toBe(200);
@@ -368,6 +372,8 @@ describe("service status", () => {
     expect(status.body).not.toContain(token);
     expect(status.body).not.toContain(adminToken);
     expect(anonymous.statusCode).toBe(401);
+    // Like every protected route, it also takes the admin token.
+    expect(asPerson.json()).toStrictEqual(status.json());
   });
 });
 

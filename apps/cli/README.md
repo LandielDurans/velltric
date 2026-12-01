@@ -45,6 +45,8 @@ Global options:
 - `--json` prints exactly the API response body. Every JSON output escapes DEL, C1 control characters, bidirectional formatting characters and line separators as `\uXXXX`, besides what JSON escapes, so page text cannot drive or reorder the terminal.
 - `blueprint get` prints JSON either way, indented by default and compact with `--json`: a blueprint's titles, headings and paths are untrusted page data.
 
+`status` reads the service status, which takes the daemon's token: unlike the daemon's token-free health check, it fails with 5 when the recorded token is not the running daemon's.
+
 ## Scans
 
 `scan --wait` reads the job every half second, then prints it. It exits with 0 when the job ended `completed` or `partial`, and with 5 when it `failed`, was `cancelled` or was `interrupted`, with the job's error code on standard error. After an hour, enough for a full queue on one session, it prints the job as it is and exits with 1. Without `--wait`, follow the job with `job get`.
