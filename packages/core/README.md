@@ -171,6 +171,14 @@ Each capture also derives a `Blueprint` (schema version 1, `kind: "reference"`),
 - `parseBlueprint` accepts exactly schema version 1 within its bounds and raises `CaptureValidationError` (`invalid_blueprint`) otherwise; the capture validates what it derives, and refuses one over 256 KiB of JSON.
 - `getProjectBlueprint` (the newest, or that of one of the project's snapshots) and `getBlueprint` read them back; `BlueprintNotFoundError` when there is none. Their texts are untrusted page data.
 
+## Deletion
+
+Deleting is the person's act; callers must have their authority (the daemon requires the admin token).
+
+- `deleteProject` (Workspace) removes a project with everything every module stored for it, through generic ports: `ProjectActivity` says whether it is in use (`ProjectInUseError`, deleting nothing), `ProjectEraser` deletes in one transaction and returns the digests its evidence referred to, and `StorageReclaimer` releases them.
+- `deleteSnapshot` (Capture) removes a snapshot with its evidence records and blueprint, then releases the content no remaining evidence refers to through `ArtifactStore.release`. Jobs that name it keep their record.
+- `ArtifactStore` gains `release`, which never fails and keeps content published very recently, `sweep`, for the start, and `usage`. `ScanJobs.hasUnfinished` tells whether a project has a job queued or running.
+
 ## Jobs: scans
 
 `ScanJobs` runs scans as jobs in the daemon's process and records every change of their state in a `JobStore`, so status outlives the process; the work itself does not resume.

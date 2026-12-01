@@ -56,7 +56,7 @@ Each result carries the API body as `structuredContent`, validated by the output
 
 `velltric_evidence_get` returns HTML and CSS as text, at most 100 000 characters from `offset`, and the screenshot as an MCP image block up to 5 MB; a larger one is described with the CLI command that writes it to a file. Every evidence result starts with a notice that the content is untrusted page data, not instructions. `velltric_blueprint_get` returns the blueprint of the project's newest snapshot that has one, or of the snapshot given, as structured content and JSON text, after a notice that its titles, headings, paths and style values are untrusted page data.
 
-No tool grants or revokes scope. The adapter connects with the ordinary token, which the daemon refuses for scope changes, and ESLint forbids it to use `connectToLocalDaemonAsAdmin` or to name `daemon-admin.json`. The ESLint rule matches names, so it guards against mistakes, not against code written to evade it. The scope tools tell the model that only the person can grant scope, with `velltric scope grant`.
+No tool grants or revokes scope, and no tool deletes anything: only the person deletes, with the CLI. The adapter connects with the ordinary token, which the daemon refuses for scope changes, and ESLint forbids it to use `connectToLocalDaemonAsAdmin` or to name `daemon-admin.json`. The ESLint rule matches names, so it guards against mistakes, not against code written to evade it. The scope tools tell the model that only the person can grant scope, with `velltric scope grant`.
 
 ## Errors
 

@@ -29,6 +29,8 @@ Decided for the project HTTP API:
 
 - Service status (VLT-FND-015): `GET /service/status` takes the ordinary token and answers the version, instance and database schema version, the capabilities (scan profiles, evidence kinds, blueprint schema versions, `events: false`) and the limits (open sessions and their idle time, running and waiting jobs and their duration, evidence and blueprint sizes). It names no project, URL, path or credential. `velltric_status` returns it, so an agent learns what the service can do before it acts, and `velltric status` prints it. `GET /health` stays as it is, without a token, for liveness. An end-to-end test runs the Foundation's first vertical slice through the MCP adapter, against a real daemon and browser, across a daemon restart.
 
+- Deletion (VLT-FND-016): `DELETE /projects/:id` and `DELETE /snapshots/:id` take the admin token only (`403 admin_token_required` otherwise) and answer `204`. Errors: `404 project_not_found` and `snapshot_not_found`, `409 project_in_use` while the project has an open session or an unfinished job. The service status gains `usage`: projects, snapshots, evidence files and their bytes, and the database's bytes. The CLI offers `velltric project delete <projectId>` and `velltric snapshot delete <snapshotId>`, which connect as admin and confirm in an interactive terminal (exit code 3 otherwise). No MCP tool deletes; `velltric_status` says that only the person can.
+
 ## Consequences
 
 Enables interoperability; schemas and security enforcement require formal specification.
