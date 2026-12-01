@@ -129,6 +129,128 @@ const grantBody = {
 const refuseOrdinary = () =>
   Promise.reject(new Error("The ordinary connection must not be used."));
 
+describe("velltric project delete and snapshot delete", () => {
+  const snapshot = {
+    id: "01890000-0000-7000-a000-000000000001",
+    projectId: project.id,
+    url: "https://app.example/app",
+    viewport: { width: 1280, height: 800 },
+    capturedAt: "2026-11-29T12:00:00.000Z",
+    complete: true,
+    limitations: [],
+    evidence: [],
+  };
+
+  /** The person's admin connection, answering what a deletion reads first. */
+  function admin(calls: string[]) {
+    return connectionWith((method, url) => {
+      calls.push(
+        `${method} ${url.replace("http://127.0.0.1:43210/api/v1", "")}`,
+      );
+      if (method === "DELETE") {
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      if (url.endsWith("/references")) return json(200, { references: [] });
+      if (url.endsWith("/scope/grants"))
+        return json(200, { grants: [grantBody] });
+      if (url.endsWith("/snapshots"))
+        return json(200, { snapshots: [snapshot] });
+      if (url.endsWith("/jobs")) return json(200, { jobs: [] });
+      if (url.includes("/snapshots/")) return json(200, snapshot);
+      return json(200, project);
+    });
+  }
+
+  it("deletes a project after its name is typed, showing what goes with it", async () => {
+    const output = recorder();
+    const calls: string[] = [];
+    const person = terminal(true, "  DEMO ");
+
+    const code = await runCli(
+      ["project", "delete", project.id],
+      output,
+      refuseOrdinary,
+      { connectAsAdmin: admin(calls), terminal: person },
+    );
+
+    expect(code).toBe(exitCodes.success);
+    expect(output.stderr).toStrictEqual([
+      `The project Demo (${project.id}) will be deleted, with:`,
+      "  0 references",
+      "  1 scope grants",
+      "  1 snapshots, with their evidence and blueprints",
+      "  0 jobs",
+      "This cannot be undone.",
+    ]);
+    expect(person.questions).toStrictEqual([
+      "Type the project name to confirm: ",
+    ]);
+    expect(calls.at(-1)).toBe(`DELETE /projects/${project.id}`);
+    expect(output.stdout).toStrictEqual([`Deleted project ${project.id}.`]);
+  });
+
+  it("deletes a snapshot after its identifier is typed", async () => {
+    const output = recorder();
+    const calls: string[] = [];
+
+    const code = await runCli(
+      ["snapshot", "delete", snapshot.id],
+      output,
+      refuseOrdinary,
+      { connectAsAdmin: admin(calls), terminal: terminal(true, snapshot.id) },
+    );
+
+    expect(code).toBe(exitCodes.success);
+    expect(calls).toStrictEqual([
+      `GET /snapshots/${snapshot.id}`,
+      `DELETE /snapshots/${snapshot.id}`,
+    ]);
+    expect(output.stderr[0]).toBe(
+      "This snapshot will be deleted, with its evidence and blueprint:",
+    );
+    expect(output.stdout).toStrictEqual([`Deleted snapshot ${snapshot.id}.`]);
+  });
+
+  it.each([
+    [
+      "project",
+      project.id,
+      "without an interactive terminal",
+      terminal(false, "Demo"),
+    ],
+    [
+      "project",
+      project.id,
+      "when another name is typed",
+      terminal(true, "yes"),
+    ],
+    [
+      "snapshot",
+      snapshot.id,
+      "without an interactive terminal",
+      terminal(false, snapshot.id),
+    ],
+    [
+      "snapshot",
+      snapshot.id,
+      "when another identifier is typed",
+      terminal(true, "yes"),
+    ],
+  ])("deletes no %s %s %s", async (kind, id, _description, person) => {
+    const output = recorder();
+    const calls: string[] = [];
+
+    const code = await runCli([kind, "delete", id], output, refuseOrdinary, {
+      connectAsAdmin: admin(calls),
+      terminal: person,
+    });
+
+    expect(code).toBe(exitCodes.notConfirmed);
+    expect(calls.filter((call) => call.startsWith("DELETE"))).toStrictEqual([]);
+    expect(output.stderr.at(-1)).toMatch(/nothing was changed\.$/);
+  });
+});
+
 describe("velltric scope", () => {
   it("grants with the admin connection after the host name is typed", async () => {
     const output = recorder();

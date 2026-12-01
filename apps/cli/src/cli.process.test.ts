@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -82,6 +83,31 @@ function velltric(
   });
 }
 
+/**
+ * Starts a daemon when `spawnIt`, then reads the token the data directory
+ * records, after a short wait when there is none yet.
+ */
+async function startDaemonOnce(
+  dataDirectory: string,
+  spawnIt: boolean,
+): Promise<string> {
+  if (spawnIt) {
+    daemons.push(
+      spawn(process.execPath, [daemonEntry, "--data-dir", dataDirectory], {
+        stdio: "ignore",
+      }),
+    );
+  }
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  try {
+    return daemonStateSchema.parse(
+      JSON.parse(readFileSync(join(dataDirectory, "daemon.json"), "utf8")),
+    ).token;
+  } catch {
+    return "";
+  }
+}
+
 async function startDaemon(dataDirectory: string): Promise<string> {
   const daemon = spawn(
     process.execPath,
@@ -105,7 +131,102 @@ async function startDaemon(dataDirectory: string): Promise<string> {
   throw new Error("The daemon did not start in time.");
 }
 
+/** The evidence files stored in a data directory. */
+function artifactFiles(dataDirectory: string): string[] {
+  const root = join(dataDirectory, "artifacts", "sha256");
+  return readdirSync(root).flatMap((shard) =>
+    readdirSync(join(root, shard)).filter((name) => !name.startsWith(".")),
+  );
+}
+
 describe("velltric command against a real daemon", () => {
+  it("deletes a snapshot as the person, and its files go at the next start", async () => {
+    const dataDirectory = join(root, "data");
+    const firstToken = await startDaemon(dataDirectory);
+    const site = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/html" });
+      response.end("<h1>Deleted soon</h1>");
+    });
+    await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
+    try {
+      const origin = `http://127.0.0.1:${String((site.address() as AddressInfo).port)}`;
+      const projectId = (
+        JSON.parse(
+          (await velltric(dataDirectory, "--json", "project", "create", "Temp"))
+            .stdout,
+        ) as { id: string }
+      ).id;
+      const admin = await connectToLocalDaemonAsAdmin({ dataDirectory });
+      await admin.client.grantScope(projectId, {
+        origin,
+        pathPrefix: "/app",
+        allowPrivateNetwork: true,
+      });
+      const sessionId = (
+        JSON.parse(
+          (
+            await velltric(
+              dataDirectory,
+              "--json",
+              "session",
+              "open",
+              projectId,
+            )
+          ).stdout,
+        ) as { id: string }
+      ).id;
+      await velltric(
+        dataDirectory,
+        "session",
+        "navigate",
+        sessionId,
+        `${origin}/app/`,
+      );
+      const snapshotId = (
+        JSON.parse(
+          (await velltric(dataDirectory, "--json", "capture", sessionId))
+            .stdout,
+        ) as { id: string }
+      ).id;
+      expect(artifactFiles(dataDirectory)).toHaveLength(3);
+
+      // The CLI asks a person to confirm in a terminal; here the person's
+      // admin connection deletes directly.
+      await admin.client.deleteSnapshot(snapshotId);
+      const gone = await velltric(dataDirectory, "snapshot", "get", snapshotId);
+
+      expect(gone.code).toBe(5);
+      expect(gone.stderr).toContain("snapshot_not_found");
+      // Just published, the files are kept in case a capture refers to them.
+      expect(artifactFiles(dataDirectory)).toHaveLength(3);
+
+      const [daemon] = daemons;
+      if (daemon !== undefined) {
+        const exited = new Promise((resolve) => daemon.once("exit", resolve));
+        daemon.kill();
+        await exited;
+      }
+      // Wait for the new daemon's own state, not a file the old one left.
+      let token = firstToken;
+      for (
+        let attempt = 0;
+        attempt < 100 && (token === firstToken || token === "");
+        attempt += 1
+      ) {
+        token = await startDaemonOnce(dataDirectory, attempt === 0);
+      }
+
+      expect(artifactFiles(dataDirectory)).toStrictEqual([]);
+      const status = JSON.parse(
+        (await velltric(dataDirectory, "--json", "status")).stdout,
+      ) as { usage: { snapshots: number; artifactFiles: number } };
+      expect(status.usage).toMatchObject({ snapshots: 0, artifactFiles: 0 });
+    } finally {
+      site.closeAllConnections();
+      await new Promise((resolve) => site.close(resolve));
+    }
+  }, 90_000);
+
   it("runs every command in human and JSON output", async () => {
     const dataDirectory = join(root, "data");
     const token = await startDaemon(dataDirectory);
