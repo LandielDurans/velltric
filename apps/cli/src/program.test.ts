@@ -860,6 +860,37 @@ describe("velltric scan and job", () => {
     );
   });
 
+  it("reads the job when an open stream sends nothing for a while", async () => {
+    const output = recorder();
+    const calls: string[] = [];
+    const pauses: number[] = [];
+
+    const code = await runCli(
+      ["scan", "--wait", project.id, job.sessionId, "https://app.example/app"],
+      output,
+      scripted([partial], calls, streaming(calls, [])),
+      {
+        pause: (milliseconds) => {
+          pauses.push(milliseconds);
+          return Promise.resolve();
+        },
+        quiet: 20,
+      },
+    );
+
+    expect(code).toBe(exitCodes.success);
+    // The stream still works: the job is read once, without a pause.
+    expect(pauses).toStrictEqual([]);
+    expect(calls).toStrictEqual([
+      eventsUrl,
+      "POST http://127.0.0.1:43210/api/v1/scans",
+      `GET http://127.0.0.1:43210/api/v1/jobs/${job.id}`,
+    ]);
+    expect(output.stdout[0]).toBe(
+      `${job.id}  partial (capturing)  https://app.example/app`,
+    );
+  });
+
   it("reads the job when the event stream is cut before it ended", async () => {
     const output = recorder();
     const calls: string[] = [];

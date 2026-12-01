@@ -46,6 +46,8 @@ export interface PersonalAccess {
   readonly terminal?: Terminal;
   /** Waits between two readings of a job. */
   readonly pause?: (milliseconds: number) => Promise<void>;
+  /** How long `scan --wait` waits for an event before reading the job. */
+  readonly quiet?: number;
 }
 
 /**
@@ -71,6 +73,7 @@ async function waitForJob(
   submitted: JobBody,
   watch: JobWatch | undefined,
   pause: (milliseconds: number) => Promise<void>,
+  quiet: number,
 ): Promise<JobBody> {
   let job = submitted;
   const started = Date.now();
@@ -83,7 +86,7 @@ async function waitForJob(
         job = seen;
         continue;
       }
-      if (!(await watch.changed(version, Math.min(jobPolling.quiet, left())))) {
+      if (!(await watch.changed(version, Math.min(quiet, left())))) {
         job = await client.getJob(job.id);
       }
     } else {
@@ -691,7 +694,13 @@ export async function runCli(
             : undefined;
           job = await client.scan({ projectId, sessionId, url });
           if (wait) {
-            job = await waitForJob(client, job, watch, pause);
+            job = await waitForJob(
+              client,
+              job,
+              watch,
+              pause,
+              personal.quiet ?? jobPolling.quiet,
+            );
           }
         } finally {
           stream.abort();
