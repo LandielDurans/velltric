@@ -31,6 +31,7 @@ Wire contracts shared by the Velltric daemon and its clients, defined with Zod.
 | `scanRequest`                       | Body of `POST /api/v1/scans`: `{ projectId, sessionId, url, profile? }`                                                                                         |
 | `jobBody`                           | A job: `{ id, projectId, sessionId, kind, profile, state, stage, targetUrl, createdAt, startedAt, finishedAt, result, error, limitations }`; never page content |
 | `jobListBody`                       | Response of `GET /api/v1/projects/:id/jobs`: `{ jobs }`                                                                                                         |
+| `eventsQuery`                       | Query of `GET /api/v1/events`: `{ projectId }`; each event's data is a `jobBody`                                                                                |
 | `jobState`, `jobErrorCode`          | The states of a job and the codes of a failed one                                                                                                               |
 | `scopeDecisionBody`                 | Its response: `{ allowed: true, reason: "granted", addresses }` or `{ allowed: false, reason }`                                                                 |
 | `scopeDenialReason`                 | The reasons of a denied decision                                                                                                                                |

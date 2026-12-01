@@ -33,7 +33,7 @@ The package declares a `velltric` binary for a future installation. The packages
 | `velltric snapshot list <projectId>`                                                           | Lists the newest snapshots as `<id> <time> <url> complete                                                 | partial` |
 | `velltric snapshot get <snapshotId>`                                                           | Shows a snapshot, its evidence and its limitations                                                        |
 | `velltric evidence get <evidenceId> --output <file>`                                           | Writes the sanitized content to a new file; it never prints it and never replaces a file                  |
-| `velltric blueprint get <projectId> [--snapshot <id>]`                                         | Prints the project's newest blueprint, or that of the snapshot, as JSON                                   |
+| `velltric blueprint get <projectId> [--snapshot <id>] [--markdown]`                            | Prints the project's newest blueprint, or that of the snapshot, as JSON or Markdown                       |
 | `velltric scan <projectId> <sessionId> <url> [--wait]`                                         | Starts a scan and prints the queued job; with `--wait`, waits until it ends                               |
 | `velltric job get <jobId>`                                                                     | Shows a job: its state, stage, result or error                                                            |
 | `velltric job cancel <jobId>`                                                                  | Cancels a queued job, or stops a running one before its next step                                         |
@@ -45,7 +45,7 @@ Global options:
 
 - `--data-dir <path>` selects the data directory, with the same rules as the daemon (then `VELLTRIC_DATA_DIR`, then the platform default).
 - `--json` prints exactly the API response body. Every JSON output escapes DEL, C1 control characters, bidirectional formatting characters and line separators as `\uXXXX`, besides what JSON escapes, so page text cannot drive or reorder the terminal.
-- `blueprint get` prints JSON either way, indented by default and compact with `--json`: a blueprint's titles, headings and paths are untrusted page data.
+- `blueprint get` prints JSON either way, indented by default and compact with `--json`: a blueprint's titles, headings and paths are untrusted page data. With `--markdown` it prints the daemon's Markdown summary instead, whose page texts are escaped for Markdown, with control and direction characters also escaped for the terminal; it cannot be combined with `--json`.
 
 `status` reads the service status, which takes the daemon's token: unlike the daemon's token-free health check, it fails with 5 when the recorded token is not the running daemon's.
 
@@ -55,7 +55,7 @@ Global options:
 
 ## Scans
 
-`scan --wait` reads the job every half second, then prints it. It exits with 0 when the job ended `completed` or `partial`, and with 5 when it `failed`, was `cancelled` or was `interrupted`, with the job's error code on standard error. After an hour, enough for a full queue on one session, it prints the job as it is and exits with 1. Without `--wait`, follow the job with `job get`.
+`scan --wait` opens the project's event stream before submitting the scan and follows the job by its events; it reads the job when no event came for 10 seconds, and every half second once the stream fails, ends or does not open within 5 seconds, so its result never depends on events. Then it prints the job. It exits with 0 when the job ended `completed` or `partial`, and with 5 when it `failed`, was `cancelled` or was `interrupted`, with the job's error code on standard error. After an hour, enough for a full queue on one session, it prints the job as it is and exits with 1. Without `--wait`, follow the job with `job get`.
 
 ## Granting scope
 

@@ -34,16 +34,21 @@ const project = await client.createProject("Checkout redesign");
 | `capture(sessionId)`                                                   | `POST /sessions/:id/capture`: the snapshot with `blueprintId`, or `null`                     |
 | `getProjectBlueprint(projectId, snapshotId?)`                          | `GET /projects/:id/blueprint[?snapshotId=]`; untrusted page data                             |
 | `getBlueprint(blueprintId)`                                            | `GET /blueprints/:id`; untrusted page data                                                   |
+| `getProjectBlueprintMarkdown(projectId, snapshotId?)`                  | The same, as Markdown (`Accept: text/markdown`); any other content type is refused           |
+| `getBlueprintMarkdown(blueprintId)`                                    | `GET /blueprints/:id` as Markdown                                                            |
 | `scan(request)`                                                        | `POST /scans`: the queued job                                                                |
 | `getJob(jobId)`                                                        | `GET /jobs/:id`                                                                              |
 | `cancelJob(jobId)`                                                     | `POST /jobs/:id/cancel`                                                                      |
 | `listJobs(projectId)`                                                  | `GET /projects/:id/jobs`                                                                     |
+| `jobEvents(projectId, { signal?, onOpen? })`                           | `GET /events`: an async iterator of the project's jobs as they change; see below             |
 | `deleteProject(projectId)`                                             | `DELETE /projects/:id`; needs the admin connection                                           |
 | `deleteSnapshot(snapshotId)`                                           | `DELETE /snapshots/:id`; needs the admin connection                                          |
 | `listSnapshots(projectId)`                                             | `GET /projects/:id/snapshots`                                                                |
 | `getSnapshot(snapshotId)`                                              | `GET /snapshots/:id`                                                                         |
 | `getEvidence(evidenceId)`                                              | `GET /evidence/:id`                                                                          |
 | `getEvidenceContent(evidenceId)`                                       | `GET /evidence/:id/content`, returned as bytes with the media type; untrusted page data      |
+
+`jobEvents` reads the daemon's Server-Sent Events: each `job` event is validated against the job contract, comments and other events are skipped, and a garbled stream, or one without an event boundary within 1 MiB, raises `InvalidResponseError`. `onOpen` is called once the stream is open, so no later change is missed. The iteration ends when the daemon ends the stream; leaving the loop or aborting `signal` closes it. Events are notifications: after a stream ends, read the jobs to recover.
 
 Every response is validated against `@velltric/contracts`. Failures:
 
