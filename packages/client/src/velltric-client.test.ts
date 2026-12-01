@@ -444,6 +444,44 @@ describe("VelltricClient", () => {
     );
   });
 
+  it("reads the service status and refuses one that names a data directory", async () => {
+    const status = {
+      status: "ok",
+      instanceId: "i",
+      version: "1.0.0",
+      schemaVersion: 6,
+      capabilities: {
+        scanProfiles: ["basic"],
+        evidenceKinds: ["screenshot", "dom", "css"],
+        blueprintSchemaVersions: [1],
+        events: false,
+      },
+      limits: {
+        openSessions: 4,
+        sessionIdleSeconds: 900,
+        runningJobs: 2,
+        waitingJobs: 20,
+        jobSeconds: 120,
+        screenshotBytes: 1,
+        domBytes: 1,
+        cssBytes: 1,
+        blueprintBytes: 1,
+      },
+    };
+
+    const read = await serve(200, JSON.stringify(status));
+    expect(await read.client.serviceStatus()).toStrictEqual(status);
+    expect(read.requests[0]?.url).toBe("/api/v1/service/status");
+
+    const leaking = await serve(
+      200,
+      JSON.stringify({ ...status, dataDirectory: "/home/x" }),
+    );
+    expect(await failureOf(leaking.client.serviceStatus())).toBeInstanceOf(
+      InvalidResponseError,
+    );
+  });
+
   it("starts scans and reads, cancels and lists jobs with encoded identifiers", async () => {
     const job = {
       id: "j/1",

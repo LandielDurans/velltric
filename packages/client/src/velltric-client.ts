@@ -11,6 +11,8 @@ import {
   errorBody,
   type HealthBody,
   healthBody,
+  type ServiceStatusBody,
+  serviceStatusBody,
   type ProjectBody,
   projectBody,
   type ProjectListBody,
@@ -89,6 +91,11 @@ export class VelltricClient {
 
   health(): Promise<HealthBody> {
     return this.#request("GET", "/health", healthBody);
+  }
+
+  /** What the service can do and its limits. */
+  serviceStatus(): Promise<ServiceStatusBody> {
+    return this.#request("GET", "/service/status", serviceStatusBody);
   }
 
   createProject(name: string): Promise<ProjectBody> {
