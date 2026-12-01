@@ -201,47 +201,73 @@ export class SessionManager {
   async navigate(sessionId: SessionId, url: string): Promise<NavigationResult> {
     const entry = this.#entry(sessionId);
 
+    return this.#serialized(entry, () => this.#navigateIn(entry, url));
+  }
+
+  /**
+   * Navigates, then captures, in one turn of the session's call queue, so
+   * that no other call on the session runs between the two steps. After the
+   * navigation, `proceed` decides whether to capture; when it answers false,
+   * nothing is captured. Fails as `navigate` and `capture` do.
+   */
+  async scan(
+    sessionId: SessionId,
+    url: string,
+    proceed: (navigation: NavigationResult) => boolean,
+  ): Promise<{
+    readonly navigation: NavigationResult;
+    readonly capture: CaptureResult | undefined;
+  }> {
+    const entry = this.#entry(sessionId);
+
     return this.#serialized(entry, async () => {
-      const decision = await checkScope(this.#ports, {
+      const navigation = await this.#navigateIn(entry, url);
+      return proceed(navigation)
+        ? { navigation, capture: await this.#captureIn(entry) }
+        : { navigation, capture: undefined };
+    });
+  }
+
+  async #navigateIn(entry: Entry, url: string): Promise<NavigationResult> {
+    const decision = await checkScope(this.#ports, {
+      projectId: entry.projectId,
+      url,
+    });
+
+    if (!decision.allowed) {
+      throw new NavigationBlockedError(decision.reason);
+    }
+
+    const outcome = await entry.browserSession.navigate(url);
+
+    if (outcome.kind === "failed") {
+      throw new NavigationFailedError();
+    }
+
+    if (outcome.kind === "blocked") {
+      throw new NavigationBlockedError(outcome.reason ?? "no_matching_grant");
+    }
+
+    // The gate sees only the origin of an HTTPS redirect, so every hop is
+    // checked here as well; a page reached outside the scope is cleared.
+    for (const hop of [...outcome.redirects, outcome.url]) {
+      const match = matchScope(this.#ports, {
         projectId: entry.projectId,
-        url,
+        url: hop,
       });
 
-      if (!decision.allowed) {
-        throw new NavigationBlockedError(decision.reason);
+      if (!match.matched) {
+        await entry.browserSession.clear();
+        throw new NavigationBlockedError(match.reason);
       }
+    }
 
-      const outcome = await entry.browserSession.navigate(url);
-
-      if (outcome.kind === "failed") {
-        throw new NavigationFailedError();
-      }
-
-      if (outcome.kind === "blocked") {
-        throw new NavigationBlockedError(outcome.reason ?? "no_matching_grant");
-      }
-
-      // The gate sees only the origin of an HTTPS redirect, so every hop is
-      // checked here as well; a page reached outside the scope is cleared.
-      for (const hop of [...outcome.redirects, outcome.url]) {
-        const match = matchScope(this.#ports, {
-          projectId: entry.projectId,
-          url: hop,
-        });
-
-        if (!match.matched) {
-          await entry.browserSession.clear();
-          throw new NavigationBlockedError(match.reason);
-        }
-      }
-
-      return {
-        url: this.#withoutQuery(outcome.url),
-        status: outcome.status,
-        redirected: outcome.redirects.length > 0,
-        blockedRequests: outcome.blockedRequests,
-      };
-    });
+    return {
+      url: this.#withoutQuery(outcome.url),
+      status: outcome.status,
+      redirected: outcome.redirects.length > 0,
+      blockedRequests: outcome.blockedRequests,
+    };
   }
 
   /**
@@ -257,107 +283,109 @@ export class SessionManager {
   async capture(sessionId: SessionId): Promise<CaptureResult> {
     const entry = this.#entry(sessionId);
 
-    return this.#serialized(entry, async () => {
-      const inScope = (url: string) =>
-        matchScope(this.#ports, { projectId: entry.projectId, url }).matched;
+    return this.#serialized(entry, () => this.#captureIn(entry));
+  }
 
-      // Checked before collecting, so nothing is read from a page outside the
-      // scope, and again after, in case the page moved meanwhile.
-      if (!inScope(entry.browserSession.url())) {
-        throw new CaptureNotInScopeError();
-      }
-      const raw = await entry.browserSession.capture();
-      if (!inScope(raw.url)) {
-        throw new CaptureNotInScopeError();
-      }
+  async #captureIn(entry: Entry): Promise<CaptureResult> {
+    const inScope = (url: string) =>
+      matchScope(this.#ports, { projectId: entry.projectId, url }).matched;
 
-      const limitations = new Set<CaptureLimitation>(raw.limitations);
-      // Raw content far beyond its limit is not even sanitized: a page must
-      // not be able to exhaust the daemon's memory or time.
-      const document =
-        documentSize(raw.document) > rawSizeFactor * evidenceSizeLimits.dom
-          ? undefined
-          : sanitizeDocument(raw.document);
-      if (document?.hasFrames === true) {
-        limitations.add("frames_not_captured");
-      }
-      if (document?.hasCanvas === true) {
-        limitations.add("canvas_not_captured");
-      }
-      const rawCss = raw.styleSheets.reduce(
-        (total, sheet) => total + sheet.text.length,
-        0,
-      );
-      const css =
-        rawCss > rawSizeFactor * evidenceSizeLimits.css
-          ? undefined
-          : raw.styleSheets
-              .map(
-                (sheet) =>
-                  `/* source: ${sanitizeUrl(sheet.sourceUrl).replace(/\*\//g, "* /")} */\n${sanitizeCss(sheet.text)}\n`,
-              )
-              .join("\n");
+    // Checked before collecting, so nothing is read from a page outside the
+    // scope, and again after, in case the page moved meanwhile.
+    if (!inScope(entry.browserSession.url())) {
+      throw new CaptureNotInScopeError();
+    }
+    const raw = await entry.browserSession.capture();
+    if (!inScope(raw.url)) {
+      throw new CaptureNotInScopeError();
+    }
 
-      const contents: [EvidenceKind, Uint8Array | undefined][] = [
-        ["screenshot", raw.screenshot],
-        ["dom", encodedWithin(document?.html, evidenceSizeLimits.dom)],
-        ["css", encodedWithin(css, evidenceSizeLimits.css)],
-      ];
-      const snapshotId = this.#ports.captureIdSource.nextSnapshotId();
-      const evidence: Evidence[] = [];
-      let complete = true;
+    const limitations = new Set<CaptureLimitation>(raw.limitations);
+    // Raw content far beyond its limit is not even sanitized: a page must
+    // not be able to exhaust the daemon's memory or time.
+    const document =
+      documentSize(raw.document) > rawSizeFactor * evidenceSizeLimits.dom
+        ? undefined
+        : sanitizeDocument(raw.document);
+    if (document?.hasFrames === true) {
+      limitations.add("frames_not_captured");
+    }
+    if (document?.hasCanvas === true) {
+      limitations.add("canvas_not_captured");
+    }
+    const rawCss = raw.styleSheets.reduce(
+      (total, sheet) => total + sheet.text.length,
+      0,
+    );
+    const css =
+      rawCss > rawSizeFactor * evidenceSizeLimits.css
+        ? undefined
+        : raw.styleSheets
+            .map(
+              (sheet) =>
+                `/* source: ${sanitizeUrl(sheet.sourceUrl).replace(/\*\//g, "* /")} */\n${sanitizeCss(sheet.text)}\n`,
+            )
+            .join("\n");
 
-      for (const [kind, bytes] of contents) {
-        if (bytes === undefined || bytes.length > evidenceSizeLimits[kind]) {
-          limitations.add(`${kind}_too_large`);
-          complete = false;
-          continue;
-        }
+    const contents: [EvidenceKind, Uint8Array | undefined][] = [
+      ["screenshot", raw.screenshot],
+      ["dom", encodedWithin(document?.html, evidenceSizeLimits.dom)],
+      ["css", encodedWithin(css, evidenceSizeLimits.css)],
+    ];
+    const snapshotId = this.#ports.captureIdSource.nextSnapshotId();
+    const evidence: Evidence[] = [];
+    let complete = true;
 
-        const stored = await this.#ports.artifactStore.publish(bytes);
-        evidence.push({
-          id: this.#ports.captureIdSource.nextEvidenceId(),
-          snapshotId,
-          projectId: entry.projectId,
-          kind,
-          mediaType: evidenceMediaTypes[kind],
-          byteSize: stored.byteSize,
-          sha256: stored.sha256,
-        });
+    for (const [kind, bytes] of contents) {
+      if (bytes === undefined || bytes.length > evidenceSizeLimits[kind]) {
+        limitations.add(`${kind}_too_large`);
+        complete = false;
+        continue;
       }
 
-      const url = this.#withoutQuery(raw.url);
-      const capturedAt = new Date(this.#ports.clock.now()).toISOString();
-      // Derived only from a document that was small enough to sanitize.
-      const blueprint =
-        document === undefined
-          ? undefined
-          : this.#derive({
-              projectId: entry.projectId,
-              url,
-              capturedAt,
-              raw,
-              limitations: [...limitations].toSorted(),
-              snapshotId: snapshotId.value,
-              evidence,
-            });
-      if (blueprint === undefined) {
-        limitations.add("blueprint_not_derived");
-      }
-
-      const snapshot: Snapshot = {
-        id: snapshotId,
+      const stored = await this.#ports.artifactStore.publish(bytes);
+      evidence.push({
+        id: this.#ports.captureIdSource.nextEvidenceId(),
+        snapshotId,
         projectId: entry.projectId,
-        url,
-        viewport: raw.viewport,
-        capturedAt,
-        complete,
-        limitations: [...limitations].toSorted(),
-      };
-      this.#ports.snapshotStore.addSnapshot(snapshot, evidence, blueprint);
+        kind,
+        mediaType: evidenceMediaTypes[kind],
+        byteSize: stored.byteSize,
+        sha256: stored.sha256,
+      });
+    }
 
-      return { snapshot, evidence, blueprint };
-    });
+    const url = this.#withoutQuery(raw.url);
+    const capturedAt = new Date(this.#ports.clock.now()).toISOString();
+    // Derived only from a document that was small enough to sanitize.
+    const blueprint =
+      document === undefined
+        ? undefined
+        : this.#derive({
+            projectId: entry.projectId,
+            url,
+            capturedAt,
+            raw,
+            limitations: [...limitations].toSorted(),
+            snapshotId: snapshotId.value,
+            evidence,
+          });
+    if (blueprint === undefined) {
+      limitations.add("blueprint_not_derived");
+    }
+
+    const snapshot: Snapshot = {
+      id: snapshotId,
+      projectId: entry.projectId,
+      url,
+      viewport: raw.viewport,
+      capturedAt,
+      complete,
+      limitations: [...limitations].toSorted(),
+    };
+    this.#ports.snapshotStore.addSnapshot(snapshot, evidence, blueprint);
+
+    return { snapshot, evidence, blueprint };
   }
 
   /**

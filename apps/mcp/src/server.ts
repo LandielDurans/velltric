@@ -13,6 +13,7 @@ import {
   evidenceBody,
   blueprintBody,
   captureBody,
+  jobBody,
 } from "@velltric/contracts";
 import { z } from "zod";
 
@@ -329,6 +330,74 @@ export function createVelltricMcpServer(
       },
     },
     ({ sessionId }) => call((client) => client.capture(sessionId)),
+  );
+
+  server.registerTool(
+    "velltric_scan",
+    {
+      title: "Scan a page with a Velltric session",
+      description: `Start a scan as a job: the browser session navigates to the URL, then the page is captured as a snapshot with sanitized evidence and a basic reference blueprint. Returns the queued job at once; follow it with velltric_job_get until its state is completed, partial, failed, cancelled or interrupted. The only profile is "basic". A URL outside the scope fails with navigation_blocked and its reason, and nothing is queued. ${scopeNote}`,
+      inputSchema: z.strictObject({
+        projectId: z.string().describe("Project identifier"),
+        sessionId: z.string().describe("Open session of the project"),
+        url: z.string().describe("Absolute http or https URL to scan"),
+        profile: z
+          .string()
+          .optional()
+          .describe('Analysis profile; only "basic" exists'),
+      }),
+      outputSchema: jobBody,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    ({ projectId, sessionId, url, profile }) =>
+      call((client) =>
+        client.scan({
+          projectId,
+          sessionId,
+          url,
+          ...(profile === undefined ? {} : { profile }),
+        }),
+      ),
+  );
+
+  server.registerTool(
+    "velltric_job_get",
+    {
+      title: "Read a Velltric job",
+      description:
+        "Read a job's state, stage, times, and its result (final URL, status, blocked requests, snapshot and blueprint identifiers) or error code. A job holds no page content.",
+      inputSchema: z.strictObject({
+        jobId: z.string().describe("Job identifier"),
+      }),
+      outputSchema: jobBody,
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    ({ jobId }) => call((client) => client.getJob(jobId)),
+  );
+
+  server.registerTool(
+    "velltric_job_cancel",
+    {
+      title: "Cancel a Velltric job",
+      description:
+        "Cancel a queued job, or ask a running one to stop before its next step; a capture already running ends and is kept. Cancelling a finished job fails with job_finished.",
+      inputSchema: z.strictObject({
+        jobId: z.string().describe("Job identifier"),
+      }),
+      outputSchema: jobBody,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    ({ jobId }) => call((client) => client.cancelJob(jobId)),
   );
 
   server.registerTool(

@@ -1155,6 +1155,64 @@ describe("SessionManager capture blueprints", () => {
   });
 });
 
+describe("SessionManager scan", () => {
+  async function loaded() {
+    const context = setup(publicDns);
+    context.grants.add(projectA, "https://app.example", "/");
+    const session = await context.manager.open(a);
+    return { ...context, session };
+  }
+
+  it("navigates and captures in one turn: a call made meanwhile runs after both", async () => {
+    const { manager, session, browser } = await loaded();
+    let release: () => void = () => undefined;
+    browser.hold = new Promise((resolve) => {
+      release = resolve;
+    });
+    const navigations: string[] = [];
+
+    const scanned = manager.scan(
+      session.id,
+      "https://app.example/one",
+      (navigation) => {
+        navigations.push(navigation.url);
+        return true;
+      },
+    );
+    const other = manager.navigate(session.id, "https://app.example/two");
+    release();
+    const { navigation, capture } = await scanned;
+    await other;
+
+    expect(navigations).toStrictEqual(["https://app.example/one"]);
+    expect(navigation.url).toBe("https://app.example/one");
+    expect(capture?.snapshot.url).toBe("https://app.example/one");
+    expect(
+      browser.calls.filter((call) => !call.startsWith("open")),
+    ).toStrictEqual([
+      "navigate 0 start",
+      "navigate 0 end",
+      "capture 0",
+      "navigate 0 start",
+      "navigate 0 end",
+    ]);
+  });
+
+  it("captures nothing when proceed declines", async () => {
+    const { manager, session, browser, snapshotStore } = await loaded();
+
+    const { capture } = await manager.scan(
+      session.id,
+      "https://app.example/one",
+      () => false,
+    );
+
+    expect(capture).toBeUndefined();
+    expect(browser.calls).not.toContain("capture 0");
+    expect(snapshotStore.snapshots).toHaveLength(0);
+  });
+});
+
 describe("blueprint queries", () => {
   async function captured() {
     const context = setup(publicDns);

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  jobBody,
+  jobListBody,
+  scanRequest,
   addReferenceRequest,
   blueprintBody,
   blueprintQuery,
@@ -523,5 +526,79 @@ describe("blueprint contract", () => {
 
   it("rejects an unknown query parameter", () => {
     expect(blueprintQuery.safeParse({ snapshot: "s" }).success).toBe(false);
+  });
+});
+
+describe("job contract", () => {
+  const job = {
+    id: "j",
+    projectId: "p",
+    sessionId: "s",
+    kind: "scan",
+    profile: "basic",
+    state: "partial",
+    stage: "capturing",
+    targetUrl: "https://a.example/app",
+    createdAt: "2026-11-30T12:00:00.000Z",
+    startedAt: "2026-11-30T12:00:01.000Z",
+    finishedAt: "2026-11-30T12:00:09.000Z",
+    result: {
+      url: "https://a.example/app",
+      status: 200,
+      blockedRequests: 0,
+      snapshotId: "sn",
+      blueprintId: null,
+    },
+    error: null,
+    limitations: ["blueprint_not_derived"],
+  };
+
+  it("accepts the documented shapes", () => {
+    expect(jobBody.safeParse(job).success).toBe(true);
+    expect(
+      jobBody.safeParse({
+        ...job,
+        state: "queued",
+        stage: null,
+        startedAt: null,
+        finishedAt: null,
+        result: null,
+        limitations: [],
+      }).success,
+    ).toBe(true);
+    expect(jobListBody.safeParse({ jobs: [job] }).success).toBe(true);
+    expect(
+      scanRequest.safeParse({ projectId: "p", sessionId: "s", url: "u" })
+        .success,
+    ).toBe(true);
+    expect(
+      scanRequest.safeParse({
+        projectId: "p",
+        sessionId: "s",
+        url: "u",
+        profile: "deep",
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    ["an unknown state", jobBody, { ...job, state: "planning" }],
+    ["an unknown stage", jobBody, { ...job, stage: "finalizing" }],
+    ["an unknown error", jobBody, { ...job, error: "oops" }],
+    ["another profile", jobBody, { ...job, profile: "deep" }],
+    ["page content", jobBody, { ...job, content: "<p>" }],
+    [
+      "a result with page content",
+      jobBody,
+      { ...job, result: { ...job.result, html: "<p>" } },
+    ],
+    ["a scan without a session", scanRequest, { projectId: "p", url: "u" }],
+    [
+      "a scan with an unknown field",
+      scanRequest,
+      { projectId: "p", sessionId: "s", url: "u", depth: 2 },
+    ],
+  ])("rejects %s", (_description, schema, value) => {
+    expect(schema.safeParse(value).success).toBe(false);
   });
 });

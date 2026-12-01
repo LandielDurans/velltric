@@ -32,22 +32,25 @@ The adapter reads `daemon.json` again at every tool call, so the daemon can rest
 
 ## Tools
 
-| Tool                      | Input                                                                                             | Structured result                                             | Annotations                                    |
-| ------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------- |
-| `velltric_status`         | none                                                                                              | `{ status, instanceId, version }`                             | read-only                                      |
-| `velltric_project_create` | `{ name: string }`                                                                                | `{ id, name }`                                                | not read-only, not destructive, not idempotent |
-| `velltric_project_list`   | none                                                                                              | `{ projects: [{ id, name }] }`                                | read-only                                      |
-| `velltric_project_get`    | `{ id: string }`                                                                                  | `{ id, name }`                                                | read-only                                      |
-| `velltric_reference_add`  | `{ projectId: string, url: string, role?: "primary" \| "complementary" }` (default complementary) | `{ id, projectId, role, url }`                                | not read-only, not destructive, not idempotent |
-| `velltric_reference_list` | `{ projectId: string }`                                                                           | `{ references }`                                              | read-only                                      |
-| `velltric_scope_list`     | `{ projectId: string }`                                                                           | `{ grants }`                                                  | read-only                                      |
-| `velltric_scope_check`    | `{ projectId: string, url: string }`                                                              | `{ allowed, reason, addresses? }`                             | read-only                                      |
-| `velltric_session_open`   | `{ projectId: string }`                                                                           | `{ id, projectId, state }`                                    | not read-only, not destructive, not idempotent |
-| `velltric_session_close`  | `{ sessionId: string }`                                                                           | `{ sessionId, closed: true }`                                 | not read-only, not destructive, idempotent     |
-| `velltric_navigate`       | `{ sessionId: string, url: string }`                                                              | `{ url, status, redirected, blockedRequests }`                | not read-only, not destructive, open world     |
-| `velltric_capture`        | `{ sessionId: string }`                                                                           | the snapshot with `blueprintId`, or `null`                    | not read-only, not destructive, not idempotent |
-| `velltric_evidence_get`   | `{ evidenceId: string, offset?: number, length?: number }`                                        | `{ evidence, notice, offset?, length?, totalLength?, text? }` | read-only                                      |
-| `velltric_blueprint_get`  | `{ projectId: string, snapshotId?: string }`                                                      | `{ blueprint, notice }`                                       | read-only                                      |
+| Tool                      | Input                                                                                             | Structured result                                             | Annotations                                                |
+| ------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------- |
+| `velltric_status`         | none                                                                                              | `{ status, instanceId, version }`                             | read-only                                                  |
+| `velltric_project_create` | `{ name: string }`                                                                                | `{ id, name }`                                                | not read-only, not destructive, not idempotent             |
+| `velltric_project_list`   | none                                                                                              | `{ projects: [{ id, name }] }`                                | read-only                                                  |
+| `velltric_project_get`    | `{ id: string }`                                                                                  | `{ id, name }`                                                | read-only                                                  |
+| `velltric_reference_add`  | `{ projectId: string, url: string, role?: "primary" \| "complementary" }` (default complementary) | `{ id, projectId, role, url }`                                | not read-only, not destructive, not idempotent             |
+| `velltric_reference_list` | `{ projectId: string }`                                                                           | `{ references }`                                              | read-only                                                  |
+| `velltric_scope_list`     | `{ projectId: string }`                                                                           | `{ grants }`                                                  | read-only                                                  |
+| `velltric_scope_check`    | `{ projectId: string, url: string }`                                                              | `{ allowed, reason, addresses? }`                             | read-only                                                  |
+| `velltric_session_open`   | `{ projectId: string }`                                                                           | `{ id, projectId, state }`                                    | not read-only, not destructive, not idempotent             |
+| `velltric_session_close`  | `{ sessionId: string }`                                                                           | `{ sessionId, closed: true }`                                 | not read-only, not destructive, idempotent                 |
+| `velltric_navigate`       | `{ sessionId: string, url: string }`                                                              | `{ url, status, redirected, blockedRequests }`                | not read-only, not destructive, open world                 |
+| `velltric_capture`        | `{ sessionId: string }`                                                                           | the snapshot with `blueprintId`, or `null`                    | not read-only, not destructive, not idempotent             |
+| `velltric_evidence_get`   | `{ evidenceId: string, offset?: number, length?: number }`                                        | `{ evidence, notice, offset?, length?, totalLength?, text? }` | read-only                                                  |
+| `velltric_blueprint_get`  | `{ projectId: string, snapshotId?: string }`                                                      | `{ blueprint, notice }`                                       | read-only                                                  |
+| `velltric_scan`           | `{ projectId: string, sessionId: string, url: string, profile?: string }`                         | the queued job                                                | not read-only, not destructive, not idempotent, open world |
+| `velltric_job_get`        | `{ jobId: string }`                                                                               | the job                                                       | read-only                                                  |
+| `velltric_job_cancel`     | `{ jobId: string }`                                                                               | the job                                                       | not read-only, not destructive, not idempotent             |
 
 Each result carries the API body as `structuredContent`, validated by the output schema from `@velltric/contracts`, and the same JSON as a text block. MCP requires an object schema, so `velltric_scope_check` declares the decision as one object in which `addresses` is present only when navigation is allowed.
 
@@ -86,7 +89,7 @@ stdout carries only MCP messages. The adapter writes one start line to stderr, a
 
 ## Limitations
 
-- Evidence is read only through `velltric_evidence_get`, and blueprints through `velltric_blueprint_get`; scans and jobs come later. A registered reference grants no scope.
+- Evidence is read only through `velltric_evidence_get`, and blueprints through `velltric_blueprint_get`. A scan is followed by reading its job with `velltric_job_get`; there are no notifications. A registered reference grants no scope.
 - No resources, prompts, sampling or elicitation; no HTTP or remote MCP.
 - The start hint assumes the workspace layout (`apps/daemon/dist/main.js` next to `apps/mcp`).
 - The packages are not published; the `velltric-mcp` binary is declared for a future installation.

@@ -2,6 +2,11 @@ import {
   CaptureNotInScopeError,
   CaptureTimeoutError,
   BlueprintNotFoundError,
+  JobFinishedError,
+  JobNotFoundError,
+  JobQueueFullError,
+  JobsValidationError,
+  UnsupportedProfileError,
   EvidenceNotFoundError,
   SnapshotNotFoundError,
   BrowserUnavailableError,
@@ -82,6 +87,26 @@ export function mapError(error: unknown): MappedError {
 
   if (error instanceof SnapshotNotFoundError) {
     return mapped(404, "snapshot_not_found", error.message);
+  }
+
+  if (error instanceof JobsValidationError) {
+    return mapped(400, error.code, error.message);
+  }
+
+  if (error instanceof UnsupportedProfileError) {
+    return mapped(400, "unsupported_profile", error.message);
+  }
+
+  if (error instanceof JobNotFoundError) {
+    return mapped(404, "job_not_found", error.message);
+  }
+
+  if (error instanceof JobFinishedError) {
+    return mapped(409, "job_finished", error.message);
+  }
+
+  if (error instanceof JobQueueFullError) {
+    return mapped(409, "job_queue_full", error.message);
   }
 
   if (error instanceof BlueprintNotFoundError) {

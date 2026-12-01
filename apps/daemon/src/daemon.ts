@@ -3,12 +3,13 @@ import { mkdir } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 
-import { SessionManager } from "@velltric/core";
+import { ScanJobs, SessionManager } from "@velltric/core";
 import {
   FileArtifactStore,
   RandomUuidV7CaptureIdSource,
   NodeDnsHostResolver,
   PlaywrightBrowser,
+  RandomUuidV7JobIdSource,
   RandomUuidV7ProjectIdSource,
   RandomUuidV7ReferenceIdSource,
   RandomUuidV7ScopeGrantIdSource,
@@ -139,6 +140,35 @@ export async function startDaemon(
       await sessionManager.closeAll();
     });
 
+    // Jobs a previous run left unfinished are interrupted before anything
+    // new is accepted; this run's are interrupted before sessions and the
+    // store close.
+    const scanJobs = new ScanJobs({
+      projectStore: database.projects,
+      scopeGrantStore: database.scopeGrants,
+      urlParser,
+      hostResolver,
+      jobStore: database.jobs,
+      jobIdSource: new RandomUuidV7JobIdSource(),
+      clock: { now: () => Date.now() },
+      timer: {
+        start: (milliseconds, callback) => {
+          const handle = setTimeout(callback, milliseconds);
+          handle.unref();
+          return {
+            cancel: () => {
+              clearTimeout(handle);
+            },
+          };
+        },
+      },
+      sessions: sessionManager,
+    });
+    scanJobs.recover();
+    cleanups.push(() => {
+      scanJobs.stop();
+    });
+
     const token = randomBytes(32).toString("base64url");
     // A separate credential, new at every start, is required to grant or
     // revoke navigation scope. Only clients run by a person read it.
@@ -153,6 +183,7 @@ export async function startDaemon(
       scopeGrantIdSource: new RandomUuidV7ScopeGrantIdSource(),
       hostResolver,
       sessionManager,
+      scanJobs,
       snapshotStore: database.snapshots,
       artifactStore,
       token,

@@ -33,6 +33,10 @@ const project = await client.createProject("Checkout redesign");
 | `capture(sessionId)`                                                   | `POST /sessions/:id/capture`: the snapshot with `blueprintId`, or `null`                     |
 | `getProjectBlueprint(projectId, snapshotId?)`                          | `GET /projects/:id/blueprint[?snapshotId=]`; untrusted page data                             |
 | `getBlueprint(blueprintId)`                                            | `GET /blueprints/:id`; untrusted page data                                                   |
+| `scan(request)`                                                        | `POST /scans`: the queued job                                                                |
+| `getJob(jobId)`                                                        | `GET /jobs/:id`                                                                              |
+| `cancelJob(jobId)`                                                     | `POST /jobs/:id/cancel`                                                                      |
+| `listJobs(projectId)`                                                  | `GET /projects/:id/jobs`                                                                     |
 | `listSnapshots(projectId)`                                             | `GET /projects/:id/snapshots`                                                                |
 | `getSnapshot(snapshotId)`                                              | `GET /snapshots/:id`                                                                         |
 | `getEvidence(evidenceId)`                                              | `GET /evidence/:id`                                                                          |

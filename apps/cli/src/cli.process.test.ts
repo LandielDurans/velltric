@@ -395,6 +395,40 @@ describe("velltric command against a real daemon", () => {
       ]);
       expect(blueprint.provenance.snapshotId).toBe(snapshot.id);
       expect(blueprinted.stdout).not.toContain("secret");
+      const scanned = await velltric(
+        dataDirectory,
+        "--json",
+        "scan",
+        "--wait",
+        projectId,
+        sessionId,
+        `${origin}/app/home?scan=secret`,
+      );
+      expect(scanned.stderr).toBe("");
+      expect(scanned.code).toBe(0);
+      const job = JSON.parse(scanned.stdout) as {
+        id: string;
+        state: string;
+        targetUrl: string;
+        result: { snapshotId: string; blueprintId: string | null };
+      };
+      expect(job).toMatchObject({
+        state: "completed",
+        targetUrl: `${origin}/app/home`,
+      });
+      const scannedSnapshot = await velltric(
+        dataDirectory,
+        "--json",
+        "snapshot",
+        "get",
+        job.result.snapshotId,
+      );
+      expect(scannedSnapshot.code).toBe(0);
+      const jobs = await velltric(dataDirectory, "job", "list", projectId);
+      expect(jobs.stdout).toBe(
+        `${job.id}  completed (capturing)  ${origin}/app/home\n`,
+      );
+      expect(scanned.stdout + jobs.stdout).not.toContain("secret");
       const domId =
         snapshot.evidence.find((item) => item.kind === "dom")?.id ?? "";
       const domFile = join(root, "page.html");

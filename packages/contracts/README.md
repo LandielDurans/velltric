@@ -2,33 +2,40 @@
 
 Wire contracts shared by the Velltric daemon and its clients, defined with Zod.
 
-| Export                              | Describes                                                                                                       |
-| ----------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `healthBody`                        | Response of `GET /api/v1/health`                                                                                |
-| `projectBody`                       | A project on the wire: `{ id, name }`                                                                           |
-| `createProjectRequest`              | Body of `POST /api/v1/projects`: `{ name }`                                                                     |
-| `projectListBody`                   | Response of `GET /api/v1/projects`: `{ projects }`                                                              |
-| `referenceBody`                     | A reference on the wire: `{ id, projectId, role, url }`                                                         |
-| `addReferenceRequest`               | Body of `POST /api/v1/projects/:id/references`: `{ url, role }`                                                 |
-| `referenceListBody`                 | Response of `GET /api/v1/projects/:id/references`: `{ references }`                                             |
-| `referenceRole`                     | `"primary"` or `"complementary"`                                                                                |
-| `scopeGrantBody`                    | A scope grant: `{ id, projectId, origin, pathPrefix, allowPrivateNetwork }`                                     |
-| `grantScopeRequest`                 | Body of `POST /api/v1/projects/:id/scope/grants`: `{ origin, pathPrefix?, allowPrivateNetwork? }`               |
-| `scopeGrantListBody`                | Response of `GET /api/v1/projects/:id/scope/grants`: `{ grants }`                                               |
-| `checkScopeRequest`                 | Body of `POST /api/v1/projects/:id/scope/check`: `{ url }`                                                      |
-| `sessionBody`                       | An open browser session: `{ id, projectId, state: "open" }`                                                     |
-| `sessionListBody`                   | Response of `GET /api/v1/projects/:id/sessions`: `{ sessions }`                                                 |
-| `navigateRequest`                   | Body of `POST /api/v1/sessions/:id/navigate`: `{ url }`                                                         |
-| `navigationBody`                    | Its response: `{ url, status, redirected, blockedRequests }`; `status` is `null` without a response             |
-| `snapshotBody`                      | A snapshot: `{ id, projectId, url, viewport, capturedAt, complete, limitations, evidence }`                     |
-| `snapshotListBody`                  | Response of `GET /api/v1/projects/:id/snapshots`: `{ snapshots }`                                               |
-| `evidenceBody`                      | Evidence metadata: `{ id, snapshotId, projectId, kind, mediaType, byteSize, sha256 }`; content is fetched apart |
-| `evidenceKind`, `captureLimitation` | The kinds of evidence and the limitations of a snapshot                                                         |
-| `scopeDecisionBody`                 | Its response: `{ allowed: true, reason: "granted", addresses }` or `{ allowed: false, reason }`                 |
-| `scopeDenialReason`                 | The reasons of a denied decision                                                                                |
-| `errorBody`                         | Every error response: `{ error: { code, message, details? } }`                                                  |
-| `daemonStateSchema`                 | `daemon.json`, schema version 1                                                                                 |
-| `daemonAdminStateSchema`            | `daemon-admin.json`, schema version 1: `{ schemaVersion, instanceId, adminToken }`                              |
+| Export                              | Describes                                                                                                                                                       |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `healthBody`                        | Response of `GET /api/v1/health`                                                                                                                                |
+| `projectBody`                       | A project on the wire: `{ id, name }`                                                                                                                           |
+| `createProjectRequest`              | Body of `POST /api/v1/projects`: `{ name }`                                                                                                                     |
+| `projectListBody`                   | Response of `GET /api/v1/projects`: `{ projects }`                                                                                                              |
+| `referenceBody`                     | A reference on the wire: `{ id, projectId, role, url }`                                                                                                         |
+| `addReferenceRequest`               | Body of `POST /api/v1/projects/:id/references`: `{ url, role }`                                                                                                 |
+| `referenceListBody`                 | Response of `GET /api/v1/projects/:id/references`: `{ references }`                                                                                             |
+| `referenceRole`                     | `"primary"` or `"complementary"`                                                                                                                                |
+| `scopeGrantBody`                    | A scope grant: `{ id, projectId, origin, pathPrefix, allowPrivateNetwork }`                                                                                     |
+| `grantScopeRequest`                 | Body of `POST /api/v1/projects/:id/scope/grants`: `{ origin, pathPrefix?, allowPrivateNetwork? }`                                                               |
+| `scopeGrantListBody`                | Response of `GET /api/v1/projects/:id/scope/grants`: `{ grants }`                                                                                               |
+| `checkScopeRequest`                 | Body of `POST /api/v1/projects/:id/scope/check`: `{ url }`                                                                                                      |
+| `sessionBody`                       | An open browser session: `{ id, projectId, state: "open" }`                                                                                                     |
+| `sessionListBody`                   | Response of `GET /api/v1/projects/:id/sessions`: `{ sessions }`                                                                                                 |
+| `navigateRequest`                   | Body of `POST /api/v1/sessions/:id/navigate`: `{ url }`                                                                                                         |
+| `navigationBody`                    | Its response: `{ url, status, redirected, blockedRequests }`; `status` is `null` without a response                                                             |
+| `snapshotBody`                      | A snapshot: `{ id, projectId, url, viewport, capturedAt, complete, limitations, evidence }`                                                                     |
+| `snapshotListBody`                  | Response of `GET /api/v1/projects/:id/snapshots`: `{ snapshots }`                                                                                               |
+| `evidenceBody`                      | Evidence metadata: `{ id, snapshotId, projectId, kind, mediaType, byteSize, sha256 }`; content is fetched apart                                                 |
+| `evidenceKind`, `captureLimitation` | The kinds of evidence and the limitations of a snapshot                                                                                                         |
+| `captureBody`                       | Response of `POST /api/v1/sessions/:id/capture`: the snapshot with `blueprintId`, or `null`                                                                     |
+| `blueprintBody`                     | A reference blueprint, schema version 1; its texts are untrusted page data                                                                                      |
+| `blueprintQuery`                    | Query of `GET /api/v1/projects/:id/blueprint`: `{ snapshotId? }`                                                                                                |
+| `scanRequest`                       | Body of `POST /api/v1/scans`: `{ projectId, sessionId, url, profile? }`                                                                                         |
+| `jobBody`                           | A job: `{ id, projectId, sessionId, kind, profile, state, stage, targetUrl, createdAt, startedAt, finishedAt, result, error, limitations }`; never page content |
+| `jobListBody`                       | Response of `GET /api/v1/projects/:id/jobs`: `{ jobs }`                                                                                                         |
+| `jobState`, `jobErrorCode`          | The states of a job and the codes of a failed one                                                                                                               |
+| `scopeDecisionBody`                 | Its response: `{ allowed: true, reason: "granted", addresses }` or `{ allowed: false, reason }`                                                                 |
+| `scopeDenialReason`                 | The reasons of a denied decision                                                                                                                                |
+| `errorBody`                         | Every error response: `{ error: { code, message, details? } }`                                                                                                  |
+| `daemonStateSchema`                 | `daemon.json`, schema version 1                                                                                                                                 |
+| `daemonAdminStateSchema`            | `daemon-admin.json`, schema version 1: `{ schemaVersion, instanceId, adminToken }`                                                                              |
 
 Each schema has a matching TypeScript type (`HealthBody`, `ProjectBody`, `CreateProjectRequest`, `ProjectListBody`, `ReferenceBody`, `AddReferenceRequest`, `ReferenceListBody`, `ScopeGrantBody`, `GrantScopeRequest`, `ScopeGrantListBody`, `CheckScopeRequest`, `ScopeDecisionBody`, `ScopeDenialReason`, `SessionBody`, `SessionListBody`, `NavigateRequest`, `NavigationBody`, `SnapshotBody`, `SnapshotListBody`, `EvidenceBody`, `EvidenceKindBody`, `CaptureLimitationBody`, `ErrorBody`, `DaemonState`, `DaemonAdminState`).
 

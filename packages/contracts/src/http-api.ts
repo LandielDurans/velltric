@@ -366,6 +366,69 @@ export const blueprintBody = z.strictObject({
   }),
 });
 
+/** A scan to run as a job; the profile defaults to "basic". */
+export const scanRequest = z.strictObject({
+  projectId: z.string(),
+  sessionId: z.string(),
+  url: z.string(),
+  profile: z.string().max(100).optional(),
+});
+
+export const jobState = z.enum([
+  "queued",
+  "running",
+  "cancelling",
+  "completed",
+  "partial",
+  "failed",
+  "cancelled",
+  "interrupted",
+]);
+
+export const jobErrorCode = z.enum([
+  "navigation_blocked",
+  "navigation_failed",
+  "capture_not_in_scope",
+  "capture_timeout",
+  "session_not_found",
+  "browser_unavailable",
+  "job_timeout",
+  "url_too_long",
+  "job_failed",
+]);
+
+/** A job and its status. It never holds page content. */
+export const jobBody = z.strictObject({
+  id: z.string(),
+  projectId: z.string(),
+  sessionId: z.string(),
+  kind: z.literal("scan"),
+  profile: z.literal("basic"),
+  state: jobState,
+  stage: z.enum(["navigating", "capturing"]).nullable(),
+  targetUrl: z.string(),
+  createdAt: z.iso.datetime(),
+  startedAt: z.iso.datetime().nullable(),
+  finishedAt: z.iso.datetime().nullable(),
+  result: z
+    .strictObject({
+      url: z.string(),
+      status: z.number().int().min(100).max(599).nullable(),
+      blockedRequests: z.number().int().min(0),
+      snapshotId: z.string(),
+      blueprintId: z.string().nullable(),
+    })
+    .nullable(),
+  error: jobErrorCode.nullable(),
+  limitations: z.array(captureLimitation),
+});
+
+export const jobListBody = z.strictObject({ jobs: z.array(jobBody) });
+
+export type ScanRequest = z.infer<typeof scanRequest>;
+export type JobStateBody = z.infer<typeof jobState>;
+export type JobBody = z.infer<typeof jobBody>;
+export type JobListBody = z.infer<typeof jobListBody>;
 export type CaptureBody = z.infer<typeof captureBody>;
 export type BlueprintQuery = z.infer<typeof blueprintQuery>;
 export type BlueprintBody = z.infer<typeof blueprintBody>;

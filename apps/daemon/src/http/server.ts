@@ -24,6 +24,9 @@ import {
   type ScopeGrantStore,
   type ArtifactStore,
   BlueprintId,
+  type Job,
+  JobId,
+  type ScanJobs,
   type Evidence,
   EvidenceId,
   getBlueprint,
@@ -63,6 +66,10 @@ import {
   sessionListBody,
   blueprintBody,
   blueprintQuery,
+  type JobBody,
+  jobBody,
+  jobListBody,
+  scanRequest,
   captureBody,
   type EvidenceBody,
   evidenceBody,
@@ -87,6 +94,7 @@ export interface ServerDependencies {
   readonly scopeGrantIdSource: ScopeGrantIdSource;
   readonly hostResolver: HostResolver;
   readonly sessionManager: SessionManager;
+  readonly scanJobs: ScanJobs;
   readonly snapshotStore: SnapshotStore;
   readonly artifactStore: ArtifactStore;
   /** Bearer token required by every route except health. */
@@ -471,6 +479,54 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
       },
     );
 
+    // Scans run as jobs; a job body never holds page content.
+    projects.post("/api/v1/scans", async (request, reply) => {
+      const parsed = scanRequest.safeParse(request.body);
+
+      if (!parsed.success) {
+        throw invalidRequest(parsed.error);
+      }
+
+      const { projectId, sessionId, url, profile } = parsed.data;
+      const job = await dependencies.scanJobs.submit({
+        projectId: ProjectId.from(projectId),
+        sessionId: SessionId.from(sessionId),
+        url,
+        ...(profile === undefined ? {} : { profile }),
+      });
+      return reply.code(202).send(toJobBody(job));
+    });
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/jobs/:id",
+      (request, reply) =>
+        reply.send(
+          toJobBody(dependencies.scanJobs.get(JobId.from(request.params.id))),
+        ),
+    );
+
+    projects.post<{ Params: { id: string } }>(
+      "/api/v1/jobs/:id/cancel",
+      (request, reply) =>
+        reply.send(
+          toJobBody(
+            dependencies.scanJobs.cancel(JobId.from(request.params.id)),
+          ),
+        ),
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/jobs",
+      (request, reply) =>
+        reply.send(
+          jobListBody.parse({
+            jobs: dependencies.scanJobs
+              .list(ProjectId.from(request.params.id))
+              .map(toJobBody),
+          }),
+        ),
+    );
+
     // Blueprints: derived from captures, their texts are sanitized page data.
     projects.get<{ Params: { id: string } }>(
       "/api/v1/projects/:id/blueprint",
@@ -557,6 +613,25 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
   });
 
   return server;
+}
+
+function toJobBody(job: Job): JobBody {
+  return jobBody.parse({
+    id: job.id.value,
+    projectId: job.projectId.value,
+    sessionId: job.sessionId.value,
+    kind: job.kind,
+    profile: job.profile,
+    state: job.state,
+    stage: job.stage,
+    targetUrl: job.targetUrl,
+    createdAt: job.createdAt,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
+    result: job.result === null ? null : { ...job.result },
+    error: job.error,
+    limitations: [...job.limitations],
+  });
 }
 
 function toEvidenceBody(evidence: Evidence): EvidenceBody {

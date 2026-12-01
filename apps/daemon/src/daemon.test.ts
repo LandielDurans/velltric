@@ -8,6 +8,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { dataFiles } from "@velltric/client/node";
+import {
+  JobId,
+  Project,
+  ProjectId,
+  ProjectName,
+  SessionId,
+} from "@velltric/core";
+import { SqliteWorkspaceDatabase } from "@velltric/infrastructure";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { type RunningDaemon, startDaemon } from "./daemon.js";
@@ -101,5 +110,54 @@ describe("startDaemon", () => {
     await start(dataDirectory);
 
     expect(adminOf().adminToken).not.toBe(firstAdmin.adminToken);
+  });
+
+  it("marks the jobs a previous run left unfinished as interrupted", async () => {
+    const dataDirectory = join(root, "data");
+    const first = await start(dataDirectory);
+    await first.stop();
+    running.splice(running.indexOf(first), 1);
+    const projectId = ProjectId.from("01890000-0000-7000-8000-00000000000a");
+    const jobId = "01890000-0000-7000-a000-000000000001";
+    const database = SqliteWorkspaceDatabase.open(
+      join(dataDirectory, dataFiles.database),
+    );
+    try {
+      database.projects.add(
+        Project.create({ id: projectId, name: ProjectName.from("P") }),
+      );
+      database.jobs.add({
+        id: JobId.from(jobId),
+        projectId,
+        sessionId: SessionId.from("01890000-0000-7000-9000-000000000001"),
+        kind: "scan",
+        profile: "basic",
+        state: "running",
+        stage: "navigating",
+        targetUrl: "https://app.example/",
+        createdAt: "2020-01-01T00:00:00.000Z",
+        startedAt: "2020-01-01T00:00:01.000Z",
+        finishedAt: null,
+        result: null,
+        error: null,
+        limitations: [],
+      });
+    } finally {
+      database.close();
+    }
+
+    const second = await start(dataDirectory);
+    const state = await readDaemonState(dataDirectory);
+    const response = await fetch(
+      `http://127.0.0.1:${String(second.port)}/api/v1/jobs/${jobId}`,
+      { headers: { authorization: `Bearer ${state?.token ?? ""}` } },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      state: "interrupted",
+      stage: "navigating",
+      finishedAt: expect.stringMatching(/^\d{4}-/) as unknown,
+    });
   });
 });

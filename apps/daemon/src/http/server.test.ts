@@ -8,6 +8,7 @@ import {
   type HostResolver,
   type NavigationOutcome,
   SessionId,
+  ScanJobs,
   SessionManager,
   type Project,
   ProjectId,
@@ -16,6 +17,7 @@ import {
 } from "@velltric/core";
 import {
   RandomUuidV7CaptureIdSource,
+  RandomUuidV7JobIdSource,
   RandomUuidV7ReferenceIdSource,
   RandomUuidV7ScopeGrantIdSource,
   SqliteWorkspaceDatabase,
@@ -219,6 +221,40 @@ function sessionManagerFor(
   });
 }
 
+/** The session manager and the scan jobs that drive it, with real timers. */
+function managersFor(
+  database: SqliteWorkspaceDatabase,
+  artifactStore: ArtifactStore,
+): { sessionManager: SessionManager; scanJobs: ScanJobs } {
+  const sessionManager = sessionManagerFor(database, artifactStore);
+  const scanJobs = new ScanJobs({
+    projectStore: database.projects,
+    scopeGrantStore: database.scopeGrants,
+    urlParser: new WhatwgUrlParser(),
+    hostResolver: fakeDns,
+    jobStore: database.jobs,
+    jobIdSource: new RandomUuidV7JobIdSource(),
+    clock: { now: () => Date.now() },
+    timer: {
+      start: (milliseconds, callback) => {
+        const handle = setTimeout(callback, milliseconds);
+        return {
+          cancel: () => {
+            clearTimeout(handle);
+          },
+        };
+      },
+    },
+    sessions: sessionManager,
+  });
+  openHandles.push({
+    close: () => {
+      scanJobs.stop();
+    },
+  });
+  return { sessionManager, scanJobs };
+}
+
 function serverWith(
   options: {
     projectStore?: ProjectStore;
@@ -238,7 +274,7 @@ function serverWith(
     scopeGrantStore: database.scopeGrants,
     scopeGrantIdSource: new RandomUuidV7ScopeGrantIdSource(),
     hostResolver: fakeDns,
-    sessionManager: sessionManagerFor(database, artifacts),
+    ...managersFor(database, artifacts),
     snapshotStore: database.snapshots,
     artifactStore: artifacts,
     token,
@@ -458,7 +494,7 @@ describe("failures detected before routing", () => {
       scopeGrantStore: database.scopeGrants,
       scopeGrantIdSource: new RandomUuidV7ScopeGrantIdSource(),
       hostResolver: fakeDns,
-      sessionManager: sessionManagerFor(database, artifacts),
+      ...managersFor(database, artifacts),
       snapshotStore: database.snapshots,
       artifactStore: artifacts,
       token,
@@ -1682,6 +1718,233 @@ describe("captures and evidence", () => {
 
     expect(responses.map((response) => response.statusCode)).toStrictEqual([
       401, 401,
+    ]);
+  });
+
+  interface JobJson {
+    id: string;
+    state: string;
+    result: { snapshotId: string; blueprintId: string | null } | null;
+  }
+
+  /** Reads a job until it has finished, a few seconds at most. */
+  async function finished(
+    server: FastifyInstance,
+    jobId: string,
+  ): Promise<JobJson> {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const job = (
+        await server.inject({
+          url: `/api/v1/jobs/${jobId}`,
+          headers: authorized,
+        })
+      ).json<JobJson>();
+      if (!["queued", "running", "cancelling"].includes(job.state)) {
+        return job;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("The job did not finish.");
+  }
+
+  it("runs a scan as a job: 202 at once, then its result, its list and its snapshot", async () => {
+    const { server, projectId, sessionId } = await opened();
+
+    const submitted = await server.inject({
+      method: "POST",
+      url: "/api/v1/scans",
+      headers: authorized,
+      payload: {
+        projectId,
+        sessionId,
+        url: "https://app.example/app/next?token=query-secret",
+      },
+    });
+    const job = submitted.json<JobJson>();
+    const done = await finished(server, job.id);
+    const listed = await server.inject({
+      url: `/api/v1/projects/${projectId}/jobs`,
+      headers: authorized,
+    });
+    const snapshot = await server.inject({
+      url: `/api/v1/snapshots/${done.result?.snapshotId ?? ""}`,
+      headers: authorized,
+    });
+
+    expect(submitted.statusCode).toBe(202);
+    expect(submitted.json()).toMatchObject({
+      projectId,
+      sessionId,
+      kind: "scan",
+      profile: "basic",
+      state: "queued",
+      targetUrl: "https://app.example/app/next",
+    });
+    expect(done).toMatchObject({
+      state: "completed",
+      stage: "capturing",
+      error: null,
+      limitations: [],
+      result: {
+        url: "https://app.example/app/next",
+        status: 200,
+        blockedRequests: 0,
+        blueprintId: expect.stringMatching(/^[0-9a-f-]{36}$/) as unknown,
+      },
+    });
+    expect(listed.json()).toStrictEqual({ jobs: [done] });
+    expect(snapshot.statusCode).toBe(200);
+    expect(submitted.body + listed.body).not.toContain("secret");
+  });
+
+  it("cancels a running job and refuses to cancel a finished one", async () => {
+    const { server, projectId, sessionId } = await opened();
+    const scan = () =>
+      server.inject({
+        method: "POST",
+        url: "/api/v1/scans",
+        headers: authorized,
+        payload: { projectId, sessionId, url: "https://app.example/app" },
+      });
+    const first = (await scan()).json<JobJson>();
+    await finished(server, first.id);
+
+    // The next capture never answers, so the job stays running.
+    browserScript.capture = () => new Promise(() => undefined);
+    const second = (await scan()).json<JobJson>();
+    let running = second;
+    while (running.state === "queued") {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      running = (
+        await server.inject({
+          url: `/api/v1/jobs/${second.id}`,
+          headers: authorized,
+        })
+      ).json<JobJson>();
+    }
+    const cancelled = await server.inject({
+      method: "POST",
+      url: `/api/v1/jobs/${second.id}/cancel`,
+      headers: authorized,
+    });
+    const late = await server.inject({
+      method: "POST",
+      url: `/api/v1/jobs/${first.id}/cancel`,
+      headers: authorized,
+    });
+
+    expect(cancelled.statusCode).toBe(200);
+    expect(cancelled.json()).toMatchObject({ state: "cancelling" });
+    expect(late.statusCode).toBe(409);
+    expect(errorOf(late.body).code).toBe("job_finished");
+  });
+
+  it("refuses a scan before queuing it, and answers 404 and 400 for jobs", async () => {
+    const { server, projectId, sessionId } = await opened();
+    const unknown = "01890000-0000-7000-a000-0000000000ff";
+    const scan = (payload: Record<string, unknown>) =>
+      server.inject({
+        method: "POST",
+        url: "/api/v1/scans",
+        headers: authorized,
+        payload,
+      });
+
+    const responses = [
+      await scan({
+        projectId,
+        sessionId,
+        url: "https://app.example/app",
+        profile: "deep",
+      }),
+      await scan({ projectId, url: "https://app.example/app" }),
+      await scan({
+        projectId,
+        sessionId: unknown,
+        url: "https://app.example/app",
+      }),
+      await scan({
+        projectId,
+        sessionId,
+        url: "https://app.example/admin?k=secret",
+      }),
+      await scan({
+        projectId: secondId,
+        sessionId,
+        url: "https://app.example/app",
+      }),
+      await server.inject({
+        url: `/api/v1/jobs/${unknown}`,
+        headers: authorized,
+      }),
+      await server.inject({
+        url: "/api/v1/jobs/not-an-id",
+        headers: authorized,
+      }),
+      await server.inject({
+        method: "POST",
+        url: `/api/v1/jobs/${unknown}/cancel`,
+        headers: authorized,
+      }),
+      await server.inject({
+        url: `/api/v1/projects/${secondId}/jobs`,
+        headers: authorized,
+      }),
+    ];
+
+    expect(
+      responses.map((response) => [
+        response.statusCode,
+        errorOf(response.body).code,
+      ]),
+    ).toStrictEqual([
+      [400, "unsupported_profile"],
+      [400, "invalid_request"],
+      [404, "session_not_found"],
+      [422, "navigation_blocked"],
+      [404, "project_not_found"],
+      [404, "job_not_found"],
+      [400, "invalid_job_id"],
+      [404, "job_not_found"],
+      [404, "project_not_found"],
+    ]);
+    expect(
+      (
+        await server.inject({
+          url: `/api/v1/projects/${projectId}/jobs`,
+          headers: authorized,
+        })
+      ).json(),
+    ).toStrictEqual({ jobs: [] });
+    expect(responses.map((response) => response.body).join("")).not.toContain(
+      "secret",
+    );
+  });
+
+  it("requires a token for every scan and job route", async () => {
+    const { server, projectId } = await opened();
+
+    const responses = await Promise.all([
+      server.inject({
+        method: "POST",
+        url: "/api/v1/scans",
+        headers: { host },
+        payload: {},
+      }),
+      server.inject({ url: `/api/v1/jobs/${firstId}`, headers: { host } }),
+      server.inject({
+        method: "POST",
+        url: `/api/v1/jobs/${firstId}/cancel`,
+        headers: { host },
+      }),
+      server.inject({
+        url: `/api/v1/projects/${projectId}/jobs`,
+        headers: { host },
+      }),
+    ]);
+
+    expect(responses.map((response) => response.statusCode)).toStrictEqual([
+      401, 401, 401, 401,
     ]);
   });
 

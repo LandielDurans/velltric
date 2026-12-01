@@ -1,5 +1,6 @@
 import type {
   HealthBody,
+  JobBody,
   ProjectBody,
   ReferenceBody,
   NavigationBody,
@@ -102,4 +103,35 @@ export function snapshotLines(snapshot: SnapshotBody): string[] {
       ? []
       : [`  limitations: ${snapshot.limitations.join(", ")}`]),
   ];
+}
+
+/** One line per job: identifier, state and stage, target. */
+export function jobLine(job: JobBody): string {
+  const stage = job.stage === null ? "" : ` (${job.stage})`;
+  return `${job.id}  ${job.state}${stage}  ${job.targetUrl}`;
+}
+
+/** A job and what it produced or why it failed. */
+export function jobLines(job: JobBody): string[] {
+  const lines = [jobLine(job)];
+  if (job.result !== null) {
+    const status =
+      job.result.status === null
+        ? "no response"
+        : `status ${String(job.result.status)}`;
+    lines.push(
+      `  loaded ${job.result.url} (${status}); ${String(job.result.blockedRequests)} requests outside the scope blocked`,
+      `  snapshot ${job.result.snapshotId}`,
+      job.result.blueprintId === null
+        ? "  no blueprint derived"
+        : `  blueprint ${job.result.blueprintId}`,
+    );
+  }
+  if (job.error !== null) {
+    lines.push(`  error: ${job.error}`);
+  }
+  if (job.limitations.length > 0) {
+    lines.push(`  limitations: ${job.limitations.join(", ")}`);
+  }
+  return lines;
 }

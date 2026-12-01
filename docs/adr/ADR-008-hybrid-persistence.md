@@ -42,6 +42,10 @@ Decided for blueprints (VLT-FND-013):
 
 - Schema version 5 adds a `STRICT` table `blueprints`: identifier, project, snapshot (unique), schema version, kind, derivation time and the content as JSON, checked with `json_valid` and limited to 256 KiB. A composite foreign key keeps a blueprint in its snapshot's project. A blueprint is written in the same transaction as its snapshot and evidence. Content is validated against the blueprint schema when read, and must agree with the columns it is found by; a stored blueprint that fails is reported with `StoredSnapshotIntegrityError`, never skipped. Version 4 is upgraded only when it holds exactly the schema this code wrote.
 
+Decided for jobs (VLT-FND-014):
+
+- Schema version 6 adds a `STRICT` table `jobs`: identifier, project, session, kind (`scan`), profile, state, stage, target URL without query string or fragment, creation, start and finish times, result and limitations as JSON, and error code. A row is validated when read, including the agreement between state, times, result and error, and a stored job that fails is reported with `StoredJobIntegrityError`. Version 5 is upgraded only when it holds exactly the schema this code wrote. Jobs are never deleted yet.
+
 ## Consequences
 
 Flexible storage; cross-store consistency and cleanup require design.
