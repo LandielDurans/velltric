@@ -467,6 +467,13 @@ describe("VelltricClient", () => {
         cssBytes: 1,
         blueprintBytes: 1,
       },
+      usage: {
+        projects: 1,
+        snapshots: 2,
+        artifactFiles: 3,
+        artifactBytes: 4,
+        databaseBytes: 5,
+      },
     };
 
     const read = await serve(200, JSON.stringify(status));

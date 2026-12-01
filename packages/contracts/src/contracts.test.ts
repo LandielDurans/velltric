@@ -627,6 +627,13 @@ describe("service status contract", () => {
       cssBytes: 1,
       blueprintBytes: 1,
     },
+    usage: {
+      projects: 1,
+      snapshots: 2,
+      artifactFiles: 3,
+      artifactBytes: 4,
+      databaseBytes: 5,
+    },
   };
 
   it("accepts the documented shape", () => {

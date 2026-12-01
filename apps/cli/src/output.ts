@@ -57,12 +57,16 @@ export function serviceStatusLines(
   status: ServiceStatusBody,
   port: number,
 ): string[] {
-  const { capabilities, limits } = status;
-  const megabytes = (bytes: number) => `${String(bytes / (1024 * 1024))} MB`;
+  const { capabilities, limits, usage } = status;
+  const megabytes = (bytes: number) => {
+    const value = bytes / (1024 * 1024);
+    return `${Number.isInteger(value) ? String(value) : value.toFixed(1)} MB`;
+  };
   return [
     statusLine(status, port),
     `  database schema ${String(status.schemaVersion)}; scan profiles: ${capabilities.scanProfiles.join(", ")}; evidence: ${capabilities.evidenceKinds.join(", ")}; blueprint schema ${capabilities.blueprintSchemaVersions.join(", ")}; events: ${capabilities.events ? "yes" : "no"}`,
     `  limits: ${String(limits.openSessions)} sessions, idle ${String(limits.sessionIdleSeconds / 60)} min; ${String(limits.runningJobs)} running and ${String(limits.waitingJobs)} waiting jobs of ${String(limits.jobSeconds)} s at most; screenshot ${megabytes(limits.screenshotBytes)}, HTML ${megabytes(limits.domBytes)}, CSS ${megabytes(limits.cssBytes)}, blueprint ${String(limits.blueprintBytes / 1024)} KiB`,
+    `  stored: ${String(usage.projects)} projects, ${String(usage.snapshots)} snapshots, ${String(usage.artifactFiles)} evidence files (${megabytes(usage.artifactBytes)}), database ${megabytes(usage.databaseBytes)}`,
   ];
 }
 

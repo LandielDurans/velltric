@@ -122,6 +122,13 @@ const serviceStatus = {
     cssBytes: 1,
     blueprintBytes: 1,
   },
+  usage: {
+    projects: 1,
+    snapshots: 2,
+    artifactFiles: 3,
+    artifactBytes: 4,
+    databaseBytes: 5,
+  },
 };
 
 function textOf(result: { content?: unknown }): string {
@@ -190,6 +197,7 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
             "schemaVersion",
             "capabilities",
             "limits",
+            "usage",
           ],
           additionalProperties: false,
         },

@@ -1109,6 +1109,13 @@ describe("velltric", () => {
             cssBytes: 10 * 1024 * 1024,
             blueprintBytes: 256 * 1024,
           },
+          usage: {
+            projects: 2,
+            snapshots: 7,
+            artifactFiles: 15,
+            artifactBytes: 3 * 1024 * 1024,
+            databaseBytes: 1024 * 1024,
+          },
         });
       }),
     );
@@ -1121,6 +1128,7 @@ describe("velltric", () => {
       "Velltric daemon is running: version 1.2.3, instance instance, port 43210.",
       "  database schema 6; scan profiles: basic; evidence: screenshot, dom, css; blueprint schema 1; events: no",
       "  limits: 4 sessions, idle 15 min; 2 running and 20 waiting jobs of 120 s at most; screenshot 20 MB, HTML 10 MB, CSS 10 MB, blueprint 256 KiB",
+      "  stored: 2 projects, 7 snapshots, 15 evidence files (3 MB), database 1 MB",
     ]);
   });
 

@@ -3,6 +3,9 @@ import { timingSafeEqual } from "node:crypto";
 import {
   addReference,
   checkScope,
+  deleteProject,
+  deleteSnapshot,
+  type ProjectEraser,
   createProject,
   getProject,
   grantScope,
@@ -117,6 +120,10 @@ export interface ServerDependencies {
   readonly version: string;
   /** The database schema version, reported by the service status. */
   readonly schemaVersion: number;
+  /** Deletes everything stored for a project in one transaction. */
+  readonly projectEraser: ProjectEraser;
+  /** Bytes of the database files, reported by the service status. */
+  readonly databaseBytes: () => Promise<number>;
   /** Port the server is bound to; used to check the Host header. */
   readonly boundPort: () => number | undefined;
 }
@@ -246,8 +253,9 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
 
     // What the service can do and its limits, for clients and agents to read
     // before they act. Never a project, URL, path or credential.
-    projects.get("/api/v1/service/status", (_request, reply) =>
-      reply.send(
+    projects.get("/api/v1/service/status", async (_request, reply) => {
+      const artifacts = await dependencies.artifactStore.usage();
+      return reply.send(
         serviceStatusBody.parse({
           status: "ok",
           instanceId: dependencies.instanceId,
@@ -270,8 +278,58 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
             cssBytes: evidenceSizeLimits.css,
             blueprintBytes: blueprintLimits.contentBytes,
           },
+          usage: {
+            projects: listProjects(dependencies.projectStore).length,
+            snapshots: dependencies.snapshotStore.countSnapshots(),
+            artifactFiles: artifacts.files,
+            artifactBytes: artifacts.bytes,
+            databaseBytes: await dependencies.databaseBytes(),
+          },
         }),
-      ),
+      );
+    });
+
+    // Deleting is the person's act, like granting scope: the admin token is
+    // required, and the CLI asks for confirmation in a terminal.
+    projects.delete<{ Params: { id: string } }>(
+      "/api/v1/projects/:id",
+      async (request, reply) => {
+        requireAdmin(request.headers.authorization);
+        await deleteProject(
+          {
+            projectStore: dependencies.projectStore,
+            projectActivity: {
+              isInUse: (projectId) =>
+                dependencies.sessionManager.list(projectId).length > 0 ||
+                dependencies.scanJobs.hasUnfinished(projectId),
+            },
+            projectEraser: dependencies.projectEraser,
+            storageReclaimer: {
+              release: (digests) =>
+                dependencies.artifactStore.release(digests, (sha256) =>
+                  dependencies.snapshotStore.isDigestReferenced(sha256),
+                ),
+            },
+          },
+          ProjectId.from(request.params.id),
+        );
+        return reply.code(204).send();
+      },
+    );
+
+    projects.delete<{ Params: { id: string } }>(
+      "/api/v1/snapshots/:id",
+      async (request, reply) => {
+        requireAdmin(request.headers.authorization);
+        await deleteSnapshot(
+          {
+            snapshotStore: dependencies.snapshotStore,
+            artifactStore: dependencies.artifactStore,
+          },
+          SnapshotId.from(request.params.id),
+        );
+        return reply.code(204).send();
+      },
     );
 
     projects.get("/api/v1/projects", (_request, reply) =>

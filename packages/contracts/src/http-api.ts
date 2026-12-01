@@ -79,6 +79,14 @@ export const serviceStatusBody = z.strictObject({
     cssBytes: z.number().int().positive(),
     blueprintBytes: z.number().int().positive(),
   }),
+  /** What is stored: counts and bytes, never names or paths. */
+  usage: z.strictObject({
+    projects: z.number().int().min(0),
+    snapshots: z.number().int().min(0),
+    artifactFiles: z.number().int().min(0),
+    artifactBytes: z.number().int().min(0),
+    databaseBytes: z.number().int().min(0),
+  }),
 });
 
 export type HealthBody = z.infer<typeof healthBody>;

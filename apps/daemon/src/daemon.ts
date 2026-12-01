@@ -1,5 +1,5 @@
 import { randomBytes, randomUUIDv7 } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, stat } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 
@@ -113,6 +113,12 @@ export async function startDaemon(
       join(dataDirectory, dataFiles.artifacts),
       options.platform,
     );
+    // Content a crash left between its publication and its record is
+    // removed before anything is served; nothing is being published yet.
+    await artifactStore.sweep((sha256) =>
+      database.snapshots.isDigestReferenced(sha256),
+    );
+    const databaseLocation = join(dataDirectory, dataFiles.database);
     const urlParser = new WhatwgUrlParser();
     const hostResolver = new NodeDnsHostResolver();
     const sessionManager = new SessionManager({
@@ -192,6 +198,20 @@ export async function startDaemon(
       instanceId: lock.instanceId,
       version: options.version,
       schemaVersion: workspaceSchemaVersion,
+      projectEraser: {
+        eraseProject: (projectId) => database.eraseProject(projectId),
+      },
+      databaseBytes: async () => {
+        let bytes = 0;
+        for (const suffix of ["", "-wal", "-shm"]) {
+          bytes += (
+            await stat(`${databaseLocation}${suffix}`).catch(() => ({
+              size: 0,
+            }))
+          ).size;
+        }
+        return bytes;
+      },
       boundPort: () => {
         const address = server.server.address();
         return typeof address === "object" && address !== null
