@@ -117,8 +117,9 @@ export function blueprintMarkdown(blueprint: Blueprint): string {
     "",
     "### Landmarks",
     "",
-    `- Elements: ${elements.length === 0 ? "none" : elements.join(", ")}`,
-    `- Roles: ${roles.length === 0 ? "none" : roles.join(", ")}`,
+    `- Landmark elements: ${elements.length === 0 ? "none" : elements.join(", ")}`,
+    // Only roles written in the page; the elements above have theirs.
+    `- Explicit ARIA roles: ${roles.length === 0 ? "none" : roles.join(", ")}`,
     "",
     "### Links",
     "",

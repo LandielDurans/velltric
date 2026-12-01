@@ -166,6 +166,8 @@ describe("blueprintMarkdown", () => {
     }
     expect(markdown).toContain("- URL: ` https://app.example/shop `");
     expect(markdown).toContain("- h1: Welcome");
+    expect(markdown).toContain("- Landmark elements: none");
+    expect(markdown).toContain("- Explicit ARIA roles: none");
     expect(markdown).toContain("  - h2: ");
     expect(markdown).toContain("- Limitations: frames not captured");
     expect(markdown).toContain(
