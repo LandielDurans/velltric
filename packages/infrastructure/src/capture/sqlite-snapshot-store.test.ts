@@ -238,8 +238,10 @@ describe("SqliteSnapshotStore", () => {
     expect(store.findSnapshot(first.id)).toBeUndefined();
     expect(store.listEvidence(first.id)).toStrictEqual([]);
     expect(store.findBlueprintOfSnapshot(first.id)).toBeUndefined();
-    expect(store.isDigestReferenced(sha("1"))).toBe(true);
-    expect(store.isDigestReferenced(sha("2"))).toBe(false);
+    expect([...store.referencedDigests([sha("1"), sha("2")])]).toStrictEqual([
+      sha("1"),
+    ]);
+    expect([...store.referencedDigests()]).toStrictEqual([sha("1")]);
     expect(store.countSnapshots()).toBe(1);
     expect(store.deleteSnapshot(first.id)).toBeUndefined();
   });

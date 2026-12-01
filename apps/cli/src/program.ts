@@ -197,7 +197,8 @@ export async function runCli(
               "This cannot be undone.",
             ],
             "Type the project name to confirm: ",
-            found.name.toLowerCase(),
+            // Compared as the answer is, with surrounding brackets dropped.
+            withoutBrackets(found.name.toLowerCase()),
             "Deleting",
           );
           await client.deleteProject(found.id);

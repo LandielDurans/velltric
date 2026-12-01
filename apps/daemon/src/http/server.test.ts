@@ -2046,6 +2046,18 @@ describe("captures and evidence", () => {
     expect(before).toMatchObject({ snapshots: 1, artifactFiles: 3 });
     expect(after).toMatchObject({ snapshots: 0, artifactFiles: 0 });
 
+    const ordinaryProject = await server.inject({
+      method: "DELETE",
+      url: `/api/v1/projects/${projectId}`,
+      headers: authorized,
+    });
+    expect(ordinaryProject.statusCode).toBe(403);
+    expect(errorOf(ordinaryProject.body)).toStrictEqual({
+      code: "admin_token_required",
+      message:
+        "Granting or revoking navigation scope, and deleting, require the admin token, which only a person's command can use.",
+    });
+
     // The project is in use while its session is open.
     const inUse = await server.inject({
       method: "DELETE",

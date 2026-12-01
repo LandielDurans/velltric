@@ -143,6 +143,8 @@ export class SessionManager {
   readonly #sessions = new Map<string, Entry>();
   #opening = 0;
   #closing = 0;
+  /** Sessions starting or stopping, by project: not listed, still active. */
+  readonly #transitioning = new Map<string, number>();
 
   constructor(ports: SessionManagerPorts) {
     this.#ports = ports;
@@ -157,6 +159,7 @@ export class SessionManager {
     }
 
     this.#opening += 1;
+    this.#shift(projectId, 1);
     try {
       const id = this.#ports.sessionIdSource.nextSessionId();
       const browserSession = await this.#ports.browser.open({
@@ -175,6 +178,29 @@ export class SessionManager {
       return { id, projectId };
     } finally {
       this.#opening -= 1;
+      this.#shift(projectId, -1);
+    }
+  }
+
+  /**
+   * Whether the project has a session open, starting, or stopping after the
+   * calls it had accepted. Never throws.
+   */
+  isInUse(projectId: ProjectId): boolean {
+    return (
+      (this.#transitioning.get(projectId.value) ?? 0) > 0 ||
+      [...this.#sessions.values()].some((entry) =>
+        entry.projectId.equals(projectId),
+      )
+    );
+  }
+
+  #shift(projectId: ProjectId, by: number): void {
+    const count = (this.#transitioning.get(projectId.value) ?? 0) + by;
+    if (count > 0) {
+      this.#transitioning.set(projectId.value, count);
+    } else {
+      this.#transitioning.delete(projectId.value);
     }
   }
 
@@ -445,6 +471,7 @@ export class SessionManager {
     entry.closed = true;
     this.#sessions.delete(entry.id.value);
     this.#closing += 1;
+    this.#shift(entry.projectId, 1);
     // The browser stops after the calls already accepted.
     const stopped = entry.queue.then(
       () => entry.browserSession.close(),
@@ -455,6 +482,7 @@ export class SessionManager {
       await stopped;
     } finally {
       this.#closing -= 1;
+      this.#shift(entry.projectId, -1);
     }
   }
 

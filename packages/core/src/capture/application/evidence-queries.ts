@@ -107,8 +107,9 @@ export async function deleteSnapshot(
     throw new SnapshotNotFoundError();
   }
 
+  const referenced = ports.snapshotStore.referencedDigests(digests);
   await ports.artifactStore.release(digests, (sha256) =>
-    ports.snapshotStore.isDigestReferenced(sha256),
+    referenced.has(sha256),
   );
 }
 

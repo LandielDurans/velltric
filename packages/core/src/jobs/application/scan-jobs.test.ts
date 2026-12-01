@@ -727,6 +727,19 @@ describe("ScanJobs recovery and stop", () => {
     expect(jobs.hasUnfinished(projectA)).toBe(false);
   });
 
+  it("counts a waiting job of a project whose running job has already timed out", async () => {
+    const { submit, jobs, timers } = setup();
+    await submit(1);
+    await submit(1);
+    await settle();
+
+    // The first job is finished but its step still runs; the second waits.
+    timers.started[0]?.fire();
+    await settle();
+
+    expect(jobs.hasUnfinished(projectA)).toBe(true);
+  });
+
   it("lists a project's jobs newest first and refuses an unknown project", async () => {
     const { submit, jobs } = setup();
     const first = await submit(1);

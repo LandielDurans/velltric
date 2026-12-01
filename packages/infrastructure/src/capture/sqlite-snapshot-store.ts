@@ -60,7 +60,8 @@ export class SqliteSnapshotStore implements SnapshotStore {
   readonly #deleteBlueprintOf: Database.Statement<[string]>;
   readonly #deleteEvidenceOf: Database.Statement<[string]>;
   readonly #deleteSnapshot: Database.Statement<[string]>;
-  readonly #digestReferenced: Database.Statement<[string]>;
+  readonly #allDigests: Database.Statement<[]>;
+  readonly #digestsAmong: Database.Statement<[string]>;
   readonly #countSnapshots: Database.Statement<[]>;
 
   constructor(database: Database.Database) {
@@ -77,8 +78,9 @@ export class SqliteSnapshotStore implements SnapshotStore {
     this.#deleteSnapshot = database.prepare(
       "DELETE FROM snapshots WHERE id = ?",
     );
-    this.#digestReferenced = database.prepare(
-      "SELECT 1 FROM evidence WHERE sha256 = ? LIMIT 1",
+    this.#allDigests = database.prepare("SELECT DISTINCT sha256 FROM evidence");
+    this.#digestsAmong = database.prepare(
+      "SELECT DISTINCT sha256 FROM evidence WHERE sha256 IN (SELECT value FROM json_each(?))",
     );
     this.#countSnapshots = database.prepare("SELECT count(*) FROM snapshots");
     this.#insertSnapshot = database.prepare(
@@ -248,8 +250,14 @@ export class SqliteSnapshotStore implements SnapshotStore {
     })();
   }
 
-  isDigestReferenced(sha256: string): boolean {
-    return this.#digestReferenced.get(sha256) !== undefined;
+  referencedDigests(among?: readonly string[]): ReadonlySet<string> {
+    const rows =
+      among === undefined
+        ? this.#allDigests.pluck().all()
+        : this.#digestsAmong.pluck().all(JSON.stringify(among));
+    return new Set(
+      rows.filter((digest): digest is string => typeof digest === "string"),
+    );
   }
 
   countSnapshots(): number {

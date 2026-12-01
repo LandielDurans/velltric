@@ -42,8 +42,11 @@ export interface SnapshotStore {
    * when there is no such snapshot.
    */
   deleteSnapshot(id: SnapshotId): readonly string[] | undefined;
-  /** Whether any evidence record refers to this digest. */
-  isDigestReferenced(sha256: string): boolean;
+  /**
+   * The digests that evidence records refer to: all of them, or those among
+   * `among`. One read, whatever the number of digests.
+   */
+  referencedDigests(among?: readonly string[]): ReadonlySet<string>;
   /** How many snapshots are stored, in every project. */
   countSnapshots(): number;
 }

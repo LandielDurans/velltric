@@ -115,9 +115,8 @@ export async function startDaemon(
     );
     // Content a crash left between its publication and its record is
     // removed before anything is served; nothing is being published yet.
-    await artifactStore.sweep((sha256) =>
-      database.snapshots.isDigestReferenced(sha256),
-    );
+    const referenced = database.snapshots.referencedDigests();
+    await artifactStore.sweep((sha256) => referenced.has(sha256));
     const databaseLocation = join(dataDirectory, dataFiles.database);
     const urlParser = new WhatwgUrlParser();
     const hostResolver = new NodeDnsHostResolver();

@@ -9,6 +9,9 @@ import { SqliteScopeGrantStore } from "./sqlite-scope-grant-store.js";
 import { WhatwgUrlParser } from "./whatwg-url-parser.js";
 import { prepareSchema } from "./workspace-schema.js";
 
+/** Rolls back the erasure of a project that does not exist. */
+class MissingProjectRollback extends Error {}
+
 /**
  * The SQLite database of the Workspace module. It owns the connection, brings
  * the schema to the current version, and offers the stores of the module.
@@ -16,9 +19,6 @@ import { prepareSchema } from "./workspace-schema.js";
  * Open it with `SqliteWorkspaceDatabase.open` and release it with `close`.
  * The caller always supplies the location: a file path or `:memory:`.
  */
-/** Rolls back the erasure of a project that does not exist. */
-class MissingProjectRollback extends Error {}
-
 export class SqliteWorkspaceDatabase {
   readonly #database: Database.Database;
   readonly projects: SqliteProjectStore;

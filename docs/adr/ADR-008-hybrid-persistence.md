@@ -50,7 +50,7 @@ Decided for deletion and storage reclamation (VLT-FND-016):
 
 - Deleting a project removes it with its references, scope grants, snapshots, evidence records, blueprints and jobs in one transaction. It is refused while the project has an open session or an unfinished job.
 - Deleting a snapshot removes it with its evidence records and blueprint in one transaction. Jobs whose result names it keep their record, whose identifiers then answer `404`.
-- After a deletion commits, the content its evidence referred to is removed when no remaining evidence record refers to it. Because content is shared by digest and a capture publishes before it records, publishing content that already exists marks it as just published, and content published in the last ten minutes is kept. A removal never fails a deletion: what is left is removed at the next start, when the daemon removes every content no record refers to before it serves.
+- After a deletion commits, the content its evidence referred to is removed when no remaining evidence record refers to it. Because content is shared by digest and a capture publishes before it records, a publication and a release of the same digest never run at the same time, and content published in the last ten minutes, by this process or by the file's time, is kept. A removal never fails a deletion, and the start-up sweep never fails a start: what is left is removed at a later start, when the daemon removes every content no record refers to before it serves.
 - There is no automatic retention: nothing is deleted unless the person asks. The service status reports the stored projects, snapshots, evidence files and their bytes, and the database's bytes. Adaptive retention stays open for the Knowledge increment.
 
 ## Consequences

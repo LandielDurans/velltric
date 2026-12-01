@@ -1007,13 +1007,17 @@ describe("SqliteWorkspaceDatabase.eraseProject", () => {
     expect(database.scopeGrants.listGrants(erased)).toStrictEqual([]);
     expect(database.snapshots.listSnapshots(erased, 10)).toStrictEqual([]);
     expect(database.jobs.list(erased, 10)).toStrictEqual([]);
-    expect(database.snapshots.isDigestReferenced("1".repeat(64))).toBe(false);
+    expect(database.snapshots.referencedDigests().has("1".repeat(64))).toBe(
+      false,
+    );
 
     expect(database.references.listReferences(kept)).toHaveLength(1);
     expect(database.scopeGrants.listGrants(kept)).toHaveLength(1);
     expect(database.snapshots.listSnapshots(kept, 10)).toHaveLength(1);
     expect(database.jobs.list(kept, 10)).toHaveLength(1);
-    expect(database.snapshots.isDigestReferenced("2".repeat(64))).toBe(true);
+    expect(database.snapshots.referencedDigests().has("2".repeat(64))).toBe(
+      true,
+    );
   });
 
   it("deletes nothing and answers undefined for a project that does not exist", () => {

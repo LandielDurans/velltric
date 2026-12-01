@@ -189,6 +189,31 @@ describe("velltric project delete and snapshot delete", () => {
     expect(output.stdout).toStrictEqual([`Deleted project ${project.id}.`]);
   });
 
+  it("confirms a project whose name is in brackets, typed as it is", async () => {
+    const calls: string[] = [];
+    const bracketed = connectionWith((method, url) => {
+      calls.push(method);
+      if (method === "DELETE") {
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      if (url.endsWith("/references")) return json(200, { references: [] });
+      if (url.endsWith("/scope/grants")) return json(200, { grants: [] });
+      if (url.endsWith("/snapshots")) return json(200, { snapshots: [] });
+      if (url.endsWith("/jobs")) return json(200, { jobs: [] });
+      return json(200, { ...project, name: "[Team]" });
+    });
+
+    const code = await runCli(
+      ["project", "delete", project.id],
+      recorder(),
+      refuseOrdinary,
+      { connectAsAdmin: bracketed, terminal: terminal(true, "[Team]") },
+    );
+
+    expect(code).toBe(exitCodes.success);
+    expect(calls.at(-1)).toBe("DELETE");
+  });
+
   it("deletes a snapshot after its identifier is typed", async () => {
     const output = recorder();
     const calls: string[] = [];

@@ -176,7 +176,7 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
       throw new HttpError(
         403,
         "admin_token_required",
-        "Granting or revoking navigation scope requires the admin token, which only a person's command can use.",
+        "Granting or revoking navigation scope, and deleting, require the admin token, which only a person's command can use.",
       );
     }
   };
@@ -300,15 +300,18 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
             projectStore: dependencies.projectStore,
             projectActivity: {
               isInUse: (projectId) =>
-                dependencies.sessionManager.list(projectId).length > 0 ||
+                dependencies.sessionManager.isInUse(projectId) ||
                 dependencies.scanJobs.hasUnfinished(projectId),
             },
             projectEraser: dependencies.projectEraser,
             storageReclaimer: {
-              release: (digests) =>
-                dependencies.artifactStore.release(digests, (sha256) =>
-                  dependencies.snapshotStore.isDigestReferenced(sha256),
-                ),
+              release: (digests) => {
+                const referenced =
+                  dependencies.snapshotStore.referencedDigests(digests);
+                return dependencies.artifactStore.release(digests, (sha256) =>
+                  referenced.has(sha256),
+                );
+              },
             },
           },
           ProjectId.from(request.params.id),

@@ -314,8 +314,11 @@ class Snapshots {
     );
     return removed.map((item) => item.sha256);
   }
-  isDigestReferenced(sha256: string): boolean {
-    return this.evidence.some((item) => item.sha256 === sha256);
+  referencedDigests(among?: readonly string[]): ReadonlySet<string> {
+    const referenced = new Set(this.evidence.map((item) => item.sha256));
+    return among === undefined
+      ? referenced
+      : new Set(among.filter((sha256) => referenced.has(sha256)));
   }
   countSnapshots(): number {
     return this.snapshots.length;
@@ -1206,6 +1209,46 @@ describe("SessionManager capture blueprints", () => {
 
     expect(blueprint).toBeUndefined();
     expect(snapshot.limitations).toStrictEqual(["blueprint_not_derived"]);
+  });
+});
+
+describe("SessionManager isInUse", () => {
+  it("counts sessions starting, open, and stopping after the calls they accepted", async () => {
+    const { manager, browser, grants } = setup(publicDns);
+    grants.add(projectA, "https://app.example", "/");
+    let started: () => void = () => undefined;
+    const originalOpen = browser.open.bind(browser);
+    browser.open = async (input) => {
+      await new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      return originalOpen(input);
+    };
+
+    expect(manager.isInUse(a)).toBe(false);
+    const opening = manager.open(a);
+    expect(manager.isInUse(a)).toBe(true);
+    expect(manager.isInUse(b)).toBe(false);
+    started();
+    const session = await opening;
+    expect(manager.isInUse(a)).toBe(true);
+
+    let release: () => void = () => undefined;
+    browser.hold = new Promise((resolve) => {
+      release = resolve;
+    });
+    const navigating = manager.navigate(session.id, "https://app.example/");
+    const closing = manager.close(session.id);
+    // Closed for callers, but its accepted navigation still runs.
+    expect(manager.list(a)).toStrictEqual([]);
+    expect(manager.isInUse(a)).toBe(true);
+    release();
+    await navigating;
+    await closing;
+    expect(manager.isInUse(a)).toBe(false);
+    expect(
+      manager.isInUse(ProjectId.from("01890000-0000-7000-8000-00000000000f")),
+    ).toBe(false);
   });
 });
 
