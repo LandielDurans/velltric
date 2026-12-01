@@ -1078,20 +1078,49 @@ describe("velltric", () => {
     expect(output.stdout).toStrictEqual(["No projects."]);
   });
 
-  it("shows the daemon status", async () => {
+  it("shows the daemon status, what it can do and its limits", async () => {
     const output = recorder();
+    const requested: string[] = [];
 
     const code = await runCli(
       ["status"],
       output,
-      connectionWith(() =>
-        json(200, { status: "ok", instanceId: "instance", version: "1.2.3" }),
-      ),
+      connectionWith((_method, url) => {
+        requested.push(url);
+        return json(200, {
+          status: "ok",
+          instanceId: "instance",
+          version: "1.2.3",
+          schemaVersion: 6,
+          capabilities: {
+            scanProfiles: ["basic"],
+            evidenceKinds: ["screenshot", "dom", "css"],
+            blueprintSchemaVersions: [1],
+            events: false,
+          },
+          limits: {
+            openSessions: 4,
+            sessionIdleSeconds: 900,
+            runningJobs: 2,
+            waitingJobs: 20,
+            jobSeconds: 120,
+            screenshotBytes: 20 * 1024 * 1024,
+            domBytes: 10 * 1024 * 1024,
+            cssBytes: 10 * 1024 * 1024,
+            blueprintBytes: 256 * 1024,
+          },
+        });
+      }),
     );
 
     expect(code).toBe(exitCodes.success);
+    expect(requested).toStrictEqual([
+      "http://127.0.0.1:43210/api/v1/service/status",
+    ]);
     expect(output.stdout).toStrictEqual([
       "Velltric daemon is running: version 1.2.3, instance instance, port 43210.",
+      "  database schema 6; scan profiles: basic; evidence: screenshot, dom, css; blueprint schema 1; events: no",
+      "  limits: 4 sessions, idle 15 min; 2 running and 20 waiting jobs of 120 s at most; screenshot 20 MB, HTML 10 MB, CSS 10 MB, blueprint 256 KiB",
     ]);
   });
 

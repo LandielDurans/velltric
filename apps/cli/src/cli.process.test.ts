@@ -120,7 +120,11 @@ describe("velltric command against a real daemon", () => {
     expect(status.code).toBe(0);
     expect(status.stdout).toMatch(/^Velltric daemon is running: version /);
     const statusJson = await run("--json", "status");
-    expect(JSON.parse(statusJson.stdout)).toMatchObject({ status: "ok" });
+    expect(JSON.parse(statusJson.stdout)).toMatchObject({
+      status: "ok",
+      schemaVersion: 6,
+      capabilities: { scanProfiles: ["basic"], events: false },
+    });
 
     const created = await run("project", "create", "Checkout");
     expect(created.code).toBe(0);
