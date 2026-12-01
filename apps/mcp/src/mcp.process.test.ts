@@ -114,6 +114,7 @@ describe("velltric-mcp over STDIO against a real daemon", () => {
     expect(status.structuredContent).toMatchObject({
       status: "ok",
       instanceId: state.instanceId,
+      capabilities: { scanProfiles: ["basic"], events: false },
     });
 
     const created = await client.callTool({

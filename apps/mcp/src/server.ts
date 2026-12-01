@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import type { VelltricClient } from "@velltric/client";
 import {
-  healthBody,
+  serviceStatusBody,
   projectBody,
   projectListBody,
   referenceBody,
@@ -108,11 +108,11 @@ export function createVelltricMcpServer(
     {
       title: "Velltric status",
       description:
-        "Check whether the local Velltric daemon is running, and report its version and instance identifier.",
-      outputSchema: healthBody,
+        "Check whether the local Velltric daemon is running, and learn what it can do before acting: its version, database schema, scan profiles, evidence kinds, blueprint schema versions, whether events exist, and its limits on sessions, jobs and sizes.",
+      outputSchema: serviceStatusBody,
       annotations: { readOnlyHint: true },
     },
-    () => call((client) => client.health()),
+    () => call((client) => client.serviceStatus()),
   );
 
   server.registerTool(

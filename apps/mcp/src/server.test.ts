@@ -100,6 +100,30 @@ async function connect(
   return client;
 }
 
+const serviceStatus = {
+  status: "ok",
+  instanceId: "i",
+  version: "v",
+  schemaVersion: 6,
+  capabilities: {
+    scanProfiles: ["basic"],
+    evidenceKinds: ["screenshot", "dom", "css"],
+    blueprintSchemaVersions: [1],
+    events: false,
+  },
+  limits: {
+    openSessions: 4,
+    sessionIdleSeconds: 900,
+    runningJobs: 2,
+    waitingJobs: 20,
+    jobSeconds: 120,
+    screenshotBytes: 1,
+    domBytes: 1,
+    cssBytes: 1,
+    blueprintBytes: 1,
+  },
+};
+
 function textOf(result: { content?: unknown }): string {
   const blocks = (result.content ?? []) as { type: string; text?: string }[];
   return blocks.map((block) => block.text ?? "").join("\n");
@@ -159,7 +183,14 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
       );
       expect(outputs).toStrictEqual({
         velltric_status: {
-          required: ["status", "instanceId", "version"],
+          required: [
+            "status",
+            "instanceId",
+            "version",
+            "schemaVersion",
+            "capabilities",
+            "limits",
+          ],
           additionalProperties: false,
         },
         velltric_project_create: {
@@ -896,8 +927,8 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
       const client = await connect(
         era,
         scripted((method, url) => {
-          if (url.endsWith("/health")) {
-            return json(200, { status: "ok", instanceId: "i", version: "v" });
+          if (url.endsWith("/service/status")) {
+            return json(200, serviceStatus);
           }
           if (method === "POST") {
             return json(201, project);
@@ -922,7 +953,7 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
       ];
 
       expect(results.map((result) => result.structuredContent)).toStrictEqual([
-        { status: "ok", instanceId: "i", version: "v" },
+        serviceStatus,
         project,
         { projects: [project] },
         project,
@@ -934,7 +965,7 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         );
       }
       expect(calls).toStrictEqual([
-        "GET http://127.0.0.1:43210/api/v1/health",
+        "GET http://127.0.0.1:43210/api/v1/service/status",
         "POST http://127.0.0.1:43210/api/v1/projects",
         "GET http://127.0.0.1:43210/api/v1/projects",
         `GET http://127.0.0.1:43210/api/v1/projects/${project.id}`,
