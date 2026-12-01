@@ -11,6 +11,7 @@ export {
   blueprintBody,
   type BlueprintQuery,
   blueprintQuery,
+  eventsQuery,
   type CaptureBody,
   captureBody,
   type JobBody,

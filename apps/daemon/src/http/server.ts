@@ -6,6 +6,7 @@ import {
   deleteProject,
   deleteSnapshot,
   type ProjectEraser,
+  ProjectNotFoundError,
   createProject,
   getProject,
   grantScope,
@@ -26,7 +27,9 @@ import {
   type ScopeGrantIdSource,
   type ScopeGrantStore,
   type ArtifactStore,
+  type Blueprint,
   BlueprintId,
+  blueprintMarkdown,
   blueprintLimits,
   blueprintSchemaVersion,
   evidenceKinds,
@@ -78,6 +81,7 @@ import {
   sessionListBody,
   blueprintBody,
   blueprintQuery,
+  eventsQuery,
   type JobBody,
   jobBody,
   jobListBody,
@@ -95,6 +99,12 @@ import type { Socket } from "node:net";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 
 import { HttpError, invalidRequest, mapError } from "./http-errors.js";
+import {
+  EventStream,
+  type JobEventBus,
+  keepAliveInterval,
+  TooManyStreamsError,
+} from "./job-event-bus.js";
 
 export interface ServerDependencies {
   readonly projectStore: ProjectStore;
@@ -107,6 +117,10 @@ export interface ServerDependencies {
   readonly hostResolver: HostResolver;
   readonly sessionManager: SessionManager;
   readonly scanJobs: ScanJobs;
+  /** Relays job changes to the open event streams. */
+  readonly jobEventBus: JobEventBus;
+  /** How often a stream sends a keep-alive comment, in milliseconds. */
+  readonly keepAliveInterval?: number;
   readonly snapshotStore: SnapshotStore;
   readonly artifactStore: ArtifactStore;
   /** Bearer token required by every route except health. */
@@ -265,7 +279,7 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
             scanProfiles: [...scanProfiles],
             evidenceKinds: [...evidenceKinds],
             blueprintSchemaVersions: [blueprintSchemaVersion],
-            events: false,
+            events: true,
           },
           limits: {
             openSessions: sessionLimit,
@@ -295,27 +309,36 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
       "/api/v1/projects/:id",
       async (request, reply) => {
         requireAdmin(request.headers.authorization);
-        await deleteProject(
-          {
-            projectStore: dependencies.projectStore,
-            projectActivity: {
-              isInUse: (projectId) =>
-                dependencies.sessionManager.isInUse(projectId) ||
-                dependencies.scanJobs.hasUnfinished(projectId),
-            },
-            projectEraser: dependencies.projectEraser,
-            storageReclaimer: {
-              release: (digests) => {
-                const referenced =
-                  dependencies.snapshotStore.referencedDigests(digests);
-                return dependencies.artifactStore.release(digests, (sha256) =>
-                  referenced.has(sha256),
-                );
+        const projectId = ProjectId.from(request.params.id);
+        try {
+          await deleteProject(
+            {
+              projectStore: dependencies.projectStore,
+              projectActivity: {
+                isInUse: (projectId) =>
+                  dependencies.sessionManager.isInUse(projectId) ||
+                  dependencies.scanJobs.hasUnfinished(projectId),
+              },
+              projectEraser: dependencies.projectEraser,
+              storageReclaimer: {
+                release: (digests) => {
+                  const referenced =
+                    dependencies.snapshotStore.referencedDigests(digests);
+                  return dependencies.artifactStore.release(digests, (sha256) =>
+                    referenced.has(sha256),
+                  );
+                },
               },
             },
-          },
-          ProjectId.from(request.params.id),
-        );
+            projectId,
+          );
+        } finally {
+          // Its event streams end with it, even if releasing its content
+          // failed after it was erased.
+          if (dependencies.projectStore.findById(projectId) === undefined) {
+            dependencies.jobEventBus.closeProject(projectId.value);
+          }
+        }
         return reply.code(204).send();
       },
     );
@@ -641,18 +664,16 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
         }
 
         const { snapshotId } = parsed.data;
-        return reply.send(
-          blueprintBody.parse(
-            getProjectBlueprint(
-              {
-                projectStore: dependencies.projectStore,
-                snapshotStore: dependencies.snapshotStore,
-              },
-              projectId,
-              snapshotId === undefined
-                ? undefined
-                : SnapshotId.from(snapshotId),
-            ),
+        return sendBlueprint(
+          request.headers.accept,
+          reply,
+          getProjectBlueprint(
+            {
+              projectStore: dependencies.projectStore,
+              snapshotStore: dependencies.snapshotStore,
+            },
+            projectId,
+            snapshotId === undefined ? undefined : SnapshotId.from(snapshotId),
           ),
         );
       },
@@ -661,14 +682,70 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
     projects.get<{ Params: { id: string } }>(
       "/api/v1/blueprints/:id",
       (request, reply) =>
-        reply.send(
-          blueprintBody.parse(
-            getBlueprint(
-              { snapshotStore: dependencies.snapshotStore },
-              BlueprintId.from(request.params.id),
-            ),
+        sendBlueprint(
+          request.headers.accept,
+          reply,
+          getBlueprint(
+            { snapshotStore: dependencies.snapshotStore },
+            BlueprintId.from(request.params.id),
           ),
         ),
+    );
+
+    // Job events, as Server-Sent Events: notifications only, with no replay;
+    // a client that reconnects reads the project's jobs to recover.
+    // No HEAD route: a HEAD request must not hold a stream it never reads.
+    projects.get(
+      "/api/v1/events",
+      { exposeHeadRoute: false },
+      (request, reply) => {
+        const parsed = eventsQuery.safeParse(request.query);
+        if (!parsed.success) {
+          throw invalidRequest(parsed.error);
+        }
+        const projectId = ProjectId.from(parsed.data.projectId);
+        if (dependencies.projectStore.findById(projectId) === undefined) {
+          throw new ProjectNotFoundError(projectId);
+        }
+
+        const raw = reply.raw;
+        const stream = new EventStream({
+          projectId: projectId.value,
+          sink: raw,
+          serialize: toJobBody,
+        });
+        try {
+          dependencies.jobEventBus.add(stream);
+        } catch (error) {
+          if (error instanceof TooManyStreamsError) {
+            throw new HttpError(429, "too_many_streams", error.message);
+          }
+          throw error;
+        }
+
+        void reply.hijack();
+        raw.writeHead(200, {
+          "content-type": "text/event-stream; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          connection: "keep-alive",
+        });
+        raw.write(": open\n\n");
+        const keepAlive = setInterval(() => {
+          stream.keepAlive();
+        }, dependencies.keepAliveInterval ?? keepAliveInterval);
+        keepAlive.unref();
+        stream.onClose(() => {
+          clearInterval(keepAlive);
+        });
+        // The client went away, or the response ended.
+        raw.once("close", () => {
+          stream.close();
+        });
+        if (raw.destroyed) {
+          stream.close();
+        }
+      },
     );
 
     projects.get<{ Params: { id: string } }>(
@@ -715,6 +792,49 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
   });
 
   return server;
+}
+
+/**
+ * Whether an `Accept` header prefers Markdown: it names `text/markdown`
+ * with a quality above zero and at least that of `application/json`.
+ * Wildcards choose JSON.
+ */
+export function acceptsMarkdown(accept: string | undefined): boolean {
+  const quality = { "text/markdown": 0, "application/json": 0 };
+  for (const range of (accept ?? "").split(",")) {
+    const [type = "", ...parameters] = range
+      .split(";")
+      .map((part) => part.trim());
+    const name = type.toLowerCase();
+    if (name !== "text/markdown" && name !== "application/json") {
+      continue;
+    }
+    const q = parameters
+      .map((parameter) => /^q\s*=\s*([01](?:\.\d{0,3})?)$/i.exec(parameter))
+      .find((match) => match !== null)?.[1];
+    quality[name] = Math.max(quality[name], q === undefined ? 1 : Number(q));
+  }
+  return (
+    quality["text/markdown"] > 0 &&
+    quality["text/markdown"] >= quality["application/json"]
+  );
+}
+
+/** A blueprint as JSON, or as Markdown when the request asks for it. */
+function sendBlueprint(
+  accept: string | undefined,
+  reply: FastifyReply,
+  blueprint: Blueprint,
+): FastifyReply {
+  // The answer depends on the Accept header.
+  void reply.header("vary", "accept");
+  if (acceptsMarkdown(accept)) {
+    return reply
+      .type("text/markdown; charset=utf-8")
+      .header("x-content-type-options", "nosniff")
+      .send(blueprintMarkdown(blueprint));
+  }
+  return reply.send(blueprintBody.parse(blueprint));
 }
 
 function toJobBody(job: Job): JobBody {

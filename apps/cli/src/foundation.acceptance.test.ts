@@ -239,7 +239,7 @@ describe("the Foundation's first vertical slice", () => {
     // 1. What the service can do.
     expect(await mcp.call("velltric_status")).toMatchObject({
       status: "ok",
-      capabilities: { scanProfiles: ["basic"], events: false },
+      capabilities: { scanProfiles: ["basic"], events: true },
     });
 
     // 2–3. A project and the application it observes.

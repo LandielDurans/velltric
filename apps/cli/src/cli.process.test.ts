@@ -244,7 +244,7 @@ describe("velltric command against a real daemon", () => {
     expect(JSON.parse(statusJson.stdout)).toMatchObject({
       status: "ok",
       schemaVersion: 6,
-      capabilities: { scanProfiles: ["basic"], events: false },
+      capabilities: { scanProfiles: ["basic"], events: true },
     });
 
     const created = await run("project", "create", "Checkout");
