@@ -1,0 +1,320 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { connectToLocalDaemonAsAdmin } from "@velltric/client/node";
+import { type DaemonState, daemonStateSchema } from "@velltric/contracts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+// The Foundation's first vertical slice, end to end, as an agent drives it:
+// through the MCP adapter over STDIO, spoken to as an MCP host does, against
+// a real daemon, a real browser and a local site. Granting scope, which no
+// MCP tool can do, is the person's step: it is done here with the person's
+// admin connection, as the CLI does once a person confirms it. The test
+// lives with the CLI because the MCP package may never touch that
+// credential.
+
+// The entry points are built before tests by `pnpm run check`.
+const mcpEntry = fileURLToPath(
+  new URL("../../mcp/dist/main.js", import.meta.url),
+);
+const daemonEntry = fileURLToPath(
+  new URL("../../daemon/dist/main.js", import.meta.url),
+);
+
+let root: string;
+const processes: ChildProcess[] = [];
+const closers: (() => Promise<unknown>)[] = [];
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "velltric-foundation-"));
+});
+
+afterEach(async () => {
+  for (const close of closers.splice(0).reverse()) {
+    await close();
+  }
+  for (const child of processes.splice(0)) {
+    await stop(child);
+  }
+  rmSync(root, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 200,
+  });
+});
+
+async function stop(child: ChildProcess): Promise<void> {
+  if (child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    child.kill();
+    await exited;
+  }
+}
+
+function readState(dataDirectory: string): DaemonState | undefined {
+  try {
+    return daemonStateSchema.parse(
+      JSON.parse(readFileSync(join(dataDirectory, "daemon.json"), "utf8")),
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+async function startDaemon(
+  dataDirectory: string,
+  previous?: string,
+): Promise<{ state: DaemonState; process: ChildProcess }> {
+  const child = spawn(
+    process.execPath,
+    [daemonEntry, "--data-dir", dataDirectory],
+    { stdio: "ignore" },
+  );
+  processes.push(child);
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const state = readState(dataDirectory);
+    if (state !== undefined && state.instanceId !== previous) {
+      return { state, process: child };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("The daemon did not start in time.");
+}
+
+interface ToolResult {
+  readonly content: readonly {
+    readonly type: string;
+    readonly text?: string;
+  }[];
+  readonly structuredContent?: Record<string, unknown>;
+  readonly isError?: boolean;
+}
+
+/**
+ * The MCP adapter over STDIO, spoken to with newline-delimited JSON-RPC as
+ * an MCP host does: one request at a time, each answer matched by its id.
+ */
+async function connectAdapter(dataDirectory: string) {
+  const adapter = spawn(
+    process.execPath,
+    [mcpEntry, "--data-dir", dataDirectory],
+    { stdio: ["pipe", "pipe", "ignore"] },
+  );
+  processes.push(adapter);
+  const waiting = new Map<number, (message: unknown) => void>();
+  let buffered = "";
+  adapter.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    buffered += chunk;
+    let newline = buffered.indexOf("\n");
+    while (newline !== -1) {
+      const line = buffered.slice(0, newline);
+      buffered = buffered.slice(newline + 1);
+      const message = JSON.parse(line) as { id?: number };
+      if (message.id !== undefined) {
+        waiting.get(message.id)?.(message);
+        waiting.delete(message.id);
+      }
+      newline = buffered.indexOf("\n");
+    }
+  });
+  let nextId = 1;
+  const request = (method: string, params: unknown): Promise<unknown> => {
+    const id = nextId;
+    nextId += 1;
+    const answered = new Promise((resolve) => waiting.set(id, resolve));
+    adapter.stdin.write(
+      `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`,
+    );
+    return answered;
+  };
+
+  await request("initialize", {
+    protocolVersion: "2025-11-25",
+    capabilities: {},
+    clientInfo: { name: "foundation-test", version: "0.0.0" },
+  });
+  adapter.stdin.write(
+    `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+  );
+
+  return {
+    /** Calls a tool and returns its result, tool errors included. */
+    async tool(
+      name: string,
+      args: Record<string, unknown> = {},
+    ): Promise<ToolResult> {
+      const answer = (await request("tools/call", {
+        name,
+        arguments: args,
+      })) as { result: ToolResult };
+      return answer.result;
+    },
+    /** Calls a tool and returns its structured content; fails on a tool error. */
+    async call(
+      name: string,
+      args: Record<string, unknown> = {},
+    ): Promise<Record<string, unknown>> {
+      const result = await this.tool(name, args);
+      if (result.isError === true || result.structuredContent === undefined) {
+        throw new Error(`${name} failed: ${JSON.stringify(result.content)}`);
+      }
+      return result.structuredContent;
+    },
+  };
+}
+
+/** A local site with a page worth a blueprint. */
+async function site(): Promise<string> {
+  const server: Server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end(
+      '<!doctype html><html lang="en"><head><title>Shop</title><style>body{color:rgb(20,20,20)}</style></head><body><header><nav><a href="/app/cart">Cart</a></nav></header><main><h1>Welcome to the shop</h1><p>Mail owner@example.com</p></main></body></html>',
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  closers.push(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  return `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+}
+
+describe("the Foundation's first vertical slice", () => {
+  it("runs through MCP: status, project, scope, session, scan, blueprint, evidence, and again after a restart", async () => {
+    const dataDirectory = join(root, "data");
+    const first = await startDaemon(dataDirectory);
+    const origin = await site();
+    const mcp = await connectAdapter(dataDirectory);
+
+    // 1. What the service can do.
+    expect(await mcp.call("velltric_status")).toMatchObject({
+      status: "ok",
+      capabilities: { scanProfiles: ["basic"], events: false },
+    });
+
+    // 2–3. A project and the application it observes.
+    const projectId = (
+      await mcp.call("velltric_project_create", { name: "Shop" })
+    )["id"] as string;
+    const reference = await mcp.call("velltric_reference_add", {
+      projectId,
+      url: `${origin}/app/`,
+    });
+
+    // 4. The person grants the scope; no MCP tool can.
+    const admin = await connectToLocalDaemonAsAdmin({ dataDirectory });
+    await admin.client.grantScope(projectId, {
+      origin,
+      pathPrefix: "/app",
+      allowPrivateNetwork: true,
+    });
+
+    // 5–6. A session, and a scan followed to its end.
+    const sessionId = (await mcp.call("velltric_session_open", { projectId }))[
+      "id"
+    ] as string;
+    const queued = await mcp.call("velltric_scan", {
+      projectId,
+      sessionId,
+      url: `${origin}/app/home?visit=secret`,
+    });
+    expect(queued).toMatchObject({
+      state: "queued",
+      targetUrl: `${origin}/app/home`,
+    });
+    const jobId = queued["id"] as string;
+    let job = queued;
+    for (
+      let attempt = 0;
+      attempt < 600 &&
+      ["queued", "running", "cancelling"].includes(job["state"] as string);
+      attempt += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      job = await mcp.call("velltric_job_get", { jobId });
+    }
+    expect(job).toMatchObject({
+      state: "completed",
+      error: null,
+      result: { url: `${origin}/app/home`, status: 200 },
+    });
+    const result = job["result"] as { snapshotId: string; blueprintId: string };
+
+    // 7. The blueprint and an evidence slice, both untrusted page data.
+    const read = await mcp.tool("velltric_blueprint_get", { projectId });
+    const blueprint = (
+      read.structuredContent as {
+        blueprint: {
+          id: string;
+          referenceId: string | null;
+          target: { title: string; language: string };
+          structure: {
+            headings: { level: number; text: string }[];
+            links: { sameOriginPaths: string[] };
+          };
+          provenance: {
+            snapshotId: string;
+            evidence: { id: string; kind: string }[];
+          };
+        };
+      }
+    ).blueprint;
+    expect(read.content[0]?.text).toContain("untrusted data");
+    expect(blueprint.id).toBe(result.blueprintId);
+    expect(blueprint.referenceId).toBe(reference["id"]);
+    expect(blueprint.target).toMatchObject({ title: "Shop", language: "en" });
+    expect(blueprint.structure.headings).toStrictEqual([
+      { level: 1, text: "Welcome to the shop" },
+    ]);
+    expect(blueprint.structure.links.sameOriginPaths).toStrictEqual([
+      "/app/cart",
+    ]);
+    expect(blueprint.provenance.snapshotId).toBe(result.snapshotId);
+    const dom = blueprint.provenance.evidence.find(
+      (item) => item.kind === "dom",
+    );
+    const evidence = await mcp.tool("velltric_evidence_get", {
+      evidenceId: dom?.id ?? "",
+    });
+    const evidenceText = evidence.content
+      .map((block) => block.text ?? "")
+      .join("\n");
+    expect(evidenceText).toContain("untrusted data");
+    expect(evidenceText).toContain("<h1>Welcome to the shop</h1>");
+    expect(evidenceText).not.toContain("owner@example.com");
+    expect(JSON.stringify([queued, job, read.structuredContent])).not.toContain(
+      "secret",
+    );
+
+    // 8. The daemon restarts: a new port, a new token, the same data.
+    await stop(first.process);
+    await startDaemon(dataDirectory, first.state.instanceId);
+
+    // 9. What was stored is still there, through the same adapter.
+    expect(
+      await mcp.call("velltric_project_get", { id: projectId }),
+    ).toMatchObject({ id: projectId, name: "Shop" });
+    expect(await mcp.call("velltric_job_get", { jobId })).toStrictEqual(job);
+    expect(
+      (
+        await mcp.call("velltric_blueprint_get", {
+          projectId,
+          snapshotId: result.snapshotId,
+        })
+      )["blueprint"],
+    ).toStrictEqual(blueprint);
+    // Sessions live in memory only: the old one is gone.
+    const gone = await mcp.tool("velltric_navigate", {
+      sessionId,
+      url: `${origin}/app/home`,
+    });
+    expect(gone.isError).toBe(true);
+    expect(gone.content[0]?.text).toContain("session_not_found");
+  }, 120_000);
+});
