@@ -51,6 +51,11 @@ export {
   type UsageCount,
 } from "./domain/blueprint.js";
 export {
+  blueprintMarkdown,
+  markdownCode,
+  markdownText,
+} from "./domain/blueprint-markdown.js";
+export {
   type BlueprintSource,
   deriveBlueprint,
   type StyledElement,

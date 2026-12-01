@@ -33,6 +33,7 @@ export type { JobIdSource } from "./application/job-id-source.js";
 export type { JobStore } from "./application/job-store.js";
 export type { Timer } from "./application/timer.js";
 export {
+  type JobEvents,
   jobLimits,
   ScanJobs,
   type ScanJobsPorts,
