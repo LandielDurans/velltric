@@ -301,9 +301,12 @@ describe("velltric-mcp over STDIO against a real daemon", () => {
       params: { name: "velltric_project_get", arguments: { id: "NOPE" } },
     });
 
+    // The two tool calls run at once and may answer in either order: wait
+    // for both before closing the adapter's input.
     for (
       let attempt = 0;
-      attempt < 400 && !stdout.includes('"id":4');
+      attempt < 400 &&
+      !(stdout.includes('"id":3') && stdout.includes('"id":4'));
       attempt += 1
     ) {
       await new Promise((resolve) => setTimeout(resolve, 25));
@@ -326,9 +329,13 @@ describe("velltric-mcp over STDIO against a real daemon", () => {
     for (const message of messages) {
       expect(message.jsonrpc).toBe("2.0");
     }
-    expect(messages.map((message) => message.id)).toStrictEqual([1, 2, 3, 4]);
-    expect(messages[2]?.result?.isError ?? false).toBe(false);
-    expect(messages[3]?.result?.isError).toBe(true);
+    expect(
+      messages.map((message) => message.id).toSorted((a = 0, b = 0) => a - b),
+    ).toStrictEqual([1, 2, 3, 4]);
+    const answer = (id: number) =>
+      messages.find((message) => message.id === id)?.result;
+    expect(answer(3)?.isError ?? false).toBe(false);
+    expect(answer(4)?.isError).toBe(true);
     expect(stderr).toMatch(/^Velltric MCP adapter \S+ serving on stdio\.\n$/);
     expect(stdout + stderr).not.toContain(state.token);
   }, 30_000);
