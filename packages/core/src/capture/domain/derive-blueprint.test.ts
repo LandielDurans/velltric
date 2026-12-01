@@ -506,6 +506,95 @@ describe("deriveBlueprint sanitization", () => {
     expect(JSON.stringify(blueprint)).not.toContain("Ab1Ab1");
   });
 
+  it("separates words at line breaks and block elements, as a reader sees them", () => {
+    const blueprint = derive(
+      page(
+        element(
+          "H1",
+          [],
+          [
+            text("Design the"),
+            element("BR"),
+            element("SPAN", [], [text("visible.")]),
+            element("br"),
+            element("EM", [], [text("Understand the")]),
+            element("BR"),
+            element("EM", [], [text("invisible.")]),
+          ],
+        ),
+        element(
+          "H2",
+          [],
+          [
+            element("DIV", [], [text("one")]),
+            element("P", [], [text("two")]),
+            text("three"),
+            element("LI", [], [text("four")]),
+            element("HR"),
+            text("five"),
+          ],
+        ),
+        element(
+          "H3",
+          [],
+          [
+            text("in"),
+            element("SPAN", [], [text("line")]),
+            element("STRONG", [], [text("d")]),
+            element("A", [["href", "/x"]], [text("!")]),
+          ],
+        ),
+        // A hidden block separates nothing, and adds no text.
+        element(
+          "H4",
+          [],
+          [
+            text("a"),
+            element("TEMPLATE", [], [element("DIV", [], [text("x")])]),
+            text("b"),
+          ],
+        ),
+      ),
+    );
+
+    expect(
+      blueprint.structure.headings.map((heading) => heading.text),
+    ).toStrictEqual([
+      "Design the visible. Understand the invisible.",
+      "one two three four five",
+      "inlined!",
+      "ab",
+    ]);
+  });
+
+  it("separates words of the title at line breaks", () => {
+    const blueprint = derive({
+      kind: "document",
+      children: [
+        element(
+          "HTML",
+          [],
+          [
+            element(
+              "HEAD",
+              [],
+              [
+                element(
+                  "TITLE",
+                  [],
+                  [text("Shop"), element("BR"), text("front")],
+                ),
+              ],
+            ),
+            element("BODY"),
+          ],
+        ),
+      ],
+    });
+
+    expect(blueprint.target.title).toBe("Shop front");
+  });
+
   it("leaves control characters out of texts", () => {
     const control = String.fromCharCode(1, 27, 127, 155);
     const blueprint = derive(page(element("H1", [], [text(`a${control}b`)])));
