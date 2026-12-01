@@ -20,7 +20,7 @@ Wire contracts shared by the Velltric daemon and its clients, defined with Zod.
 | `sessionBody`                       | An open browser session: `{ id, projectId, state: "open" }`                                                                                                     |
 | `sessionListBody`                   | Response of `GET /api/v1/projects/:id/sessions`: `{ sessions }`                                                                                                 |
 | `navigateRequest`                   | Body of `POST /api/v1/sessions/:id/navigate`: `{ url }`                                                                                                         |
-| `navigationBody`                    | Its response: `{ url, status, redirected, blockedRequests }`; `status` is `null` without a response                                                             |
+| `navigationBody`                    | Its response: `{ url, status, redirected, blockedRequests, blockedOrigins }`; `status` is `null` without a response                                             |
 | `snapshotBody`                      | A snapshot: `{ id, projectId, url, viewport, capturedAt, complete, limitations, evidence }`                                                                     |
 | `snapshotListBody`                  | Response of `GET /api/v1/projects/:id/snapshots`: `{ snapshots }`                                                                                               |
 | `evidenceBody`                      | Evidence metadata: `{ id, snapshotId, projectId, kind, mediaType, byteSize, sha256 }`; content is fetched apart                                                 |
