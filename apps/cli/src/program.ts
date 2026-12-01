@@ -170,6 +170,47 @@ export async function runCli(
   const project = program.command("project").description("manage projects");
 
   project
+    .command("delete")
+    .argument("<projectId>", "project identifier")
+    .description(
+      "delete a project and everything stored for it; asks you to type its name to confirm",
+    )
+    .action(
+      withDaemon(
+        async ({ client }, options, [projectId = ""]) => {
+          const found = await client.getProject(projectId);
+          const [references, grants, snapshots, jobs] = await Promise.all([
+            client.listReferences(found.id),
+            client.listScopeGrants(found.id),
+            client.listSnapshots(found.id),
+            client.listJobs(found.id),
+          ]);
+          const atLeast = (count: number, limit: number) =>
+            count >= limit ? `${String(count)} or more` : String(count);
+          await confirm(
+            [
+              `The project ${found.name} (${found.id}) will be deleted, with:`,
+              `  ${String(references.references.length)} references`,
+              `  ${String(grants.grants.length)} scope grants`,
+              `  ${atLeast(snapshots.snapshots.length, 100)} snapshots, with their evidence and blueprints`,
+              `  ${atLeast(jobs.jobs.length, 100)} jobs`,
+              "This cannot be undone.",
+            ],
+            "Type the project name to confirm: ",
+            // Compared as the answer is, with surrounding brackets dropped.
+            withoutBrackets(found.name.toLowerCase()),
+            "Deleting",
+          );
+          await client.deleteProject(found.id);
+          if (options.json !== true) {
+            output.out(`Deleted project ${found.id}.`);
+          }
+        },
+        (options) => connectAsAdmin(options),
+      ),
+    );
+
+  project
     .command("create")
     .argument("<name>", "display name of the project")
     .description("create a project")
@@ -263,17 +304,19 @@ export async function runCli(
     );
 
   /**
-   * Asks the person at the terminal to type `expected` back. Scope changes are
-   * refused without an interactive terminal; there is no option to skip this.
+   * Asks the person at the terminal to type `expected` back. Scope changes and
+   * deletions are refused without an interactive terminal; there is no option
+   * to skip this.
    */
   const confirm = async (
     summary: readonly string[],
     prompt: string,
     expected: string,
+    change = "Granting or revoking navigation scope",
   ): Promise<void> => {
     if (!terminal.interactive) {
       throw new NotConfirmedError(
-        "Granting or revoking navigation scope needs a person at an interactive terminal; nothing was changed.",
+        `${change} needs a person at an interactive terminal; nothing was changed.`,
       );
     }
 
@@ -509,7 +552,37 @@ export async function runCli(
 
   const snapshot = program
     .command("snapshot")
-    .description("read captured snapshots");
+    .description("read and delete captured snapshots");
+
+  snapshot
+    .command("delete")
+    .argument("<snapshotId>", "snapshot identifier")
+    .description(
+      "delete a snapshot with its evidence and blueprint; asks you to type its identifier to confirm",
+    )
+    .action(
+      withDaemon(
+        async ({ client }, options, [snapshotId = ""]) => {
+          const found = await client.getSnapshot(snapshotId);
+          await confirm(
+            [
+              "This snapshot will be deleted, with its evidence and blueprint:",
+              `  ${snapshotLine(found)}`,
+              `  ${String(found.evidence.length)} evidence records`,
+              "Jobs that name it keep their record. This cannot be undone.",
+            ],
+            "Type the snapshot identifier to confirm: ",
+            found.id.toLowerCase(),
+            "Deleting",
+          );
+          await client.deleteSnapshot(found.id);
+          if (options.json !== true) {
+            output.out(`Deleted snapshot ${found.id}.`);
+          }
+        },
+        (options) => connectAsAdmin(options),
+      ),
+    );
 
   snapshot
     .command("list")

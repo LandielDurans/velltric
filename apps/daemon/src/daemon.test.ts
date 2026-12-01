@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -159,5 +162,26 @@ describe("startDaemon", () => {
       stage: "navigating",
       finishedAt: expect.stringMatching(/^\d{4}-/) as unknown,
     });
+  });
+
+  it("removes, before serving, evidence content that no record refers to", async () => {
+    const dataDirectory = join(root, "data");
+    const first = await start(dataDirectory);
+    await first.stop();
+    running.splice(running.indexOf(first), 1);
+    // What a crash between a publication and its record leaves behind.
+    const orphan = createHash("sha256").update("orphan").digest("hex");
+    const shard = join(
+      dataDirectory,
+      "artifacts",
+      "sha256",
+      orphan.slice(0, 2),
+    );
+    mkdirSync(shard, { recursive: true });
+    writeFileSync(join(shard, orphan), "orphan");
+
+    await start(dataDirectory);
+
+    expect(existsSync(join(shard, orphan))).toBe(false);
   });
 });

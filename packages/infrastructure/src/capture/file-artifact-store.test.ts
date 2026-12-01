@@ -5,6 +5,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +14,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { StoredEvidenceIntegrityError } from "./capture-storage-errors.js";
-import { FileArtifactStore } from "./file-artifact-store.js";
+import { FileArtifactStore, releaseGrace } from "./file-artifact-store.js";
 
 let root: string;
 
@@ -118,5 +119,130 @@ describe("FileArtifactStore", () => {
     expect(await failureOf(store.read(sha256))).toBeInstanceOf(
       StoredEvidenceIntegrityError,
     );
+  });
+});
+
+describe("FileArtifactStore reclamation", () => {
+  const path = (sha256: string) =>
+    join(root, "sha256", sha256.slice(0, 2), sha256);
+  /** Makes content look published long ago. */
+  const age = (sha256: string) => {
+    const old = new Date(Date.now() - 2 * releaseGrace);
+    utimesSync(path(sha256), old, old);
+  };
+
+  it("releases content no record refers to, and keeps content still referred to", async () => {
+    const earlier = await FileArtifactStore.open(root);
+    const kept = await earlier.publish(bytes("kept"));
+    const gone = await earlier.publish(bytes("gone"));
+    age(kept.sha256);
+    age(gone.sha256);
+    // A later start, which did not publish them itself.
+    const store = await FileArtifactStore.open(root);
+
+    await store.release(
+      [kept.sha256, gone.sha256, gone.sha256, "not-a-digest"],
+      (sha256) => sha256 === kept.sha256,
+    );
+
+    expect(await store.usage()).toStrictEqual({
+      files: 1,
+      bytes: "kept".length,
+    });
+    expect(await store.read(kept.sha256)).toStrictEqual(bytes("kept"));
+  });
+
+  it("keeps content published again within the grace period, even if no record refers to it yet", async () => {
+    const earlier = await FileArtifactStore.open(root);
+    const content = await earlier.publish(bytes("shared"));
+    age(content.sha256);
+    const store = await FileArtifactStore.open(root);
+    // A capture publishes the same content, before it records its evidence.
+    await store.publish(bytes("shared"));
+
+    await store.release([content.sha256], () => false);
+    // Another start sees the publication by the file's time.
+    await (
+      await FileArtifactStore.open(root)
+    ).release([content.sha256], () => false);
+
+    expect(await store.read(content.sha256)).toStrictEqual(bytes("shared"));
+  });
+
+  it("keeps what this process published recently, even when the file's time says otherwise", async () => {
+    const store = await FileArtifactStore.open(root);
+    const content = await store.publish(bytes("remembered"));
+    // A file system that does not keep the time it was given.
+    age(content.sha256);
+
+    await store.release([content.sha256], () => false);
+
+    expect(await store.read(content.sha256)).toStrictEqual(bytes("remembered"));
+  });
+
+  it("never loses content published while the same content is released", async () => {
+    for (let trial = 0; trial < 50; trial += 1) {
+      const text = `shared ${String(trial)}`;
+      const earlier = await FileArtifactStore.open(root);
+      const content = await earlier.publish(bytes(text));
+      age(content.sha256);
+      const store = await FileArtifactStore.open(root);
+
+      // A deletion releases it while a capture publishes it again.
+      await Promise.all([
+        store.release([content.sha256], () => false),
+        store.publish(bytes(text)),
+      ]);
+
+      expect(await store.read(content.sha256)).toStrictEqual(bytes(text));
+    }
+  });
+
+  it("never fails a release: missing content and failing checks are skipped", async () => {
+    const store = await FileArtifactStore.open(root);
+
+    await expect(
+      store.release([digest("never stored")], () => false),
+    ).resolves.toBeUndefined();
+    await expect(
+      store.release([digest("x")], () => {
+        throw new Error("database closed");
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("sweeps past what it cannot remove, and counts only what it removed", async () => {
+    const store = await FileArtifactStore.open(root);
+    const orphan = await store.publish(bytes("orphan"));
+    // Something with a digest's name that is not a file cannot be removed.
+    const stuck = digest("stuck");
+    mkdirSync(join(root, "sha256", stuck.slice(0, 2), stuck), {
+      recursive: true,
+    });
+
+    expect(await store.sweep(() => false)).toBe(1);
+    expect(
+      readdirSync(join(root, "sha256", orphan.sha256.slice(0, 2))),
+    ).not.toContain(orphan.sha256);
+    expect(readdirSync(join(root, "sha256", stuck.slice(0, 2)))).toContain(
+      stuck,
+    );
+  });
+
+  it("sweeps every content no record refers to, whatever its age, and nothing else", async () => {
+    const store = await FileArtifactStore.open(root);
+    const kept = await store.publish(bytes("kept"));
+    const orphan = await store.publish(bytes("orphan"));
+    writeFileSync(join(root, "sha256", "README"), "not content");
+
+    expect(await store.sweep((sha256) => sha256 === kept.sha256)).toBe(1);
+    expect(
+      readdirSync(join(root, "sha256", orphan.sha256.slice(0, 2))),
+    ).not.toContain(orphan.sha256);
+    expect(await store.usage()).toStrictEqual({
+      files: 1,
+      bytes: "kept".length,
+    });
+    expect(readdirSync(join(root, "sha256"))).toContain("README");
   });
 });

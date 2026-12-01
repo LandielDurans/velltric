@@ -19,6 +19,7 @@ import {
   DuplicateReferenceIdError,
   PrimaryReferenceExistsError,
   ProjectNotFoundError,
+  ProjectInUseError,
   ScopeGrantExistsError,
   ScopeGrantNotFoundError,
   ScopeGrantRefusedError,
@@ -87,6 +88,10 @@ export function mapError(error: unknown): MappedError {
 
   if (error instanceof SnapshotNotFoundError) {
     return mapped(404, "snapshot_not_found", error.message);
+  }
+
+  if (error instanceof ProjectInUseError) {
+    return mapped(409, "project_in_use", error.message);
   }
 
   if (error instanceof JobsValidationError) {

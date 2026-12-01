@@ -38,6 +38,8 @@ The package declares a `velltric` binary for a future installation. The packages
 | `velltric job get <jobId>`                                                                     | Shows a job: its state, stage, result or error                                                            |
 | `velltric job cancel <jobId>`                                                                  | Cancels a queued job, or stops a running one before its next step                                         |
 | `velltric job list <projectId>`                                                                | Lists the newest jobs of a project                                                                        |
+| `velltric project delete <projectId>`                                                          | Deletes a project and everything stored for it, after you type its name                                   |
+| `velltric snapshot delete <snapshotId>`                                                        | Deletes a snapshot with its evidence and blueprint, after you type its identifier                         |
 
 Global options:
 
@@ -46,6 +48,10 @@ Global options:
 - `blueprint get` prints JSON either way, indented by default and compact with `--json`: a blueprint's titles, headings and paths are untrusted page data.
 
 `status` reads the service status, which takes the daemon's token: unlike the daemon's token-free health check, it fails with 5 when the recorded token is not the running daemon's.
+
+## Deleting
+
+`project delete` and `snapshot delete` connect with the admin credential, show what will be deleted, and ask you to type the project's name or the snapshot's identifier at an interactive terminal; without one, or with another answer, they exit with 3 and nothing is changed. A project with an open session or an unfinished job is refused with 5 (`project_in_use`). Evidence files that nothing else uses are removed after the deletion, or at the daemon's next start for files published in the last ten minutes.
 
 ## Scans
 

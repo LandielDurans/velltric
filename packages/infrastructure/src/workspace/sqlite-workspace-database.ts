@@ -1,3 +1,4 @@
+import type { ProjectId } from "@velltric/core";
 import Database from "better-sqlite3";
 
 import { SqliteSnapshotStore } from "../capture/sqlite-snapshot-store.js";
@@ -7,6 +8,9 @@ import { SqliteReferenceStore } from "./sqlite-reference-store.js";
 import { SqliteScopeGrantStore } from "./sqlite-scope-grant-store.js";
 import { WhatwgUrlParser } from "./whatwg-url-parser.js";
 import { prepareSchema } from "./workspace-schema.js";
+
+/** Rolls back the erasure of a project that does not exist. */
+class MissingProjectRollback extends Error {}
 
 /**
  * The SQLite database of the Workspace module. It owns the connection, brings
@@ -62,6 +66,51 @@ export class SqliteWorkspaceDatabase {
         .immediate();
     } catch (error) {
       database.close();
+      throw error;
+    }
+  }
+
+  /**
+   * Deletes a project and everything stored for it (references, scope
+   * grants, snapshots, evidence records, blueprints and jobs) in one
+   * transaction, and returns the digests its evidence referred to;
+   * `undefined`, deleting nothing, when there is no such project.
+   */
+  eraseProject(projectId: ProjectId): readonly string[] | undefined {
+    const id = projectId.value;
+    const erase = this.#database.transaction(() => {
+      const digests = this.#database
+        .prepare("SELECT DISTINCT sha256 FROM evidence WHERE project_id = ?")
+        .pluck()
+        .all(id)
+        .filter((digest): digest is string => typeof digest === "string");
+      for (const table of [
+        "jobs",
+        "blueprints",
+        "evidence",
+        "snapshots",
+        "scope_grants",
+        "project_references",
+      ]) {
+        this.#database
+          .prepare(`DELETE FROM ${table} WHERE project_id = ?`)
+          .run(id);
+      }
+      const removed = this.#database
+        .prepare("DELETE FROM projects WHERE id = ?")
+        .run(id).changes;
+      if (removed !== 1) {
+        // Nothing of a missing project may have been deleted.
+        throw new MissingProjectRollback();
+      }
+      return digests;
+    });
+    try {
+      return erase.immediate();
+    } catch (error) {
+      if (error instanceof MissingProjectRollback) {
+        return undefined;
+      }
       throw error;
     }
   }

@@ -38,6 +38,8 @@ const project = await client.createProject("Checkout redesign");
 | `getJob(jobId)`                                                        | `GET /jobs/:id`                                                                              |
 | `cancelJob(jobId)`                                                     | `POST /jobs/:id/cancel`                                                                      |
 | `listJobs(projectId)`                                                  | `GET /projects/:id/jobs`                                                                     |
+| `deleteProject(projectId)`                                             | `DELETE /projects/:id`; needs the admin connection                                           |
+| `deleteSnapshot(snapshotId)`                                           | `DELETE /snapshots/:id`; needs the admin connection                                          |
 | `listSnapshots(projectId)`                                             | `GET /projects/:id/snapshots`                                                                |
 | `getSnapshot(snapshotId)`                                              | `GET /snapshots/:id`                                                                         |
 | `getEvidence(evidenceId)`                                              | `GET /evidence/:id`                                                                          |

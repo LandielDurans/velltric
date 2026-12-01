@@ -146,6 +146,23 @@ function memoryArtifacts(): ArtifactStore {
         ? Promise.reject(new Error("missing"))
         : Promise.resolve(bytes);
     },
+    release: (sha256s, isReferenced) => {
+      for (const sha256 of sha256s) {
+        if (!isReferenced(sha256)) {
+          stored.delete(sha256);
+        }
+      }
+      return Promise.resolve();
+    },
+    sweep: () => Promise.resolve(0),
+    usage: () =>
+      Promise.resolve({
+        files: stored.size,
+        bytes: [...stored.values()].reduce(
+          (total, bytes) => total + bytes.length,
+          0,
+        ),
+      }),
   };
 }
 
@@ -282,6 +299,8 @@ function serverWith(
     instanceId: "instance-under-test",
     version: "0.0.0-test",
     schemaVersion: 6,
+    projectEraser: { eraseProject: (id) => database.eraseProject(id) },
+    databaseBytes: () => Promise.resolve(4096),
     boundPort: () => port,
   });
   openHandles.push(server);
@@ -367,6 +386,13 @@ describe("service status", () => {
         domBytes: 10 * 1024 * 1024,
         cssBytes: 10 * 1024 * 1024,
         blueprintBytes: 256 * 1024,
+      },
+      usage: {
+        projects: 0,
+        snapshots: 0,
+        artifactFiles: 0,
+        artifactBytes: 0,
+        databaseBytes: 4096,
       },
     });
     expect(status.body).not.toContain(token);
@@ -552,6 +578,8 @@ describe("failures detected before routing", () => {
       instanceId: "instance-under-test",
       version: "0.0.0-test",
       schemaVersion: 6,
+      projectEraser: { eraseProject: (id) => database.eraseProject(id) },
+      databaseBytes: () => Promise.resolve(4096),
       boundPort: () => undefined,
     });
     openHandles.push(server);
@@ -1970,6 +1998,120 @@ describe("captures and evidence", () => {
     expect(responses.map((response) => response.body).join("")).not.toContain(
       "secret",
     );
+  });
+
+  it("deletes a snapshot and then its project as the person, releasing their content", async () => {
+    const { server, projectId, sessionId } = await opened();
+    const captured = (await capture(server, sessionId)).json<{
+      id: string;
+      evidence: { id: string }[];
+    }>();
+    const usage = async () =>
+      (
+        await server.inject({
+          url: "/api/v1/service/status",
+          headers: authorized,
+        })
+      ).json<{ usage: { snapshots: number; artifactFiles: number } }>().usage;
+    const before = await usage();
+
+    const ordinary = await server.inject({
+      method: "DELETE",
+      url: `/api/v1/snapshots/${captured.id}`,
+      headers: authorized,
+    });
+    const deleted = await server.inject({
+      method: "DELETE",
+      url: `/api/v1/snapshots/${captured.id}`,
+      headers: asAdmin,
+    });
+    const gone = await Promise.all([
+      server.inject({
+        url: `/api/v1/snapshots/${captured.id}`,
+        headers: authorized,
+      }),
+      server.inject({
+        url: `/api/v1/evidence/${captured.evidence[0]?.id ?? ""}/content`,
+        headers: authorized,
+      }),
+    ]);
+    const after = await usage();
+
+    expect(ordinary.statusCode).toBe(403);
+    expect(errorOf(ordinary.body).code).toBe("admin_token_required");
+    expect(deleted.statusCode).toBe(204);
+    expect(gone.map((response) => response.statusCode)).toStrictEqual([
+      404, 404,
+    ]);
+    expect(before).toMatchObject({ snapshots: 1, artifactFiles: 3 });
+    expect(after).toMatchObject({ snapshots: 0, artifactFiles: 0 });
+
+    const ordinaryProject = await server.inject({
+      method: "DELETE",
+      url: `/api/v1/projects/${projectId}`,
+      headers: authorized,
+    });
+    expect(ordinaryProject.statusCode).toBe(403);
+    expect(errorOf(ordinaryProject.body)).toStrictEqual({
+      code: "admin_token_required",
+      message:
+        "Granting or revoking navigation scope, and deleting, require the admin token, which only a person's command can use.",
+    });
+
+    // The project is in use while its session is open.
+    const inUse = await server.inject({
+      method: "DELETE",
+      url: `/api/v1/projects/${projectId}`,
+      headers: asAdmin,
+    });
+    await server.inject({
+      method: "DELETE",
+      url: `/api/v1/sessions/${sessionId}`,
+      headers: authorized,
+    });
+    const projectDeleted = await server.inject({
+      method: "DELETE",
+      url: `/api/v1/projects/${projectId}`,
+      headers: asAdmin,
+    });
+    const projectGone = await server.inject({
+      url: `/api/v1/projects/${projectId}`,
+      headers: authorized,
+    });
+
+    expect(inUse.statusCode).toBe(409);
+    expect(errorOf(inUse.body).code).toBe("project_in_use");
+    expect(projectDeleted.statusCode).toBe(204);
+    expect(projectGone.statusCode).toBe(404);
+    expect((await usage()).snapshots).toBe(0);
+  });
+
+  it("answers 404 and 400 for deleting what does not exist", async () => {
+    const { server } = await opened();
+    const unknown = "01890000-0000-7000-a000-0000000000ff";
+
+    const responses = await Promise.all(
+      [
+        `/api/v1/projects/${secondId}`,
+        `/api/v1/snapshots/${unknown}`,
+        "/api/v1/snapshots/not-an-id",
+        "/api/v1/projects/not-an-id",
+      ].map((url) =>
+        server.inject({ method: "DELETE", url, headers: asAdmin }),
+      ),
+    );
+
+    expect(
+      responses.map((response) => [
+        response.statusCode,
+        errorOf(response.body).code,
+      ]),
+    ).toStrictEqual([
+      [404, "project_not_found"],
+      [404, "snapshot_not_found"],
+      [400, "invalid_snapshot_id"],
+      [400, "invalid_project_id"],
+    ]);
   });
 
   it("requires a token for every scan and job route", async () => {

@@ -221,6 +221,14 @@ export class ScanJobs {
     return this.#ports.jobStore.list(projectId, jobLimits.listed);
   }
 
+  /** Whether the project has a job queued or running in this process. */
+  hasUnfinished(projectId: ProjectId): boolean {
+    return [...this.#queue, ...this.#running.values()].some(
+      (entry) =>
+        entry.job.projectId.equals(projectId) && !isFinished(entry.job.state),
+    );
+  }
+
   /**
    * Asks a job to stop: a queued one is cancelled, a running one becomes
    * `cancelling`. `JobFinishedError` for a finished job.

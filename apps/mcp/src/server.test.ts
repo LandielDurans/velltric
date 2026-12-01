@@ -122,6 +122,13 @@ const serviceStatus = {
     cssBytes: 1,
     blueprintBytes: 1,
   },
+  usage: {
+    projects: 1,
+    snapshots: 2,
+    artifactFiles: 3,
+    artifactBytes: 4,
+    databaseBytes: 5,
+  },
 };
 
 function textOf(result: { content?: unknown }): string {
@@ -190,6 +197,7 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
             "schemaVersion",
             "capabilities",
             "limits",
+            "usage",
           ],
           additionalProperties: false,
         },
@@ -843,6 +851,22 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         text: "😀",
         length: 2,
       });
+    });
+
+    it("offers no tool that deletes anything, and says only the person can", async () => {
+      const client = await connect(
+        era,
+        scripted(() => json(200, {})),
+      );
+
+      const { tools } = await client.listTools();
+
+      expect(
+        tools.filter((tool) => /delete|remove|erase|purge/i.test(tool.name)),
+      ).toStrictEqual([]);
+      expect(
+        tools.find((tool) => tool.name === "velltric_status")?.description,
+      ).toContain("only the person can delete");
     });
 
     it("offers no tool that grants or revokes scope", async () => {
