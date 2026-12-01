@@ -387,6 +387,7 @@ export class ScanJobs {
           url: navigation.url,
           status: recordedStatus(navigation.status),
           blockedRequests: navigation.blockedRequests,
+          blockedOrigins: navigation.blockedOrigins,
           snapshotId: capture.snapshot.id.value,
           blueprintId: capture.blueprint?.id ?? null,
         },

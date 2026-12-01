@@ -144,6 +144,7 @@ class FakeBrowser implements Browser {
     status: 200,
     redirects: [],
     blockedRequests: 0,
+    blockedOrigins: [],
   });
   /** When set, navigations wait for it before answering. */
   hold: Promise<void> | undefined;
@@ -626,6 +627,12 @@ describe("SessionManager navigation", () => {
       status: 200,
       redirects: ["https://app.example/app/start?x=1"],
       blockedRequests: 3,
+      blockedOrigins: [
+        "https://fonts.example",
+        "https://cdn.example:8443",
+        "null",
+        "https://other.example/path?token=secret",
+      ],
     });
 
     expect(
@@ -635,6 +642,7 @@ describe("SessionManager navigation", () => {
       status: 200,
       redirected: true,
       blockedRequests: 3,
+      blockedOrigins: ["https://fonts.example", "https://cdn.example:8443"],
     });
   });
 
@@ -714,6 +722,7 @@ describe("SessionManager navigation", () => {
         status: 200,
         redirects,
         blockedRequests: 0,
+        blockedOrigins: [],
       });
 
       const error = await rejection(

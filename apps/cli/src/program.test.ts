@@ -618,6 +618,7 @@ describe("velltric session", () => {
           status: 200,
           redirected: true,
           blockedRequests: 2,
+          blockedOrigins: ["https://fonts.example", "http://127.0.0.1:9"],
         },
       ),
       await run(
@@ -628,6 +629,7 @@ describe("velltric session", () => {
           status: null,
           redirected: false,
           blockedRequests: 0,
+          blockedOrigins: [],
         },
       ),
       await run(["session", "close", session.id], 204, undefined),
@@ -649,7 +651,7 @@ describe("velltric session", () => {
       `Opened session ${session.id}  project ${project.id}`,
       `${session.id}  project ${project.id}`,
       "No open sessions.",
-      "Loaded https://app.example/app (status 200, after a redirect); 2 requests outside the scope blocked.",
+      "Loaded https://app.example/app (status 200, after a redirect); 2 requests outside the scope blocked; origins: https://fonts.example, http://127.0.0.1:9.",
       "Loaded https://app.example/app (no response); no request blocked.",
       `Closed session ${session.id}.`,
     ]);
@@ -708,6 +710,7 @@ describe("velltric scan and job", () => {
       url: "https://app.example/app",
       status: 200,
       blockedRequests: 1,
+      blockedOrigins: ["https://fonts.example"],
       snapshotId: "01890000-0000-7000-a000-000000000001",
       blueprintId: null,
     },
@@ -825,7 +828,7 @@ describe("velltric scan and job", () => {
     ]);
     expect(output.stdout).toStrictEqual([
       `${job.id}  partial (capturing)  https://app.example/app`,
-      "  loaded https://app.example/app (status 200); 1 requests outside the scope blocked",
+      "  loaded https://app.example/app (status 200); 1 requests outside the scope blocked; origins: https://fonts.example",
       `  snapshot ${partial.result.snapshotId}`,
       "  no blueprint derived",
       "  limitations: blueprint_not_derived",

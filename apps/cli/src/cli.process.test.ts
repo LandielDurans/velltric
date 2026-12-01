@@ -537,12 +537,18 @@ describe("velltric command against a real daemon", () => {
         id: string;
         state: string;
         targetUrl: string;
-        result: { snapshotId: string; blueprintId: string | null };
+        result: {
+          snapshotId: string;
+          blueprintId: string | null;
+          blockedOrigins: string[];
+        };
       };
       expect(job).toMatchObject({
         state: "completed",
         targetUrl: `${origin}/app/home`,
       });
+      // The refused /outside.png, by its origin only.
+      expect(job.result.blockedOrigins).toStrictEqual([origin]);
       const scannedSnapshot = await velltric(
         dataDirectory,
         "--json",
@@ -607,7 +613,8 @@ describe("velltric command against a real daemon", () => {
       expect(opened.code).toBe(0);
       expect(inside.code).toBe(0);
       expect(inside.stdout).toBe(
-        `Loaded ${origin}/app/home (status 200); 1 request outside the scope blocked.\n`,
+        // /outside.png is on the page's own origin, outside the prefix.
+        `Loaded ${origin}/app/home (status 200); 1 request outside the scope blocked; origins: ${origin}.\n`,
       );
       expect(outside.code).toBe(5);
       expect(outside.stderr).toContain(

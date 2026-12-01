@@ -256,7 +256,12 @@ describe("session contract", () => {
     url: "https://a.example/app",
     status: 200,
     redirected: false,
-    blockedRequests: 0,
+    blockedRequests: 2,
+    blockedOrigins: [
+      "https://fonts.example",
+      "http://127.0.0.1:8080",
+      "https://[redacted].tracker.example",
+    ],
   };
 
   it("accepts the documented shapes", () => {
@@ -290,6 +295,42 @@ describe("session contract", () => {
       { ...navigation, blockedRequests: -1 },
     ],
     ["a fractional status", navigationBody, { ...navigation, status: 200.5 }],
+    [
+      "a blocked origin with a path",
+      navigationBody,
+      { ...navigation, blockedOrigins: ["https://a.example/p"] },
+    ],
+    [
+      "a blocked origin with a query",
+      navigationBody,
+      { ...navigation, blockedOrigins: ["https://a.example?token=x"] },
+    ],
+    [
+      "a blocked origin of another scheme",
+      navigationBody,
+      { ...navigation, blockedOrigins: ["data:text/html,x"] },
+    ],
+    [
+      "more than ten blocked origins",
+      navigationBody,
+      {
+        ...navigation,
+        blockedOrigins: Array.from(
+          { length: 11 },
+          (_, index) => `https://a${String(index)}.example`,
+        ),
+      },
+    ],
+    [
+      "navigation without blocked origins",
+      navigationBody,
+      {
+        url: navigation.url,
+        status: navigation.status,
+        redirected: navigation.redirected,
+        blockedRequests: navigation.blockedRequests,
+      },
+    ],
   ])("rejects %s", (_description, schema, value) => {
     expect(schema.safeParse(value).success).toBe(false);
   });
@@ -548,6 +589,7 @@ describe("job contract", () => {
       url: "https://a.example/app",
       status: 200,
       blockedRequests: 0,
+      blockedOrigins: [],
       snapshotId: "sn",
       blueprintId: null,
     },

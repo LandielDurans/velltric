@@ -278,6 +278,7 @@ describe("VelltricClient", () => {
       status: 200,
       redirected: true,
       blockedRequests: 2,
+      blockedOrigins: ["https://fonts.example"],
     };
     const navigated = await serve(200, JSON.stringify(navigation));
     expect(
@@ -305,6 +306,7 @@ describe("VelltricClient", () => {
         status: 200,
         redirected: false,
         blockedRequests: 0,
+        blockedOrigins: [],
         html: "<p>",
       }),
     );

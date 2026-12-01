@@ -34,6 +34,12 @@ export type NavigationOutcome =
       /** The URLs of the main document before each redirect, in order. */
       readonly redirects: readonly string[];
       readonly blockedRequests: number;
+      /**
+       * The origins of the requests the scope refused, as the browser read
+       * them, distinct; at most a few. Untrusted: the core keeps only what
+       * `reportedOrigins` accepts.
+       */
+      readonly blockedOrigins: readonly string[];
     }
   | {
       /** The gate refused the main document or one of its redirect hops. */

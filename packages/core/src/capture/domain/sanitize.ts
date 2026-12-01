@@ -271,6 +271,66 @@ export function strippedUrl(value: string): string | undefined {
   return withoutUserInfo(cut === -1 ? url : url.slice(0, cut));
 }
 
+/** Most origins of refused requests a navigation reports. */
+export const blockedOriginLimit = 10;
+
+/**
+ * A host label that looks like a token. Hosts are lowercase, so the
+ * mixed-case rule of `redactSecrets` cannot apply: a label of at least 20
+ * characters that mixes letters and digits, or one shaped like a UUID, is
+ * taken for one. Words, short labels and numbers are kept.
+ */
+function tokenLikeLabel(label: string): boolean {
+  return (
+    (label.length >= 20 && /[a-z]/.test(label) && /[0-9]/.test(label)) ||
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(label)
+  );
+}
+
+/**
+ * One origin as a navigation reports it, or `undefined` when it is not
+ * one: only `http` and `https` origins (`scheme://host[:port]`, nothing
+ * more), in lowercase, with their secrets redacted as in evidence and host
+ * labels that look like tokens redacted too.
+ */
+function reportedOrigin(origin: string): string | undefined {
+  if (origin.length > 300 || !/^https?:\/\/[a-z0-9.\-[\]:]+$/i.test(origin)) {
+    return undefined;
+  }
+  const lower = origin.toLowerCase();
+  const start = lower.indexOf("//") + 2;
+  // A port, or an IPv6 address in brackets, is not a label.
+  const colon = lower.indexOf(":", start);
+  const end =
+    lower.startsWith("[", start) || colon === -1 ? lower.length : colon;
+  const host = lower
+    .slice(start, end)
+    .split(".")
+    .map((label) => (tokenLikeLabel(label) ? redacted : label))
+    .join(".");
+  return redactSecrets(`${lower.slice(0, start)}${host}${lower.slice(end)}`);
+}
+
+/**
+ * The origins of refused requests as a navigation reports them, each as
+ * `reportedOrigin` writes it, distinct, the first `blockedOriginLimit`.
+ * Anything that is not an origin is left out; it is still counted in
+ * `blockedRequests`.
+ */
+export function reportedOrigins(origins: readonly string[]): string[] {
+  const kept = new Set<string>();
+  for (const origin of origins) {
+    if (kept.size >= blockedOriginLimit) {
+      break;
+    }
+    const reported = reportedOrigin(origin);
+    if (reported !== undefined) {
+      kept.add(reported);
+    }
+  }
+  return [...kept];
+}
+
 /** HTML's whitespace: what `srcset` and other lists split on. */
 const isAsciiSpace = (character: string) =>
   character === " " ||

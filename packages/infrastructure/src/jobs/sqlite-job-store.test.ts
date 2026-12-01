@@ -90,6 +90,7 @@ function partial(number: number): Job {
       url: "https://app.example/app/home",
       status: 200,
       blockedRequests: 1,
+      blockedOrigins: ["https://fonts.example"],
       snapshotId: id(500),
       blueprintId: null,
     },
@@ -172,6 +173,17 @@ describe("SqliteJobStore", () => {
 });
 
 describe("SqliteJobStore with raw writes", () => {
+  it("reads a result stored before blocked origins were reported as having none", () => {
+    const { raw, reopen } = prepared();
+    raw.exec(
+      `UPDATE jobs SET result = json_remove(result, '$.blockedOrigins')`,
+    );
+
+    expect(
+      reopen().find(JobId.from(id(1)))?.result?.blockedOrigins,
+    ).toStrictEqual([]);
+  });
+
   /** A database file with one partial job, and a raw connection to it. */
   function prepared() {
     const directory = mkdtempSync(join(tmpdir(), "velltric-jobs-"));
@@ -276,6 +288,18 @@ describe("SqliteJobStore with raw writes", () => {
     [
       "a queued job with a start time",
       "UPDATE jobs SET state = 'queued', finished_at = NULL, result = NULL, limitations = '[]'",
+    ],
+    [
+      "a blocked origin with a path",
+      `UPDATE jobs SET result = json_set(result, '$.blockedOrigins', json('["https://a.example/corrupted"]'))`,
+    ],
+    [
+      "blocked origins that are not a list",
+      `UPDATE jobs SET result = json_set(result, '$.blockedOrigins', 'corrupted')`,
+    ],
+    [
+      "more blocked origins than the limit",
+      `UPDATE jobs SET result = json_set(result, '$.blockedOrigins', json('["https://a0.example","https://a1.example","https://a2.example","https://a3.example","https://a4.example","https://a5.example","https://a6.example","https://a7.example","https://a8.example","https://a9.example","https://corrupted.example"]'))`,
     ],
   ])("reports a job with %s, without echoing it", (_description, statement) => {
     const { raw, reopen } = prepared();

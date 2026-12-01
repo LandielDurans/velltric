@@ -110,6 +110,8 @@ export interface ScanResult {
    */
   readonly status: number | null;
   readonly blockedRequests: number;
+  /** The origins of refused requests, as navigation reports them. */
+  readonly blockedOrigins: readonly string[];
   readonly snapshotId: string;
   readonly blueprintId: string | null;
 }
