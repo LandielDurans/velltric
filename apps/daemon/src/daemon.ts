@@ -10,6 +10,7 @@ import {
   NodeDnsHostResolver,
   PlaywrightBrowser,
   RandomUuidV7JobIdSource,
+  workspaceSchemaVersion,
   RandomUuidV7ProjectIdSource,
   RandomUuidV7ReferenceIdSource,
   RandomUuidV7ScopeGrantIdSource,
@@ -190,6 +191,7 @@ export async function startDaemon(
       adminToken,
       instanceId: lock.instanceId,
       version: options.version,
+      schemaVersion: workspaceSchemaVersion,
       boundPort: () => {
         const address = server.server.address();
         return typeof address === "object" && address !== null

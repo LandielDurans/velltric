@@ -27,7 +27,7 @@ import {
   snapshotLines,
   jobLine,
   jobLines,
-  statusLine,
+  serviceStatusLines,
   terminalJson,
 } from "./output.js";
 import { processTerminal, type Terminal } from "./terminal.js";
@@ -153,12 +153,16 @@ export async function runCli(
 
   program
     .command("status")
-    .description("show whether the daemon is running")
+    .description(
+      "show whether the daemon is running, what it can do and its limits",
+    )
     .action(
       withDaemon(async ({ client, port }, options) => {
-        const health = await client.health();
-        print(options, health, () => {
-          output.out(statusLine(health, port));
+        const status = await client.serviceStatus();
+        print(options, status, () => {
+          for (const line of serviceStatusLines(status, port)) {
+            output.out(line);
+          }
         });
       }),
     );

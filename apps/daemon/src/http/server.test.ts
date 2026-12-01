@@ -281,6 +281,7 @@ function serverWith(
     adminToken,
     instanceId: "instance-under-test",
     version: "0.0.0-test",
+    schemaVersion: 6,
     boundPort: () => port,
   });
   openHandles.push(server);
@@ -325,6 +326,55 @@ describe("health", () => {
       expect(response.statusCode).toBe(200);
     },
   );
+});
+
+describe("service status", () => {
+  it("answers what the service can do and its limits, to a token holder only", async () => {
+    const server = serverWith();
+
+    const status = await server.inject({
+      url: "/api/v1/service/status",
+      headers: authorized,
+    });
+    const anonymous = await server.inject({
+      url: "/api/v1/service/status",
+      headers: { host },
+    });
+    const asPerson = await server.inject({
+      url: "/api/v1/service/status",
+      headers: asAdmin,
+    });
+
+    expect(status.statusCode).toBe(200);
+    expect(status.json()).toStrictEqual({
+      status: "ok",
+      instanceId: "instance-under-test",
+      version: "0.0.0-test",
+      schemaVersion: 6,
+      capabilities: {
+        scanProfiles: ["basic"],
+        evidenceKinds: ["screenshot", "dom", "css"],
+        blueprintSchemaVersions: [1],
+        events: false,
+      },
+      limits: {
+        openSessions: 4,
+        sessionIdleSeconds: 900,
+        runningJobs: 2,
+        waitingJobs: 20,
+        jobSeconds: 120,
+        screenshotBytes: 20 * 1024 * 1024,
+        domBytes: 10 * 1024 * 1024,
+        cssBytes: 10 * 1024 * 1024,
+        blueprintBytes: 256 * 1024,
+      },
+    });
+    expect(status.body).not.toContain(token);
+    expect(status.body).not.toContain(adminToken);
+    expect(anonymous.statusCode).toBe(401);
+    // Like every protected route, it also takes the admin token.
+    expect(asPerson.json()).toStrictEqual(status.json());
+  });
 });
 
 describe("request checks", () => {
@@ -501,6 +551,7 @@ describe("failures detected before routing", () => {
       adminToken,
       instanceId: "instance-under-test",
       version: "0.0.0-test",
+      schemaVersion: 6,
       boundPort: () => undefined,
     });
     openHandles.push(server);

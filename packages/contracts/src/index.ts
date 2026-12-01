@@ -42,6 +42,8 @@ export {
   grantScopeRequest,
   type HealthBody,
   healthBody,
+  type ServiceStatusBody,
+  serviceStatusBody,
   type NavigateRequest,
   navigateRequest,
   type NavigationBody,

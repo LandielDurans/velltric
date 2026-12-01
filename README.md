@@ -14,6 +14,56 @@ Official project documentation, code, technical contracts and collaboration arti
 4. [Foundation contracts](docs/specifications/FOUNDATION_CONTRACTS.md)
 5. [Engineering guidelines](docs/development/ENGINEERING.md) and [AGENTS.md](AGENTS.md)
 
+## Try the Foundation
+
+The Foundation observes one page of an application you are authorized to observe: a desktop capture with a screenshot, sanitized HTML and CSS, and a basic reference blueprint, all stored locally and readable by an agent through MCP.
+
+1. Install and build, then install Playwright's headless Chromium once (Node.js 26 and pnpm are required; see [Engineering guidelines](docs/development/ENGINEERING.md)):
+
+   ```sh
+   pnpm install
+   pnpm run build
+   pnpm --filter @velltric/infrastructure exec playwright-core install chromium --only-shell
+   ```
+
+2. Start the daemon and leave it running:
+
+   ```sh
+   node apps/daemon/dist/main.js
+   ```
+
+3. Create a project and grant it the origin it may reach. Granting is your step: it asks for confirmation in a terminal, and no agent can do it.
+
+   ```sh
+   node apps/cli/dist/main.js project create "My app"
+   node apps/cli/dist/main.js scope grant --path-prefix /app <projectId> https://app.example
+   ```
+
+   A development server on your machine, such as `http://localhost:3000`, is a private destination: grant it with `--allow-private-network`.
+
+4. Register the MCP adapter in your agent's host, as `apps/mcp/README.md` shows. An agent then uses, in order:
+   1. `velltric_status`, to learn what the service can do and its limits;
+   2. `velltric_project_list` or `velltric_project_get`, to find the project, and optionally `velltric_reference_add`, so blueprints name the application they observe;
+   3. `velltric_session_open` with the project;
+   4. `velltric_scan` with the project, the session and a URL in the scope, followed with `velltric_job_get` until the job ends;
+   5. `velltric_blueprint_get`, and `velltric_evidence_get` for the screenshot, HTML or CSS.
+
+   The same steps are available from the command line:
+
+   ```sh
+   node apps/cli/dist/main.js session open <projectId>
+   node apps/cli/dist/main.js scan --wait <projectId> <sessionId> https://app.example/app/home
+   node apps/cli/dist/main.js blueprint get <projectId>
+   ```
+
+What the Foundation does not do:
+
+- It observes one page at one desktop viewport, in the state it loads in: no other viewports or states, no interaction, no login.
+- It derives a basic blueprint. A Quick Scan, components, a design system, accessibility and behavior come in later increments.
+- It sends no notifications: jobs are followed by polling.
+- It never deletes evidence, blueprints or jobs, so the data directory grows with each capture.
+- Secret redaction in captured text is a heuristic, and the screenshot is not altered.
+
 ## License
 
 Velltric is licensed under the GNU Affero General
