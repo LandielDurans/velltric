@@ -24,6 +24,14 @@ import {
   type ScopeGrantStore,
   type ArtifactStore,
   BlueprintId,
+  blueprintLimits,
+  blueprintSchemaVersion,
+  evidenceKinds,
+  evidenceSizeLimits,
+  jobLimits,
+  scanProfiles,
+  sessionIdleTimeout,
+  sessionLimit,
   type Job,
   JobId,
   type ScanJobs,
@@ -49,6 +57,7 @@ import {
   createProjectRequest,
   grantScopeRequest,
   healthBody,
+  serviceStatusBody,
   type ProjectBody,
   projectBody,
   projectListBody,
@@ -106,6 +115,8 @@ export interface ServerDependencies {
   readonly adminToken: string;
   readonly instanceId: string;
   readonly version: string;
+  /** The database schema version, reported by the service status. */
+  readonly schemaVersion: number;
   /** Port the server is bound to; used to check the Host header. */
   readonly boundPort: () => number | undefined;
 }
@@ -232,6 +243,36 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
 
       return reply.code(201).send(toBody(project));
     });
+
+    // What the service can do and its limits, for clients and agents to read
+    // before they act. Never a project, URL, path or credential.
+    projects.get("/api/v1/service/status", (_request, reply) =>
+      reply.send(
+        serviceStatusBody.parse({
+          status: "ok",
+          instanceId: dependencies.instanceId,
+          version: dependencies.version,
+          schemaVersion: dependencies.schemaVersion,
+          capabilities: {
+            scanProfiles: [...scanProfiles],
+            evidenceKinds: [...evidenceKinds],
+            blueprintSchemaVersions: [blueprintSchemaVersion],
+            events: false,
+          },
+          limits: {
+            openSessions: sessionLimit,
+            sessionIdleSeconds: sessionIdleTimeout / 1000,
+            runningJobs: jobLimits.running,
+            waitingJobs: jobLimits.queued,
+            jobSeconds: jobLimits.duration / 1000,
+            screenshotBytes: evidenceSizeLimits.screenshot,
+            domBytes: evidenceSizeLimits.dom,
+            cssBytes: evidenceSizeLimits.css,
+            blueprintBytes: blueprintLimits.contentBytes,
+          },
+        }),
+      ),
+    );
 
     projects.get("/api/v1/projects", (_request, reply) =>
       reply.send(

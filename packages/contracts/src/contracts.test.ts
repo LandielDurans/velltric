@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  serviceStatusBody,
   jobBody,
   jobListBody,
   scanRequest,
@@ -600,5 +601,53 @@ describe("job contract", () => {
     ],
   ])("rejects %s", (_description, schema, value) => {
     expect(schema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe("service status contract", () => {
+  const status = {
+    status: "ok",
+    instanceId: "i",
+    version: "1.0.0",
+    schemaVersion: 6,
+    capabilities: {
+      scanProfiles: ["basic"],
+      evidenceKinds: ["screenshot", "dom", "css"],
+      blueprintSchemaVersions: [1],
+      events: false,
+    },
+    limits: {
+      openSessions: 4,
+      sessionIdleSeconds: 900,
+      runningJobs: 2,
+      waitingJobs: 20,
+      jobSeconds: 120,
+      screenshotBytes: 1,
+      domBytes: 1,
+      cssBytes: 1,
+      blueprintBytes: 1,
+    },
+  };
+
+  it("accepts the documented shape", () => {
+    expect(serviceStatusBody.safeParse(status).success).toBe(true);
+  });
+
+  it.each([
+    ["a data directory", { ...status, dataDirectory: "/home/x" }],
+    ["a token", { ...status, token: "t" }],
+    [
+      "a zero limit",
+      { ...status, limits: { ...status.limits, runningJobs: 0 } },
+    ],
+    [
+      "an unknown evidence kind",
+      {
+        ...status,
+        capabilities: { ...status.capabilities, evidenceKinds: ["video"] },
+      },
+    ],
+  ])("rejects %s", (_description, value) => {
+    expect(serviceStatusBody.safeParse(value).success).toBe(false);
   });
 });
