@@ -146,6 +146,23 @@ function memoryArtifacts(): ArtifactStore {
         ? Promise.reject(new Error("missing"))
         : Promise.resolve(bytes);
     },
+    release: (sha256s, isReferenced) => {
+      for (const sha256 of sha256s) {
+        if (!isReferenced(sha256)) {
+          stored.delete(sha256);
+        }
+      }
+      return Promise.resolve();
+    },
+    sweep: () => Promise.resolve(0),
+    usage: () =>
+      Promise.resolve({
+        files: stored.size,
+        bytes: [...stored.values()].reduce(
+          (total, bytes) => total + bytes.length,
+          0,
+        ),
+      }),
   };
 }
 

@@ -92,6 +92,7 @@ export {
   SnapshotNotFoundError,
 } from "./application/capture-errors.js";
 export {
+  deleteSnapshot,
   getBlueprint,
   getEvidence,
   getProjectBlueprint,

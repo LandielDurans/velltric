@@ -44,6 +44,11 @@ export {
   type GrantScopePorts,
   revokeScopeGrant,
   listScopeGrants,
+  deleteProject,
+  type ProjectActivity,
+  type ProjectEraser,
+  ProjectInUseError,
+  type StorageReclaimer,
   checkScope,
   checkScopeConnection,
   type CheckScopePorts,
@@ -138,6 +143,7 @@ export {
   BlueprintNotFoundError,
   getBlueprint,
   getProjectBlueprint,
+  deleteSnapshot,
 } from "./capture/index.js";
 export {
   JobId,

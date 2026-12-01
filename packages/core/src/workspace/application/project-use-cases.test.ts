@@ -4,6 +4,7 @@ import type { Project } from "../domain/project.js";
 import { ProjectId } from "../domain/project-id.js";
 import { WorkspaceValidationError } from "../domain/workspace-validation-error.js";
 import { createProject } from "./create-project.js";
+import { deleteProject, ProjectInUseError } from "./delete-project.js";
 import { DuplicateProjectIdError } from "./duplicate-project-id-error.js";
 import { getProject } from "./get-project.js";
 import { listProjects } from "./list-projects.js";
@@ -235,5 +236,71 @@ describe("listProjects", () => {
       `${secondId} Checkout redesign`,
       `${thirdId} Storefront`,
     ]);
+  });
+});
+
+describe("deleteProject", () => {
+  function setup(inUse = false) {
+    const store = new InMemoryProjectStore();
+    const project = createProject(
+      new ScriptedProjectIdSource(firstId),
+      store,
+      "Checkout",
+    );
+    const erased: string[] = [];
+    const released: string[][] = [];
+    const ports = {
+      projectStore: store,
+      projectActivity: { isInUse: () => inUse },
+      projectEraser: {
+        eraseProject: (id: ProjectId) => {
+          erased.push(id.value);
+          return ["a".repeat(64), "b".repeat(64)];
+        },
+      },
+      storageReclaimer: {
+        release: (digests: readonly string[]) => {
+          released.push([...digests]);
+          return Promise.resolve();
+        },
+      },
+    };
+    return { ports, project, erased, released };
+  }
+
+  it("erases the project and releases the content its evidence referred to", async () => {
+    const { ports, project, erased, released } = setup();
+
+    await deleteProject(ports, project.id);
+
+    expect(erased).toStrictEqual([firstId]);
+    expect(released).toStrictEqual([["a".repeat(64), "b".repeat(64)]]);
+  });
+
+  it("refuses a project in use and erases nothing", async () => {
+    const { ports, project, erased, released } = setup(true);
+
+    await expect(deleteProject(ports, project.id)).rejects.toThrow(
+      ProjectInUseError,
+    );
+    expect(erased).toStrictEqual([]);
+    expect(released).toStrictEqual([]);
+  });
+
+  it("reports a project that does not exist, or that is gone when erased", async () => {
+    const { ports, erased } = setup();
+
+    await expect(
+      deleteProject(ports, ProjectId.from(secondId)),
+    ).rejects.toThrow(ProjectNotFoundError);
+    expect(erased).toStrictEqual([]);
+
+    const { ports: racing, project } = setup();
+    await expect(
+      deleteProject(
+        { ...racing, projectEraser: { eraseProject: () => undefined } },
+        project.id,
+      ),
+    ).rejects.toThrow(ProjectNotFoundError);
   });
 });

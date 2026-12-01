@@ -10,13 +10,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  EvidenceId,
+  JobId,
   Project,
   ProjectId,
   ProjectName,
+  Reference,
+  ReferenceId,
+  ReferenceUrl,
+  ScopeGrant,
+  ScopeGrantId,
+  ScopeOrigin,
+  ScopePathPrefix,
+  SessionId,
+  SnapshotId,
   WorkspaceValidationError,
 } from "@velltric/core";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { WhatwgUrlParser } from "./whatwg-url-parser.js";
 
 import {
   IncompatibleProjectDatabaseError,
@@ -904,5 +917,110 @@ describe("SqliteWorkspaceDatabase", () => {
         )
         .run(secondId, firstId, "secondary", "https://a.example/"),
     ).toThrow();
+  });
+});
+
+describe("SqliteWorkspaceDatabase.eraseProject", () => {
+  /** A project with a reference, a grant, a snapshot with evidence and a job. */
+  function fill(database: SqliteWorkspaceDatabase, project: string, n: number) {
+    const projectId = ProjectId.from(project);
+    const parser = new WhatwgUrlParser();
+    const id = (prefix: string) =>
+      `01890000-0000-7000-${prefix}-00000000000${String(n)}`;
+    database.projects.add(
+      Project.create({ id: projectId, name: ProjectName.from("P") }),
+    );
+    database.references.addReference(
+      Reference.create({
+        id: ReferenceId.from(id("b000")),
+        projectId,
+        role: "primary",
+        url: ReferenceUrl.from(
+          "https://a.example/",
+          parser.parse("https://a.example/"),
+        ),
+      }),
+    );
+    database.scopeGrants.addGrant(
+      ScopeGrant.create({
+        id: ScopeGrantId.from(id("8000")),
+        projectId,
+        origin: ScopeOrigin.from(
+          "https://a.example",
+          parser.parse("https://a.example"),
+        ),
+        pathPrefix: ScopePathPrefix.from("/"),
+        allowPrivateNetwork: false,
+      }),
+    );
+    const snapshotId = SnapshotId.from(id("a000"));
+    database.snapshots.addSnapshot(
+      {
+        id: snapshotId,
+        projectId,
+        url: "https://a.example/",
+        viewport: { width: 1280, height: 800 },
+        capturedAt: "2026-11-30T10:00:00.000Z",
+        complete: true,
+        limitations: [],
+      },
+      [
+        {
+          id: EvidenceId.from(id("a100")),
+          snapshotId,
+          projectId,
+          kind: "dom",
+          mediaType: "text/html; charset=utf-8",
+          byteSize: 1,
+          sha256: String(n).repeat(64),
+        },
+      ],
+    );
+    database.jobs.add({
+      id: JobId.from(id("a200")),
+      projectId,
+      sessionId: SessionId.from(id("9000")),
+      kind: "scan",
+      profile: "basic",
+      state: "queued",
+      stage: null,
+      targetUrl: "https://a.example/",
+      createdAt: "2026-11-30T10:00:00.000Z",
+      startedAt: null,
+      finishedAt: null,
+      result: null,
+      error: null,
+      limitations: [],
+    });
+    return projectId;
+  }
+
+  it("deletes a project and everything stored for it, and nothing of another project", () => {
+    const database = openDatabase(databasePath());
+    const erased = fill(database, firstId, 1);
+    const kept = fill(database, secondId, 2);
+
+    expect(database.eraseProject(erased)).toStrictEqual(["1".repeat(64)]);
+
+    expect(database.projects.findById(erased)).toBeUndefined();
+    expect(database.references.listReferences(erased)).toStrictEqual([]);
+    expect(database.scopeGrants.listGrants(erased)).toStrictEqual([]);
+    expect(database.snapshots.listSnapshots(erased, 10)).toStrictEqual([]);
+    expect(database.jobs.list(erased, 10)).toStrictEqual([]);
+    expect(database.snapshots.isDigestReferenced("1".repeat(64))).toBe(false);
+
+    expect(database.references.listReferences(kept)).toHaveLength(1);
+    expect(database.scopeGrants.listGrants(kept)).toHaveLength(1);
+    expect(database.snapshots.listSnapshots(kept, 10)).toHaveLength(1);
+    expect(database.jobs.list(kept, 10)).toHaveLength(1);
+    expect(database.snapshots.isDigestReferenced("2".repeat(64))).toBe(true);
+  });
+
+  it("deletes nothing and answers undefined for a project that does not exist", () => {
+    const database = openDatabase(databasePath());
+    fill(database, secondId, 2);
+
+    expect(database.eraseProject(ProjectId.from(firstId))).toBeUndefined();
+    expect(database.snapshots.countSnapshots()).toBe(1);
   });
 });

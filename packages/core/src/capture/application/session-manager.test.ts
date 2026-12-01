@@ -44,7 +44,11 @@ import {
   SessionNotFoundError,
   SnapshotNotFoundError,
 } from "./capture-errors.js";
-import { getBlueprint, getProjectBlueprint } from "./evidence-queries.js";
+import {
+  deleteSnapshot,
+  getBlueprint,
+  getProjectBlueprint,
+} from "./evidence-queries.js";
 import {
   SessionManager,
   type SessionManagerPorts,
@@ -242,6 +246,27 @@ class Artifacts implements ArtifactStore {
       ? Promise.reject(new Error("missing"))
       : Promise.resolve(bytes);
   }
+
+  release(
+    sha256s: readonly string[],
+    isReferenced: (sha256: string) => boolean,
+  ): Promise<void> {
+    for (const sha256 of sha256s) {
+      if (!isReferenced(sha256)) {
+        this.stored.delete(sha256);
+        this.events.push(`release ${sha256.slice(0, 8)}`);
+      }
+    }
+    return Promise.resolve();
+  }
+
+  sweep(): Promise<number> {
+    return Promise.resolve(0);
+  }
+
+  usage(): Promise<{ files: number; bytes: number }> {
+    return Promise.resolve({ files: this.stored.size, bytes: 0 });
+  }
 }
 
 class Snapshots {
@@ -265,6 +290,35 @@ class Snapshots {
     if (blueprint !== undefined) {
       this.blueprints.push(blueprint);
     }
+  }
+  deleteSnapshot(id: SnapshotId): readonly string[] | undefined {
+    const index = this.snapshots.findIndex((snapshot) =>
+      snapshot.id.equals(id),
+    );
+    if (index === -1) {
+      return undefined;
+    }
+    this.snapshots.splice(index, 1);
+    const removed = this.evidence.filter((item) => item.snapshotId.equals(id));
+    this.evidence.splice(
+      0,
+      this.evidence.length,
+      ...this.evidence.filter((item) => !item.snapshotId.equals(id)),
+    );
+    this.blueprints.splice(
+      0,
+      this.blueprints.length,
+      ...this.blueprints.filter(
+        (blueprint) => blueprint.provenance.snapshotId !== id.value,
+      ),
+    );
+    return removed.map((item) => item.sha256);
+  }
+  isDigestReferenced(sha256: string): boolean {
+    return this.evidence.some((item) => item.sha256 === sha256);
+  }
+  countSnapshots(): number {
+    return this.snapshots.length;
   }
   findBlueprint(id: BlueprintId): Blueprint | undefined {
     return this.blueprints.find((blueprint) => blueprint.id === id.value);
@@ -1210,6 +1264,57 @@ describe("SessionManager scan", () => {
     expect(capture).toBeUndefined();
     expect(browser.calls).not.toContain("capture 0");
     expect(snapshotStore.snapshots).toHaveLength(0);
+  });
+});
+
+describe("deleteSnapshot", () => {
+  async function twoCaptures() {
+    const context = setup(publicDns);
+    context.grants.add(projectA, "https://app.example", "/");
+    const session = await context.manager.open(a);
+    await context.manager.navigate(session.id, "https://app.example/one");
+    const first = await context.manager.capture(session.id);
+    // The same page again: its content is shared with the first capture.
+    const second = await context.manager.capture(session.id);
+    return { ...context, first, second };
+  }
+
+  it("deletes a snapshot, its evidence and blueprint, keeping content another snapshot uses", async () => {
+    const { first, second, snapshotStore, artifactStore, events } =
+      await twoCaptures();
+    const ports = { snapshotStore, artifactStore };
+
+    await deleteSnapshot(ports, first.snapshot.id);
+
+    expect(snapshotStore.findSnapshot(first.snapshot.id)).toBeUndefined();
+    expect(snapshotStore.listEvidence(first.snapshot.id)).toStrictEqual([]);
+    expect(
+      snapshotStore.findBlueprintOfSnapshot(first.snapshot.id),
+    ).toBeUndefined();
+    // Every content is shared with the second capture: nothing is released.
+    expect(events.filter((event) => event.startsWith("release"))).toStrictEqual(
+      [],
+    );
+    expect(artifactStore.stored.size).toBe(second.evidence.length);
+
+    await deleteSnapshot(ports, second.snapshot.id);
+
+    expect(artifactStore.stored.size).toBe(0);
+    expect(snapshotStore.countSnapshots()).toBe(0);
+  });
+
+  it("reports a snapshot that does not exist and releases nothing", async () => {
+    const { snapshotStore, artifactStore, events } = await twoCaptures();
+
+    await expect(
+      deleteSnapshot(
+        { snapshotStore, artifactStore },
+        SnapshotId.from("01890000-0000-7000-a000-0000000000ff"),
+      ),
+    ).rejects.toThrow(SnapshotNotFoundError);
+    expect(events.filter((event) => event.startsWith("release"))).toStrictEqual(
+      [],
+    );
   });
 });
 

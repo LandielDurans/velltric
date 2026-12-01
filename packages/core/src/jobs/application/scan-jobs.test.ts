@@ -710,6 +710,23 @@ describe("ScanJobs recovery and stop", () => {
     expect(sessions.calls).toStrictEqual([]);
   });
 
+  it("says whether a project has a job queued or running", async () => {
+    const { submit, jobs, sessions } = setup();
+
+    expect(jobs.hasUnfinished(projectA)).toBe(false);
+    await submit(1);
+    await submit(1);
+    await settle();
+    expect(jobs.hasUnfinished(projectA)).toBe(true);
+    expect(jobs.hasUnfinished(projectB)).toBe(false);
+
+    sessions.navigations[0]?.reject(new NavigationFailedError());
+    await settle();
+    sessions.navigations[1]?.reject(new NavigationFailedError());
+    await settle();
+    expect(jobs.hasUnfinished(projectA)).toBe(false);
+  });
+
   it("lists a project's jobs newest first and refuses an unknown project", async () => {
     const { submit, jobs } = setup();
     const first = await submit(1);

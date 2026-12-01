@@ -227,6 +227,9 @@ function setup(options: { navigationTimeout?: number } = {}) {
     artifactStore: {
       publish: () => Promise.reject(new Error("unused")),
       read: () => Promise.reject(new Error("unused")),
+      release: () => Promise.reject(new Error("unused")),
+      sweep: () => Promise.reject(new Error("unused")),
+      usage: () => Promise.reject(new Error("unused")),
     },
     snapshotStore: database.snapshots,
     captureIdSource: new RandomUuidV7CaptureIdSource(),
