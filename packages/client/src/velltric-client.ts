@@ -57,6 +57,46 @@ const noContent: ResponseSchema<undefined> = {
   safeParse: () => ({ success: false }),
 };
 
+/** Characters past which a stream without an event boundary is refused. */
+const maximumEventLength = 1024 * 1024;
+
+/**
+ * The job a Server-Sent Events block carries, or undefined for a comment or
+ * another event. A `job` event whose data is not a job is refused.
+ */
+function jobOfEvent(block: string, status: number): JobBody | undefined {
+  let event = "message";
+  const data: string[] = [];
+  for (const line of block.split("\n")) {
+    if (line === "" || line.startsWith(":")) {
+      continue;
+    }
+    const colon = line.indexOf(":");
+    const field = colon === -1 ? line : line.slice(0, colon);
+    const value = colon === -1 ? "" : line.slice(colon + 1).replace(/^ /, "");
+    if (field === "event") {
+      event = value;
+    } else if (field === "data") {
+      data.push(value);
+    }
+  }
+  if (event !== "job") {
+    return undefined;
+  }
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(data.join("\n"));
+  } catch {
+    throw new InvalidResponseError(status);
+  }
+  const parsed = jobBody.safeParse(payload);
+  if (!parsed.success) {
+    throw new InvalidResponseError(status);
+  }
+  return parsed.data;
+}
+
 export interface VelltricClientOptions {
   /** Base URL of the API, for example `http://127.0.0.1:43210/api/v1`. */
   readonly baseUrl: string;
@@ -312,6 +352,111 @@ export class VelltricClient {
     );
   }
 
+  /**
+   * A project's blueprint, as `getProjectBlueprint` selects it, rendered as
+   * Markdown by the daemon. It opens with a notice that its texts are
+   * untrusted page data, and every such text is escaped.
+   */
+  getProjectBlueprintMarkdown(
+    projectId: string,
+    snapshotId?: string,
+  ): Promise<string> {
+    const query =
+      snapshotId === undefined
+        ? ""
+        : `?snapshotId=${encodeURIComponent(snapshotId)}`;
+    return this.#markdown(
+      `/projects/${encodeURIComponent(projectId)}/blueprint${query}`,
+    );
+  }
+
+  /** One blueprint as Markdown; see `getProjectBlueprintMarkdown`. */
+  getBlueprintMarkdown(blueprintId: string): Promise<string> {
+    return this.#markdown(`/blueprints/${encodeURIComponent(blueprintId)}`);
+  }
+
+  /**
+   * The job events of a project, as the daemon sends them: each item is a
+   * job, validated against the contract, whenever one changes state or
+   * stage. Events are notifications only; nothing is replayed, so a client
+   * that misses one, or whose stream ends, reads the jobs to recover.
+   *
+   * The iteration ends when the daemon ends the stream, and stops reading
+   * when the loop is left or `signal` aborts. `onOpen` is called once the
+   * stream is open: no later change of the project's jobs is missed.
+   */
+  async *jobEvents(
+    projectId: string,
+    options: {
+      readonly signal?: AbortSignal;
+      readonly onOpen?: () => void;
+    } = {},
+  ): AsyncGenerator<JobBody, void, undefined> {
+    const response = await this.#send(
+      "GET",
+      `/events?projectId=${encodeURIComponent(projectId)}`,
+      undefined,
+      {
+        accept: "text/event-stream",
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      },
+    );
+    if (!response.ok) {
+      throw await this.#failure(response);
+    }
+    if (
+      !/^text\/event-stream\b/i.test(
+        response.headers.get("content-type") ?? "",
+      ) ||
+      response.body === null
+    ) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new InvalidResponseError(response.status);
+    }
+
+    options.onOpen?.();
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = "";
+    // A carriage return at the end of a chunk may start a CRLF pair.
+    let carried = "";
+    try {
+      for (;;) {
+        let chunk: ReadableStreamReadResult<Uint8Array>;
+        try {
+          chunk = await reader.read();
+        } catch (error) {
+          if (options.signal?.aborted === true) {
+            return;
+          }
+          throw new DaemonUnreachableError({ cause: error });
+        }
+        if (chunk.done) {
+          return;
+        }
+        let text = carried + decoder.decode(chunk.value, { stream: true });
+        carried = text.endsWith("\r") ? "\r" : "";
+        text = text.slice(0, text.length - carried.length);
+        pending += text.replace(/\r\n?/g, "\n");
+        let end = pending.indexOf("\n\n");
+        while (end !== -1) {
+          const job = jobOfEvent(pending.slice(0, end), response.status);
+          pending = pending.slice(end + 2);
+          if (job !== undefined) {
+            yield job;
+          }
+          end = pending.indexOf("\n\n");
+        }
+        // An event never comes near this size; the stream is not one.
+        if (pending.length > maximumEventLength) {
+          throw new InvalidResponseError(response.status);
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+  }
+
   /** The newest snapshots of a project, newest first. */
   listSnapshots(projectId: string): Promise<SnapshotListBody> {
     return this.#request(
@@ -371,6 +516,26 @@ export class VelltricClient {
     );
   }
 
+  async #markdown(path: string): Promise<string> {
+    const response = await this.#send("GET", path, undefined, {
+      accept: "text/markdown",
+    });
+    if (!response.ok) {
+      throw await this.#failure(response);
+    }
+    if (
+      !/^text\/markdown\b/i.test(response.headers.get("content-type") ?? "")
+    ) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new InvalidResponseError(response.status);
+    }
+    try {
+      return await response.text();
+    } catch {
+      throw new InvalidResponseError(response.status);
+    }
+  }
+
   async #request<T>(
     method: "GET" | "POST" | "DELETE",
     path: string,
@@ -408,6 +573,7 @@ export class VelltricClient {
     method: "GET" | "POST" | "DELETE",
     path: string,
     body?: unknown,
+    options: { readonly accept?: string; readonly signal?: AbortSignal } = {},
   ): Promise<Response> {
     const headers: Record<string, string> = {
       authorization: `Bearer ${this.#token}`,
@@ -415,12 +581,16 @@ export class VelltricClient {
     if (body !== undefined) {
       headers["content-type"] = "application/json";
     }
+    if (options.accept !== undefined) {
+      headers["accept"] = options.accept;
+    }
 
     try {
       return await this.#fetch(`${this.#baseUrl}${path}`, {
         method,
         headers,
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
       });
     } catch (error) {
       throw new DaemonUnreachableError({ cause: error });
