@@ -20,7 +20,7 @@ External transport is STDIO; the adapter forwards authorized operations through 
 | velltric_blueprint_get  | Read a bounded blueprint             |
 | velltric_evidence_get   | Retrieve selected sanitized evidence |
 
-Implemented: `velltric_status`, `velltric_project_create`, `velltric_project_list`, `velltric_project_get` and `velltric_reference_add`, plus `velltric_reference_list`, `velltric_scope_list`, `velltric_scope_check`, `velltric_session_open`, `velltric_session_close` and `velltric_navigate`, in `apps/mcp`; see its README for their schemas and errors. No MCP tool grants or revokes scope.
+Implemented: `velltric_status`, `velltric_project_create`, `velltric_project_list`, `velltric_project_get` and `velltric_reference_add`, plus `velltric_reference_list`, `velltric_scope_list`, `velltric_scope_check`, `velltric_session_open`, `velltric_session_close`, `velltric_navigate`, `velltric_capture`, `velltric_evidence_get`, `velltric_blueprint_get`, `velltric_scan`, `velltric_job_get` and `velltric_job_cancel`, in `apps/mcp`; see its README for their schemas and errors. No MCP tool grants or revokes scope.
 
 Project and object IDs must be checked against granted scope. The scan request carries project, session, profile and target; unsupported capabilities must be rejected or disclosed, not silently reported as complete.
 
@@ -47,16 +47,18 @@ Proposed routes under `/api/v1`:
 
 All protected operations require authentication and authorization. Use bounded input/output sizes, pagination, request identifiers and sanitized errors. Long jobs return HTTP 202 with a job ID. SSE is proposed for notification, polling for recovery. The API must reject unauthorized browser origins and invalid Host values. Web UI startup must not leak the daemon credential. OpenAPI is proposed; its schema generation and version policy need review.
 
-Implemented: `GET /health`, `GET/POST /projects`, `GET /projects/:id`, `GET/POST /projects/:id/references`, `GET/POST /projects/:id/scope/grants`, `DELETE /projects/:id/scope/grants/:grantId`, `POST /projects/:id/scope/check`, `GET/POST /projects/:id/sessions`, `DELETE /sessions/:id` and `POST /sessions/:id/navigate`, all under `/api/v1`. Their exact request, response and error shapes are documented in `apps/daemon/README.md`.
+Implemented: `GET /health`, `GET/POST /projects`, `GET /projects/:id`, `GET/POST /projects/:id/references`, `GET/POST /projects/:id/scope/grants`, `DELETE /projects/:id/scope/grants/:grantId`, `POST /projects/:id/scope/check`, `GET/POST /projects/:id/sessions`, `DELETE /sessions/:id`, `POST /sessions/:id/navigate`, `POST /sessions/:id/capture`, `GET /projects/:id/snapshots`, `GET /snapshots/:id`, `GET /evidence/:id`, `GET /evidence/:id/content`, `GET /projects/:id/blueprint`, `GET /blueprints/:id`, `POST /scans`, `GET /jobs/:id`, `POST /jobs/:id/cancel` and `GET /projects/:id/jobs`, all under `/api/v1`. Their exact request, response and error shapes are documented in `apps/daemon/README.md`.
 
 ## Jobs
 
 Suggested states: queued, planning, running, waiting, cancelling, cancelled, completed, partial, failed, interrupted. A possible finalizing phase requires explicit state-machine review. Report stage and percentage only when measurable; state recovery is independent of SSE delivery.
 
+Implemented for the Foundation (ADR-003, ADR-006, ADR-016): scans run as jobs with the states queued, running, cancelling, completed, partial, failed, cancelled and interrupted; planning, waiting and finalizing are not used. A running job reports its stage (navigating or capturing), never a percentage. Status is read by polling; `GET /events` is not implemented.
+
 ## Blueprint
 
 Reference blueprints derive from observed knowledge; composite blueprints incorporate explicit selection and user requirements without rewriting original evidence. Include version, kind, project/reference identity, revision, pages/targets, state/viewport, relevant properties, coverage, limitations and provenance.
 
-Foundation covers a basic desktop observation with screenshot, sanitized DOM, CSS and basic extraction. Do not claim complete Quick Scan, full responsive coverage or hidden behavior. Later increments add components, design system, states, interactions, animations, accessibility, composition and advanced retrieval.
+Foundation covers a basic desktop observation with screenshot, sanitized DOM, CSS and basic extraction. Implemented: reference blueprints, schema version 1, derived from each capture (ADR-009, ADR-012); `packages/core` documents their fields and bounds. Do not claim complete Quick Scan, full responsive coverage or hidden behavior. Later increments add components, design system, states, interactions, animations, accessibility, composition and advanced retrieval.
 
 Schema versions, producer versions and database migrations are independent. Consumers must be able to reject unsupported versions explicitly. JSON and Markdown are derived representations. Exact schemas, content limits, error mapping, permission enforcement and protocol compatibility require formal review.

@@ -270,6 +270,280 @@ describe("VelltricClient", () => {
     );
   });
 
+  it("captures, lists and reads snapshots and evidence with encoded identifiers", async () => {
+    const evidence = {
+      id: "e/1",
+      snapshotId: "s/1",
+      projectId: "p/1",
+      kind: "dom",
+      mediaType: "text/html; charset=utf-8",
+      byteSize: 3,
+      sha256: "a".repeat(64),
+    };
+    const snapshot = {
+      id: "s/1",
+      projectId: "p/1",
+      url: "https://a.example/app",
+      viewport: { width: 1280, height: 800 },
+      capturedAt: "2026-11-29T12:00:00.000Z",
+      complete: true,
+      limitations: [],
+      evidence: [evidence],
+    };
+
+    const captured = await serve(
+      201,
+      JSON.stringify({ ...snapshot, blueprintId: "b/1" }),
+    );
+    expect(await captured.client.capture("x/1")).toStrictEqual({
+      ...snapshot,
+      blueprintId: "b/1",
+    });
+    expect(captured.requests[0]).toMatchObject({
+      method: "POST",
+      url: "/api/v1/sessions/x%2F1/capture",
+      body: "",
+    });
+
+    const listed = await serve(200, JSON.stringify({ snapshots: [snapshot] }));
+    expect(await listed.client.listSnapshots("p/1")).toStrictEqual({
+      snapshots: [snapshot],
+    });
+    expect(listed.requests[0]?.url).toBe("/api/v1/projects/p%2F1/snapshots");
+
+    const got = await serve(200, JSON.stringify(snapshot));
+    await got.client.getSnapshot("s/1");
+    expect(got.requests[0]?.url).toBe("/api/v1/snapshots/s%2F1");
+
+    const meta = await serve(200, JSON.stringify(evidence));
+    expect(await meta.client.getEvidence("e/1")).toStrictEqual(evidence);
+    expect(meta.requests[0]?.url).toBe("/api/v1/evidence/e%2F1");
+  });
+
+  it("reads blueprints by project, by snapshot and by identifier, encoding them", async () => {
+    const zero = (keys: string[]) =>
+      Object.fromEntries(keys.map((key) => [key, 0]));
+    const blueprint = {
+      schemaVersion: 1,
+      kind: "reference",
+      id: "b/1",
+      projectId: "p/1",
+      referenceId: null,
+      revision: 1,
+      target: {
+        url: "https://a.example/app",
+        title: "",
+        language: "",
+        viewport: { width: 1280, height: 800 },
+        capturedAt: "2026-11-30T12:00:00.000Z",
+        state: "default",
+      },
+      structure: {
+        headings: [],
+        landmarks: {
+          elements: zero([
+            "header",
+            "nav",
+            "main",
+            "aside",
+            "footer",
+            "form",
+            "section",
+            "article",
+          ]),
+          roles: zero([
+            "banner",
+            "navigation",
+            "main",
+            "complementary",
+            "contentinfo",
+            "form",
+            "region",
+            "search",
+          ]),
+        },
+        links: {
+          total: 0,
+          sameOrigin: 0,
+          otherOrigin: 0,
+          nonHttp: 0,
+          sameOriginPaths: [],
+        },
+        images: { total: 0, withoutAlt: 0 },
+        forms: {
+          total: 0,
+          fields: zero([
+            "text",
+            "search",
+            "email",
+            "url",
+            "tel",
+            "password",
+            "number",
+            "range",
+            "date",
+            "datetime-local",
+            "month",
+            "week",
+            "time",
+            "color",
+            "checkbox",
+            "radio",
+            "file",
+            "hidden",
+            "select",
+            "textarea",
+          ]),
+          buttons: 0,
+        },
+      },
+      style: {
+        colors: [],
+        fontFamilies: [],
+        fontSizes: [],
+        fontWeights: [],
+        samples: [],
+      },
+      coverage: {
+        pages: 1,
+        viewports: [{ width: 1280, height: 800 }],
+        states: ["default"],
+        notCovered: ["other_pages"],
+      },
+      limitations: [],
+      provenance: {
+        snapshotId: "s/1",
+        evidence: [],
+        producer: { name: "velltric", version: "0.1.0" },
+        derivedAt: "2026-11-30T12:00:01.000Z",
+      },
+    };
+
+    const latest = await serve(200, JSON.stringify(blueprint));
+    expect(await latest.client.getProjectBlueprint("p/1")).toStrictEqual(
+      blueprint,
+    );
+    expect(latest.requests[0]?.url).toBe("/api/v1/projects/p%2F1/blueprint");
+
+    const ofSnapshot = await serve(200, JSON.stringify(blueprint));
+    await ofSnapshot.client.getProjectBlueprint("p/1", "s/1&x=1");
+    expect(ofSnapshot.requests[0]?.url).toBe(
+      "/api/v1/projects/p%2F1/blueprint?snapshotId=s%2F1%26x%3D1",
+    );
+
+    const byId = await serve(200, JSON.stringify(blueprint));
+    await byId.client.getBlueprint("b/1");
+    expect(byId.requests[0]?.url).toBe("/api/v1/blueprints/b%2F1");
+
+    const newer = await serve(
+      200,
+      JSON.stringify({ ...blueprint, schemaVersion: 2 }),
+    );
+    expect(await failureOf(newer.client.getBlueprint("b"))).toBeInstanceOf(
+      InvalidResponseError,
+    );
+  });
+
+  it("starts scans and reads, cancels and lists jobs with encoded identifiers", async () => {
+    const job = {
+      id: "j/1",
+      projectId: "p/1",
+      sessionId: "s/1",
+      kind: "scan",
+      profile: "basic",
+      state: "queued",
+      stage: null,
+      targetUrl: "https://a.example/app",
+      createdAt: "2026-11-30T12:00:00.000Z",
+      startedAt: null,
+      finishedAt: null,
+      result: null,
+      error: null,
+      limitations: [],
+    };
+
+    const started = await serve(202, JSON.stringify(job));
+    expect(
+      await started.client.scan({
+        projectId: "p/1",
+        sessionId: "s/1",
+        url: "https://a.example/app?x=1",
+      }),
+    ).toStrictEqual(job);
+    expect(started.requests[0]).toMatchObject({
+      method: "POST",
+      url: "/api/v1/scans",
+    });
+    expect(JSON.parse(started.requests[0]?.body ?? "")).toStrictEqual({
+      projectId: "p/1",
+      sessionId: "s/1",
+      url: "https://a.example/app?x=1",
+    });
+
+    const got = await serve(200, JSON.stringify(job));
+    await got.client.getJob("j/1");
+    expect(got.requests[0]?.url).toBe("/api/v1/jobs/j%2F1");
+
+    const cancelled = await serve(
+      200,
+      JSON.stringify({ ...job, state: "cancelled" }),
+    );
+    expect((await cancelled.client.cancelJob("j/1")).state).toBe("cancelled");
+    expect(cancelled.requests[0]).toMatchObject({
+      method: "POST",
+      url: "/api/v1/jobs/j%2F1/cancel",
+    });
+
+    const listed = await serve(200, JSON.stringify({ jobs: [job] }));
+    expect(await listed.client.listJobs("p/1")).toStrictEqual({ jobs: [job] });
+    expect(listed.requests[0]?.url).toBe("/api/v1/projects/p%2F1/jobs");
+
+    const leaking = await serve(200, JSON.stringify({ ...job, html: "<p>" }));
+    expect(await failureOf(leaking.client.getJob("j"))).toBeInstanceOf(
+      InvalidResponseError,
+    );
+  });
+
+  it("reads evidence content as bytes with its media type, and reports an error body", async () => {
+    const content = await serve(200, "<p>x</p>");
+    const read = await content.client.getEvidenceContent("e/1");
+    expect(new TextDecoder().decode(read.content)).toBe("<p>x</p>");
+    expect(read.mediaType).toBe("application/json");
+    expect(content.requests[0]?.url).toBe("/api/v1/evidence/e%2F1/content");
+
+    const missing = await serve(
+      404,
+      JSON.stringify({ error: { code: "evidence_not_found", message: "No." } }),
+    );
+    const error = await failureOf(missing.client.getEvidenceContent("e"));
+    expect(error).toBeInstanceOf(VelltricApiError);
+    expect(error).toHaveProperty("code", "evidence_not_found");
+
+    const broken = await serve(500, "not json");
+    expect(
+      await failureOf(broken.client.getEvidenceContent("e")),
+    ).toBeInstanceOf(InvalidResponseError);
+  });
+
+  it("refuses a snapshot with an evidence digest that is not one", async () => {
+    const { client } = await serve(
+      200,
+      JSON.stringify({
+        id: "e",
+        snapshotId: "s",
+        projectId: "p",
+        kind: "dom",
+        mediaType: "text/html",
+        byteSize: 1,
+        sha256: "../etc/passwd",
+      }),
+    );
+
+    expect(await failureOf(client.getEvidence("e"))).toBeInstanceOf(
+      InvalidResponseError,
+    );
+  });
+
   it("refuses a revocation answered with anything but 204", async () => {
     const { client } = await serve(200, JSON.stringify({ revoked: true }));
 

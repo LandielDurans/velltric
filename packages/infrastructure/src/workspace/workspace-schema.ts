@@ -3,7 +3,7 @@ import Database from "better-sqlite3";
 import { IncompatibleProjectDatabaseError } from "./project-database-errors.js";
 
 /** Schema version written by this code to `PRAGMA user_version`. */
-export const schemaVersion = 3;
+export const schemaVersion = 6;
 
 // Version 1: projects.
 const createProjects = `
@@ -41,22 +41,94 @@ const createScopeGrants = `
   ) STRICT
 `;
 
+// Version 4: snapshots of pages and their evidence. An evidence record belongs
+// to its snapshot's project, which the composite foreign key enforces.
+const createCaptures = `
+  CREATE TABLE snapshots (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects (id),
+    url TEXT NOT NULL,
+    viewport_width INTEGER NOT NULL CHECK (viewport_width > 0),
+    viewport_height INTEGER NOT NULL CHECK (viewport_height > 0),
+    captured_at TEXT NOT NULL,
+    complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
+    limitations TEXT NOT NULL CHECK (json_valid(limitations)),
+    UNIQUE (id, project_id)
+  ) STRICT;
+  CREATE INDEX snapshots_by_project ON snapshots (project_id, captured_at);
+  CREATE TABLE evidence (
+    id TEXT PRIMARY KEY NOT NULL,
+    snapshot_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('screenshot', 'dom', 'css')),
+    media_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+    sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+    UNIQUE (snapshot_id, kind),
+    FOREIGN KEY (snapshot_id, project_id) REFERENCES snapshots (id, project_id)
+  ) STRICT;
+`;
+
+// Version 5: blueprints, at most one per snapshot and in its project, which
+// the composite foreign key enforces. The content is the blueprint as JSON,
+// at most 256 KiB.
+const createBlueprints = `
+  CREATE TABLE blueprints (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL,
+    snapshot_id TEXT NOT NULL UNIQUE,
+    schema_version INTEGER NOT NULL CHECK (schema_version > 0),
+    kind TEXT NOT NULL,
+    derived_at TEXT NOT NULL,
+    content TEXT NOT NULL
+      CHECK (json_valid(content) AND length(CAST(content AS BLOB)) <= 262144),
+    FOREIGN KEY (snapshot_id, project_id) REFERENCES snapshots (id, project_id)
+  ) STRICT;
+  CREATE INDEX blueprints_by_project ON blueprints (project_id);
+`;
+
+// Version 6: jobs. A job's target keeps no query string or fragment; its
+// result and limitations are JSON.
+const createJobs = `
+  CREATE TABLE jobs (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects (id),
+    session_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('scan')),
+    profile TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'cancelling',
+      'completed', 'partial', 'failed', 'cancelled', 'interrupted')),
+    stage TEXT CHECK (stage IN ('navigating', 'capturing')),
+    target_url TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    result TEXT CHECK (json_valid(result)),
+    error TEXT,
+    limitations TEXT NOT NULL CHECK (json_valid(limitations))
+  ) STRICT;
+  CREATE INDEX jobs_by_project ON jobs (project_id, created_at);
+`;
+
 /** The statements that bring schema version `index` to version `index + 1`. */
 const upgradeSteps: readonly string[] = [
   createProjects,
   createReferences,
   createScopeGrants,
+  createCaptures,
+  createBlueprints,
+  createJobs,
 ];
 
 /**
  * Brings the database to the current schema version. Runs inside the caller's
  * immediate transaction, so every change below commits or rolls back as one.
  *
- * - Version 3 is used as it is.
- * - Version 1 or 2 is upgraded to version 3 by adding the missing tables, but
+ * - Version 6 is used as it is.
+ * - Version 1 to 5 is upgraded to version 6 by adding the missing tables, but
  *   only when the database holds exactly the schema this code wrote at that
  *   version and no application identifier.
- * - An empty database receives the whole schema at version 3.
+ * - An empty database receives the whole schema at version 6.
  * - A higher version is refused as `newer_schema_version`.
  * - Any other version, a version 0 database with other objects, or one with
  *   an application identifier is refused as `not_a_project_database`.

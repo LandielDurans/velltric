@@ -23,6 +23,7 @@ import { RandomUuidV7ScopeGrantIdSource } from "../workspace/random-uuid-v7-scop
 import { SqliteWorkspaceDatabase } from "../workspace/sqlite-workspace-database.js";
 import { WhatwgUrlParser } from "../workspace/whatwg-url-parser.js";
 import { launchFailure, PlaywrightBrowser } from "./playwright-browser.js";
+import { RandomUuidV7CaptureIdSource } from "./random-uuid-v7-capture-id-source.js";
 import { RandomUuidV7SessionIdSource } from "./random-uuid-v7-session-id-source.js";
 
 // These tests start Playwright's Chromium, which must be installed (see the
@@ -222,6 +223,15 @@ function setup(options: { navigationTimeout?: number } = {}) {
     browser: new PlaywrightBrowser(options),
     sessionIdSource: new RandomUuidV7SessionIdSource(),
     clock: { now: () => Date.now() },
+    // Captures are tested in capture.test.ts; these tests only navigate.
+    artifactStore: {
+      publish: () => Promise.reject(new Error("unused")),
+      read: () => Promise.reject(new Error("unused")),
+    },
+    snapshotStore: database.snapshots,
+    captureIdSource: new RandomUuidV7CaptureIdSource(),
+    referenceStore: database.references,
+    producer: { name: "velltric", version: "0.0.0-test" },
   });
   closers.push(() => manager.closeAll());
   const project = createProject(

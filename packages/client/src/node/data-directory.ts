@@ -5,6 +5,7 @@ export const dataFiles = {
   database: "velltric.db",
   state: "daemon.json",
   adminState: "daemon-admin.json",
+  artifacts: "artifacts",
   lock: "daemon.lock",
 } as const;
 

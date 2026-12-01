@@ -9,6 +9,7 @@ import {
   DaemonNotRunningError,
   type LocalDaemonConnection,
 } from "@velltric/client/node";
+import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 import { Command, CommanderError } from "commander";
@@ -22,7 +23,12 @@ import {
   scopeGrantLine,
   navigationLine,
   sessionLine,
+  snapshotLine,
+  snapshotLines,
+  jobLine,
+  jobLines,
   statusLine,
+  terminalJson,
 } from "./output.js";
 import { processTerminal, type Terminal } from "./terminal.js";
 
@@ -30,11 +36,27 @@ type Connect = (options: {
   dataDirectory?: string;
 }) => Promise<LocalDaemonConnection>;
 
-/** What only a person at a terminal may use; replaced in tests. */
+/** What only a person at a terminal may use, and timing; replaced in tests. */
 export interface PersonalAccess {
   /** Connects with the admin token, which may grant or revoke scope. */
   readonly connectAsAdmin?: Connect;
   readonly terminal?: Terminal;
+  /** Waits between two readings of a job. */
+  readonly pause?: (milliseconds: number) => Promise<void>;
+}
+
+/**
+ * How often `scan --wait` reads its job, and for how long at most: enough
+ * for a full queue on one session, 21 jobs of 120 seconds each.
+ */
+const jobPolling = { interval: 500, limit: 60 * 60 * 1000 } as const;
+
+/** A job that `scan --wait` followed ended without its result. */
+class JobUnsuccessfulError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "JobUnsuccessfulError";
+  }
 }
 
 /** A person did not confirm, or could not confirm, a scope change. */
@@ -63,6 +85,10 @@ export async function runCli(
   let exitCode: number = exitCodes.success;
   const connectAsAdmin = personal.connectAsAdmin ?? connectToLocalDaemonAsAdmin;
   const terminal = personal.terminal ?? processTerminal;
+  const pause =
+    personal.pause ??
+    ((milliseconds: number) =>
+      new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
 
   const program = new Command("velltric")
     .description("Manage Velltric through the local daemon.")
@@ -119,7 +145,7 @@ export async function runCli(
     human: () => void,
   ): void => {
     if (options.json === true) {
-      output.out(JSON.stringify(body));
+      output.out(terminalJson(body));
     } else {
       human();
     }
@@ -453,6 +479,233 @@ export async function runCli(
       }),
     );
 
+  program
+    .command("capture")
+    .argument("<sessionId>", "session identifier")
+    .description(
+      "capture the page loaded in a session: screenshot, sanitized HTML and CSS",
+    )
+    .action(
+      withDaemon(async ({ client }, options, [sessionId = ""]) => {
+        const snapshot = await client.capture(sessionId);
+        print(options, snapshot, () => {
+          const [first = "", ...rest] = snapshotLines(snapshot);
+          output.out(`Captured snapshot ${first}`);
+          for (const line of rest) {
+            output.out(line);
+          }
+          output.out(
+            snapshot.blueprintId === null
+              ? "  no blueprint derived"
+              : `  blueprint ${snapshot.blueprintId}`,
+          );
+        });
+      }),
+    );
+
+  const snapshot = program
+    .command("snapshot")
+    .description("read captured snapshots");
+
+  snapshot
+    .command("list")
+    .argument("<projectId>", "project identifier")
+    .description("list the newest snapshots of a project")
+    .action(
+      withDaemon(async ({ client }, options, [projectId = ""]) => {
+        const listed = await client.listSnapshots(projectId);
+        print(options, listed, () => {
+          if (listed.snapshots.length === 0) {
+            output.out("No snapshots.");
+          }
+          for (const item of listed.snapshots) {
+            output.out(snapshotLine(item));
+          }
+        });
+      }),
+    );
+
+  snapshot
+    .command("get")
+    .argument("<snapshotId>", "snapshot identifier")
+    .description("show a snapshot and its evidence")
+    .action(
+      withDaemon(async ({ client }, options, [snapshotId = ""]) => {
+        const found = await client.getSnapshot(snapshotId);
+        print(options, found, () => {
+          for (const line of snapshotLines(found)) {
+            output.out(line);
+          }
+        });
+      }),
+    );
+
+  const scan = program
+    .command("scan")
+    .argument("<projectId>", "project identifier")
+    .argument("<sessionId>", "session identifier")
+    .argument("<url>", "URL to scan; it must be within the granted scope")
+    .option(
+      "--wait",
+      "wait until the job ends, and exit with 5 unless it succeeded",
+    )
+    .description(
+      "scan a page as a job: navigate the session to the URL, then capture it",
+    );
+
+  scan.action(
+    withDaemon(
+      async (
+        { client },
+        options,
+        [projectId = "", sessionId = "", url = ""],
+      ) => {
+        let job = await client.scan({ projectId, sessionId, url });
+        const unfinished = () =>
+          ["queued", "running", "cancelling"].includes(job.state);
+        if (scan.opts<{ wait?: boolean }>().wait === true) {
+          const started = Date.now();
+          while (unfinished() && Date.now() - started <= jobPolling.limit) {
+            await pause(jobPolling.interval);
+            job = await client.getJob(job.id);
+          }
+        }
+
+        print(options, job, () => {
+          for (const line of jobLines(job)) {
+            output.out(line);
+          }
+        });
+        if (scan.opts<{ wait?: boolean }>().wait === true && unfinished()) {
+          throw new Error(
+            `The job has not finished yet; read it with: velltric job get ${job.id}`,
+          );
+        }
+        if (["failed", "cancelled", "interrupted"].includes(job.state)) {
+          throw new JobUnsuccessfulError(
+            `The scan ended ${job.state}${job.error === null ? "" : ` (${job.error})`}.`,
+          );
+        }
+      },
+    ),
+  );
+
+  const job = program.command("job").description("read and cancel jobs");
+
+  job
+    .command("get")
+    .argument("<jobId>", "job identifier")
+    .description("show a job: its state, stage, result or error")
+    .action(
+      withDaemon(async ({ client }, options, [jobId = ""]) => {
+        const found = await client.getJob(jobId);
+        print(options, found, () => {
+          for (const line of jobLines(found)) {
+            output.out(line);
+          }
+        });
+      }),
+    );
+
+  job
+    .command("cancel")
+    .argument("<jobId>", "job identifier")
+    .description(
+      "cancel a queued job, or stop a running one before its next step",
+    )
+    .action(
+      withDaemon(async ({ client }, options, [jobId = ""]) => {
+        const cancelled = await client.cancelJob(jobId);
+        print(options, cancelled, () => {
+          output.out(jobLine(cancelled));
+        });
+      }),
+    );
+
+  job
+    .command("list")
+    .argument("<projectId>", "project identifier")
+    .description("list the newest jobs of a project")
+    .action(
+      withDaemon(async ({ client }, options, [projectId = ""]) => {
+        const listed = await client.listJobs(projectId);
+        print(options, listed, () => {
+          if (listed.jobs.length === 0) {
+            output.out("No jobs.");
+          }
+          for (const item of listed.jobs) {
+            output.out(jobLine(item));
+          }
+        });
+      }),
+    );
+
+  const blueprintGet = program
+    .command("blueprint")
+    .description("read blueprints derived from captures")
+    .command("get")
+    .argument("<projectId>", "project identifier")
+    .option(
+      "--snapshot <snapshotId>",
+      "read the blueprint of this snapshot instead of the newest one",
+    )
+    .description(
+      "print a project's blueprint as JSON; its texts are untrusted page data",
+    );
+
+  blueprintGet.action(
+    withDaemon(async ({ client }, options, [projectId = ""]) => {
+      const { snapshot } = blueprintGet.opts<{ snapshot?: string }>();
+      const blueprint = await client.getProjectBlueprint(projectId, snapshot);
+      // JSON either way: the texts it holds are page data, escaped so the
+      // terminal shows them as text.
+      output.out(
+        terminalJson(blueprint, options.json === true ? undefined : 2),
+      );
+    }),
+  );
+
+  const evidence = program
+    .command("evidence")
+    .description("read captured evidence");
+
+  const evidenceGet = evidence
+    .command("get")
+    .argument("<evidenceId>", "evidence identifier")
+    .requiredOption(
+      "--output <file>",
+      "file to write the content to; it must not exist yet",
+    )
+    .description(
+      "write the sanitized content of an evidence record to a new file",
+    );
+
+  evidenceGet.action(
+    withDaemon(async ({ client }, options, [evidenceId = ""]) => {
+      const file = evidenceGet.opts<{ output: string }>().output;
+      const metadata = await client.getEvidence(evidenceId);
+      const { content } = await client.getEvidenceContent(evidenceId);
+
+      // Page content never goes to the terminal, and a file is never replaced.
+      try {
+        await writeFile(file, content, { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        throw new Error(
+          error instanceof Error && "code" in error && error.code === "EEXIST"
+            ? "The output file already exists; choose another path."
+            : "The output file could not be written.",
+          { cause: error },
+        );
+      }
+
+      print(options, metadata, () => {
+        output.out(
+          `Wrote ${String(content.length)} bytes of ${metadata.kind} evidence to ${file}.`,
+        );
+      });
+    }),
+  );
+
   try {
     await program.parseAsync([...argv], { from: "user" });
   } catch (error) {
@@ -513,6 +766,11 @@ async function runAction(
     if (error instanceof NotConfirmedError) {
       output.error(error.message);
       return exitCodes.notConfirmed;
+    }
+
+    if (error instanceof JobUnsuccessfulError) {
+      output.error(error.message);
+      return exitCodes.apiError;
     }
 
     if (error instanceof DaemonNotRunningError) {

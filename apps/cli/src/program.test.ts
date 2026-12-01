@@ -3,6 +3,10 @@ import {
   DaemonNotRunningError,
   type LocalDaemonConnection,
 } from "@velltric/client/node";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { exitCodes } from "./exit-codes.js";
@@ -523,6 +527,511 @@ describe("velltric session", () => {
     expect(output.stderr).toStrictEqual([
       "The navigation was blocked. (navigation_blocked: no_matching_grant)",
     ]);
+  });
+});
+
+describe("velltric scan and job", () => {
+  const job = {
+    id: "01890000-0000-7000-a000-000000000005",
+    projectId: project.id,
+    sessionId: "01890000-0000-7000-9000-000000000001",
+    kind: "scan",
+    profile: "basic",
+    state: "queued",
+    stage: null,
+    targetUrl: "https://app.example/app",
+    createdAt: "2026-11-30T12:00:00.000Z",
+    startedAt: null,
+    finishedAt: null,
+    result: null,
+    error: null,
+    limitations: [],
+  };
+  const running = {
+    ...job,
+    state: "running",
+    stage: "capturing",
+    startedAt: "2026-11-30T12:00:01.000Z",
+  };
+  const partial = {
+    ...running,
+    state: "partial",
+    finishedAt: "2026-11-30T12:00:05.000Z",
+    result: {
+      url: "https://app.example/app",
+      status: 200,
+      blockedRequests: 1,
+      snapshotId: "01890000-0000-7000-a000-000000000001",
+      blueprintId: null,
+    },
+    limitations: ["blueprint_not_derived"],
+  };
+  const failed = {
+    ...running,
+    state: "failed",
+    stage: "navigating",
+    finishedAt: "2026-11-30T12:00:05.000Z",
+    error: "navigation_failed",
+  };
+
+  /** Answers the scan with `job`, then each reading with the next body. */
+  function scripted(readings: unknown[], calls: string[]) {
+    return connectionWith((method, url) => {
+      calls.push(`${method} ${url}`);
+      return method === "POST"
+        ? json(202, job)
+        : json(200, readings.shift() ?? readings.at(-1));
+    });
+  }
+
+  it("starts a scan and prints the queued job without waiting", async () => {
+    const output = recorder();
+    const calls: string[] = [];
+
+    const code = await runCli(
+      ["scan", project.id, job.sessionId, "https://app.example/app?x=1"],
+      output,
+      scripted([], calls),
+    );
+
+    expect(code).toBe(exitCodes.success);
+    expect(calls).toStrictEqual(["POST http://127.0.0.1:43210/api/v1/scans"]);
+    expect(output.stdout).toStrictEqual([
+      `${job.id}  queued  https://app.example/app`,
+    ]);
+  });
+
+  it("waits for the job with --wait, reading it between pauses", async () => {
+    const output = recorder();
+    const calls: string[] = [];
+    const pauses: number[] = [];
+
+    const code = await runCli(
+      ["scan", "--wait", project.id, job.sessionId, "https://app.example/app"],
+      output,
+      scripted([running, partial], calls),
+      {
+        pause: (milliseconds) => {
+          pauses.push(milliseconds);
+          return Promise.resolve();
+        },
+      },
+    );
+
+    expect(code).toBe(exitCodes.success);
+    expect(pauses).toStrictEqual([500, 500]);
+    expect(calls).toStrictEqual([
+      "POST http://127.0.0.1:43210/api/v1/scans",
+      `GET http://127.0.0.1:43210/api/v1/jobs/${job.id}`,
+      `GET http://127.0.0.1:43210/api/v1/jobs/${job.id}`,
+    ]);
+    expect(output.stdout).toStrictEqual([
+      `${job.id}  partial (capturing)  https://app.example/app`,
+      "  loaded https://app.example/app (status 200); 1 requests outside the scope blocked",
+      `  snapshot ${partial.result.snapshotId}`,
+      "  no blueprint derived",
+      "  limitations: blueprint_not_derived",
+    ]);
+  });
+
+  it("exits with 5 when the job it waited for failed, printing the job as JSON with --json", async () => {
+    const output = recorder();
+
+    const code = await runCli(
+      [
+        "--json",
+        "scan",
+        "--wait",
+        project.id,
+        job.sessionId,
+        "https://app.example/app",
+      ],
+      output,
+      scripted([failed], []),
+      { pause: () => Promise.resolve() },
+    );
+
+    expect(code).toBe(exitCodes.apiError);
+    expect(
+      output.stdout.map((line) => JSON.parse(line) as unknown),
+    ).toStrictEqual([failed]);
+    expect(output.stderr).toStrictEqual([
+      "The scan ended failed (navigation_failed).",
+    ]);
+  });
+
+  it("prints the job and exits with 1 when it has not finished after an hour", async () => {
+    const output = recorder();
+    const started = Date.now();
+    let now = started;
+    const realNow = Date.now;
+    Date.now = () => now;
+    try {
+      const code = await runCli(
+        [
+          "scan",
+          "--wait",
+          project.id,
+          job.sessionId,
+          "https://app.example/app",
+        ],
+        output,
+        scripted([running, running, running, running], []),
+        {
+          pause: () => {
+            now += 20 * 60 * 1000;
+            return Promise.resolve();
+          },
+        },
+      );
+
+      expect(code).toBe(exitCodes.failure);
+      expect(output.stdout[0]).toBe(
+        `${job.id}  running (capturing)  https://app.example/app`,
+      );
+      expect(output.stderr).toStrictEqual([
+        `The job has not finished yet; read it with: velltric job get ${job.id}`,
+      ]);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it("shows, cancels and lists jobs", async () => {
+    const output = recorder();
+    const sent: Sent[] = [];
+    const run = (argv: string[], status: number, body: unknown) =>
+      runCli(argv, output, recording(sent, "secret-token", status, body));
+
+    const codes = [
+      await run(["job", "get", job.id], 200, failed),
+      await run(["job", "cancel", job.id], 200, {
+        ...running,
+        state: "cancelling",
+      }),
+      await run(["job", "list", project.id], 200, { jobs: [partial, job] }),
+      await run(["job", "list", project.id], 200, { jobs: [] }),
+      await run(["job", "cancel", job.id], 409, {
+        error: {
+          code: "job_finished",
+          message: "The job has already finished.",
+        },
+      }),
+    ];
+
+    expect(codes).toStrictEqual([0, 0, 0, 0, exitCodes.apiError]);
+    expect(
+      sent.map((request) => `${request.method} ${request.url}`),
+    ).toStrictEqual([
+      `GET http://127.0.0.1:43210/api/v1/jobs/${job.id}`,
+      `POST http://127.0.0.1:43210/api/v1/jobs/${job.id}/cancel`,
+      `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/jobs`,
+      `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/jobs`,
+      `POST http://127.0.0.1:43210/api/v1/jobs/${job.id}/cancel`,
+    ]);
+    expect(output.stdout).toStrictEqual([
+      `${job.id}  failed (navigating)  https://app.example/app`,
+      "  error: navigation_failed",
+      `${job.id}  cancelling (capturing)  https://app.example/app`,
+      `${job.id}  partial (capturing)  https://app.example/app`,
+      `${job.id}  queued  https://app.example/app`,
+      "No jobs.",
+    ]);
+    expect(output.stderr).toStrictEqual([
+      "The job has already finished. (job_finished)",
+    ]);
+  });
+});
+
+describe("velltric capture, snapshot and evidence", () => {
+  const evidence = {
+    id: "01890000-0000-7000-a000-000000000002",
+    snapshotId: "01890000-0000-7000-a000-000000000001",
+    projectId: project.id,
+    kind: "dom",
+    mediaType: "text/html; charset=utf-8",
+    byteSize: 12,
+    sha256: "a".repeat(64),
+  };
+  const snapshot = {
+    id: "01890000-0000-7000-a000-000000000001",
+    projectId: project.id,
+    url: "https://app.example/app",
+    viewport: { width: 1280, height: 800 },
+    capturedAt: "2026-11-29T12:00:00.000Z",
+    complete: false,
+    limitations: ["css_too_large", "frames_not_captured"],
+    evidence: [evidence],
+  };
+
+  it("captures, lists and shows snapshots", async () => {
+    const output = recorder();
+    const sent: Sent[] = [];
+    const run = (argv: string[], status: number, body: unknown) =>
+      runCli(argv, output, recording(sent, "secret-token", status, body));
+
+    const codes = [
+      await run(["capture", "s1"], 201, {
+        ...snapshot,
+        blueprintId: "01890000-0000-7000-a000-000000000009",
+      }),
+      await run(["snapshot", "list", project.id], 200, {
+        snapshots: [snapshot],
+      }),
+      await run(["snapshot", "list", project.id], 200, { snapshots: [] }),
+      await run(["snapshot", "get", snapshot.id], 200, snapshot),
+    ];
+
+    expect(codes).toStrictEqual(Array(4).fill(exitCodes.success));
+    expect(
+      sent.map((request) => `${request.method} ${request.url}`),
+    ).toStrictEqual([
+      "POST http://127.0.0.1:43210/api/v1/sessions/s1/capture",
+      `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/snapshots`,
+      `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/snapshots`,
+      `GET http://127.0.0.1:43210/api/v1/snapshots/${snapshot.id}`,
+    ]);
+    const line = `${snapshot.id}  2026-11-29T12:00:00.000Z  https://app.example/app  partial`;
+    const details = [
+      `  ${evidence.id}  dom  12 bytes`,
+      "  limitations: css_too_large, frames_not_captured",
+    ];
+    expect(output.stdout).toStrictEqual([
+      `Captured snapshot ${line}`,
+      ...details,
+      "  blueprint 01890000-0000-7000-a000-000000000009",
+      line,
+      "No snapshots.",
+      line,
+      ...details,
+    ]);
+  });
+
+  it("says when a capture derived no blueprint", async () => {
+    const output = recorder();
+
+    await runCli(
+      ["capture", "s1"],
+      output,
+      recording([], "secret-token", 201, { ...snapshot, blueprintId: null }),
+    );
+
+    expect(output.stdout.at(-1)).toBe("  no blueprint derived");
+  });
+
+  describe("blueprint get", () => {
+    const zero = (keys: string[]) =>
+      Object.fromEntries(keys.map((key) => [key, 0]));
+    // C1 CSI, a bidirectional override and DEL in page text.
+    const title = `Shop\u009b31m \u202eevil\u007f`;
+    const blueprint = {
+      schemaVersion: 1,
+      kind: "reference",
+      id: "01890000-0000-7000-a000-000000000009",
+      projectId: project.id,
+      referenceId: null,
+      revision: 1,
+      target: {
+        url: "https://app.example/app",
+        title,
+        language: "en",
+        viewport: { width: 1280, height: 800 },
+        capturedAt: "2026-11-30T12:00:00.000Z",
+        state: "default",
+      },
+      structure: {
+        headings: [],
+        landmarks: {
+          elements: zero([
+            "header",
+            "nav",
+            "main",
+            "aside",
+            "footer",
+            "form",
+            "section",
+            "article",
+          ]),
+          roles: zero([
+            "banner",
+            "navigation",
+            "main",
+            "complementary",
+            "contentinfo",
+            "form",
+            "region",
+            "search",
+          ]),
+        },
+        links: {
+          total: 0,
+          sameOrigin: 0,
+          otherOrigin: 0,
+          nonHttp: 0,
+          sameOriginPaths: [],
+        },
+        images: { total: 0, withoutAlt: 0 },
+        forms: {
+          total: 0,
+          fields: zero([
+            "text",
+            "search",
+            "email",
+            "url",
+            "tel",
+            "password",
+            "number",
+            "range",
+            "date",
+            "datetime-local",
+            "month",
+            "week",
+            "time",
+            "color",
+            "checkbox",
+            "radio",
+            "file",
+            "hidden",
+            "select",
+            "textarea",
+          ]),
+          buttons: 0,
+        },
+      },
+      style: {
+        colors: [],
+        fontFamilies: [],
+        fontSizes: [],
+        fontWeights: [],
+        samples: [],
+      },
+      coverage: {
+        pages: 1,
+        viewports: [{ width: 1280, height: 800 }],
+        states: ["default"],
+        notCovered: ["other_pages"],
+      },
+      limitations: [],
+      provenance: {
+        snapshotId: snapshot.id,
+        evidence: [],
+        producer: { name: "velltric", version: "0.1.0" },
+        derivedAt: "2026-11-30T12:00:01.000Z",
+      },
+    };
+
+    it("prints the newest blueprint, or one snapshot's, as JSON with page text escaped", async () => {
+      const output = recorder();
+      const sent: Sent[] = [];
+
+      const codes = [
+        await runCli(
+          ["blueprint", "get", project.id],
+          output,
+          recording(sent, "secret-token", 200, blueprint),
+        ),
+        await runCli(
+          ["--json", "blueprint", "get", project.id, "--snapshot", snapshot.id],
+          output,
+          recording(sent, "secret-token", 200, blueprint),
+        ),
+      ];
+
+      expect(codes).toStrictEqual([exitCodes.success, exitCodes.success]);
+      expect(sent.map((request) => request.url)).toStrictEqual([
+        `http://127.0.0.1:43210/api/v1/projects/${project.id}/blueprint`,
+        `http://127.0.0.1:43210/api/v1/projects/${project.id}/blueprint?snapshotId=${snapshot.id}`,
+      ]);
+      const [pretty = "", compact = ""] = output.stdout;
+      expect(JSON.parse(pretty)).toStrictEqual(blueprint);
+      expect(pretty).toContain('\n  "schemaVersion": 1,');
+      expect(JSON.parse(compact)).toStrictEqual(blueprint);
+      expect(compact).not.toContain("\n");
+      for (const printed of [pretty, compact]) {
+        expect(printed).not.toMatch(/[\u007f-\u009f\u202e]/);
+        expect(printed).toContain("Shop\\u009b31m \\u202eevil\\u007f");
+      }
+    });
+
+    it("exits with 5 when there is no blueprint", async () => {
+      const output = recorder();
+
+      const code = await runCli(
+        ["blueprint", "get", project.id],
+        output,
+        recording([], "secret-token", 404, {
+          error: {
+            code: "blueprint_not_found",
+            message: "The blueprint does not exist.",
+          },
+        }),
+      );
+
+      expect(code).toBe(exitCodes.apiError);
+      expect(output.stderr).toStrictEqual([
+        "The blueprint does not exist. (blueprint_not_found)",
+      ]);
+    });
+  });
+
+  it("writes evidence content to a new file only, never to the terminal", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "velltric-cli-evidence-"));
+    try {
+      const file = join(directory, "page.html");
+      const output = recorder();
+      const connect = () =>
+        Promise.resolve({
+          dataDirectory: "/d",
+          port: 1,
+          instanceId: "i",
+          client: new VelltricClient({
+            baseUrl: "http://127.0.0.1:43210/api/v1",
+            token: "secret-token",
+            fetch: (input) => {
+              const url = input instanceof Request ? input.url : String(input);
+              return url.endsWith("/content")
+                ? Promise.resolve(
+                    new Response("<p>page</p>", {
+                      status: 200,
+                      headers: { "content-type": "text/html; charset=utf-8" },
+                    }),
+                  )
+                : json(200, evidence);
+            },
+          }),
+        });
+
+      const first = await runCli(
+        ["evidence", "get", evidence.id, "--output", file],
+        output,
+        connect,
+      );
+      const again = await runCli(
+        ["evidence", "get", evidence.id, "--output", file],
+        output,
+        connect,
+      );
+      const missing = await runCli(
+        ["evidence", "get", evidence.id],
+        recorder(),
+        connect,
+      );
+
+      expect(first).toBe(exitCodes.success);
+      expect(readFileSync(file, "utf8")).toBe("<p>page</p>");
+      expect(output.stdout).toStrictEqual([
+        `Wrote 11 bytes of dom evidence to ${file}.`,
+      ]);
+      expect(again).toBe(exitCodes.failure);
+      expect(output.stderr).toStrictEqual([
+        "The output file already exists; choose another path.",
+      ]);
+      expect(readFileSync(file, "utf8")).toBe("<p>page</p>");
+      expect(missing).toBe(exitCodes.usage);
+      expect(output.stdout.join("\n")).not.toContain("<p>page</p>");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
 

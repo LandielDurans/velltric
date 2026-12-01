@@ -1,8 +1,10 @@
 import type {
   HealthBody,
+  JobBody,
   ProjectBody,
   ReferenceBody,
   NavigationBody,
+  SnapshotBody,
   ScopeDecisionBody,
   ScopeGrantBody,
   SessionBody,
@@ -22,6 +24,20 @@ export const processOutput: Output = {
     process.stderr.write(`${line}\n`);
   },
 };
+
+/**
+ * JSON that a terminal shows as text: besides the control characters JSON
+ * already escapes, DEL, C1 controls (such as the one-byte CSI), bidirectional
+ * formatting characters and line or paragraph separators are written as
+ * `\uXXXX`, so page text in the output cannot drive or reorder the terminal.
+ */
+export function terminalJson(value: unknown, indent?: number): string {
+  return JSON.stringify(value, null, indent).replace(
+    /[\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+    (character) =>
+      `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
 
 export function projectLine(project: ProjectBody): string {
   return `${project.id}  ${project.name}`;
@@ -69,4 +85,53 @@ export function navigationLine(navigation: NavigationBody): string {
       ? "no request blocked"
       : `${String(navigation.blockedRequests)} ${navigation.blockedRequests === 1 ? "request" : "requests"} outside the scope blocked`;
   return `Loaded ${navigation.url} (${status}${redirected}); ${blocked}.`;
+}
+
+/** A snapshot on one line: identifier, time, URL and completeness. */
+export function snapshotLine(snapshot: SnapshotBody): string {
+  return `${snapshot.id}  ${snapshot.capturedAt}  ${snapshot.url}  ${snapshot.complete ? "complete" : "partial"}`;
+}
+
+/** A snapshot with one line per evidence record and its limitations. */
+export function snapshotLines(snapshot: SnapshotBody): string[] {
+  return [
+    snapshotLine(snapshot),
+    ...snapshot.evidence.map(
+      (item) => `  ${item.id}  ${item.kind}  ${String(item.byteSize)} bytes`,
+    ),
+    ...(snapshot.limitations.length === 0
+      ? []
+      : [`  limitations: ${snapshot.limitations.join(", ")}`]),
+  ];
+}
+
+/** One line per job: identifier, state and stage, target. */
+export function jobLine(job: JobBody): string {
+  const stage = job.stage === null ? "" : ` (${job.stage})`;
+  return `${job.id}  ${job.state}${stage}  ${job.targetUrl}`;
+}
+
+/** A job and what it produced or why it failed. */
+export function jobLines(job: JobBody): string[] {
+  const lines = [jobLine(job)];
+  if (job.result !== null) {
+    const status =
+      job.result.status === null
+        ? "no response"
+        : `status ${String(job.result.status)}`;
+    lines.push(
+      `  loaded ${job.result.url} (${status}); ${String(job.result.blockedRequests)} requests outside the scope blocked`,
+      `  snapshot ${job.result.snapshotId}`,
+      job.result.blueprintId === null
+        ? "  no blueprint derived"
+        : `  blueprint ${job.result.blueprintId}`,
+    );
+  }
+  if (job.error !== null) {
+    lines.push(`  error: ${job.error}`);
+  }
+  if (job.limitations.length > 0) {
+    lines.push(`  limitations: ${job.limitations.join(", ")}`);
+  }
+  return lines;
 }

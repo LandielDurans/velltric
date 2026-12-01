@@ -1,0 +1,450 @@
+import {
+  type Blueprint,
+  BlueprintId,
+  blueprintLimits,
+  deriveBlueprint,
+  type Evidence,
+  EvidenceId,
+  Project,
+  ProjectId,
+  ProjectName,
+  ProjectNotFoundError,
+  type Snapshot,
+  SnapshotId,
+} from "@velltric/core";
+import Database from "better-sqlite3";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { SqliteWorkspaceDatabase } from "../workspace/sqlite-workspace-database.js";
+import { WhatwgUrlParser } from "../workspace/whatwg-url-parser.js";
+import { StoredSnapshotIntegrityError } from "./capture-storage-errors.js";
+
+const projectA = "01890000-0000-7000-8000-00000000000a";
+const projectB = "01890000-0000-7000-8000-00000000000b";
+const sha = (digit: string) => digit.repeat(64);
+const id = (number: number) =>
+  `01890000-0000-7000-a000-${String(number).padStart(12, "0")}`;
+
+const handles: { close(): unknown }[] = [];
+afterEach(() => {
+  for (const handle of handles.splice(0)) handle.close();
+});
+
+function setup() {
+  const database = SqliteWorkspaceDatabase.open(":memory:");
+  handles.push(database);
+  for (const project of [projectA, projectB]) {
+    database.projects.add(
+      Project.create({
+        id: ProjectId.from(project),
+        name: ProjectName.from("P"),
+      }),
+    );
+  }
+  return database;
+}
+
+function snapshot(number: number, project = projectA, at = number): Snapshot {
+  return {
+    id: SnapshotId.from(id(number)),
+    projectId: ProjectId.from(project),
+    url: "https://a.example/app",
+    viewport: { width: 1280, height: 800 },
+    capturedAt: new Date(Date.UTC(2026, 10, 29, 12, 0, at)).toISOString(),
+    complete: number % 2 === 0,
+    limitations:
+      number % 2 === 0 ? [] : ["dom_too_large", "frames_not_captured"],
+  };
+}
+
+function evidence(
+  of: Snapshot,
+  number: number,
+  kind: Evidence["kind"],
+): Evidence {
+  const mediaTypes = {
+    screenshot: "image/png",
+    dom: "text/html; charset=utf-8",
+    css: "text/css; charset=utf-8",
+  } as const;
+  return {
+    id: EvidenceId.from(id(1000 + number)),
+    snapshotId: of.id,
+    projectId: of.projectId,
+    kind,
+    mediaType: mediaTypes[kind],
+    byteSize: number,
+    sha256: sha(String(number % 10)),
+  };
+}
+
+/** A blueprint of `of`, with identifier number `number`. */
+function blueprint(of: Snapshot, number: number): Blueprint {
+  return deriveBlueprint(
+    {
+      id: id(2000 + number),
+      projectId: of.projectId.value,
+      referenceId: null,
+      url: of.url,
+      viewport: of.viewport,
+      capturedAt: of.capturedAt,
+      document: {
+        kind: "element",
+        name: "H1",
+        attributes: [],
+        children: [{ kind: "text", value: "Title" }],
+      },
+      styles: [],
+      limitations: of.limitations,
+      snapshotId: of.id.value,
+      evidence: [],
+      producer: { name: "velltric", version: "0.0.0-test" },
+      derivedAt: of.capturedAt,
+    },
+    new WhatwgUrlParser(),
+  );
+}
+
+describe("SqliteSnapshotStore", () => {
+  it("stores a snapshot with its evidence and reads both back", () => {
+    const store = setup().snapshots;
+    const first = snapshot(1);
+    const items = [
+      evidence(first, 1, "css"),
+      evidence(first, 2, "screenshot"),
+      evidence(first, 3, "dom"),
+    ];
+
+    store.addSnapshot(first, items);
+
+    expect(store.findSnapshot(first.id)).toStrictEqual(first);
+    expect(store.listEvidence(first.id).map((item) => item.kind)).toStrictEqual(
+      ["screenshot", "dom", "css"],
+    );
+    expect(store.findEvidence(EvidenceId.from(id(1002)))).toStrictEqual(
+      items[1],
+    );
+    expect(store.findSnapshot(SnapshotId.from(id(99)))).toBeUndefined();
+    expect(store.findEvidence(EvidenceId.from(id(99)))).toBeUndefined();
+  });
+
+  it("lists a project's snapshots newest first, up to the limit, and no other project's", () => {
+    const store = setup().snapshots;
+    for (const number of [1, 3, 2]) store.addSnapshot(snapshot(number), []);
+    store.addSnapshot(snapshot(4, projectB), []);
+
+    expect(
+      store
+        .listSnapshots(ProjectId.from(projectA), 2)
+        .map((item) => item.id.value),
+    ).toStrictEqual([id(3), id(2)]);
+    expect(store.listSnapshots(ProjectId.from(projectB), 10)).toHaveLength(1);
+  });
+
+  it("stores nothing when one evidence record fails", () => {
+    const store = setup().snapshots;
+    const first = snapshot(1);
+
+    expect(() => {
+      store.addSnapshot(first, [
+        evidence(first, 1, "dom"),
+        evidence(first, 2, "dom"),
+      ]);
+    }).toThrow();
+    expect(store.findSnapshot(first.id)).toBeUndefined();
+  });
+
+  it("stores a blueprint with its snapshot and finds it by identifier, snapshot and project", () => {
+    const store = setup().snapshots;
+    const [first, second, third] = [snapshot(1), snapshot(2), snapshot(3)];
+    store.addSnapshot(first, [], blueprint(first, 1));
+    store.addSnapshot(third, [], blueprint(third, 3));
+    store.addSnapshot(second, [], blueprint(second, 2));
+    store.addSnapshot(snapshot(4), []);
+    const other = snapshot(5, projectB);
+    store.addSnapshot(other, [], blueprint(other, 5));
+
+    expect(store.findBlueprint(BlueprintId.from(id(2001)))).toStrictEqual(
+      blueprint(first, 1),
+    );
+    expect(store.findBlueprintOfSnapshot(second.id)?.id).toBe(id(2002));
+    // Snapshot 4 is newer but has no blueprint.
+    expect(store.findLatestBlueprint(ProjectId.from(projectA))?.id).toBe(
+      id(2003),
+    );
+    expect(store.findLatestBlueprint(ProjectId.from(projectB))?.id).toBe(
+      id(2005),
+    );
+    expect(store.findBlueprint(BlueprintId.from(id(99)))).toBeUndefined();
+    expect(store.findBlueprintOfSnapshot(snapshot(4).id)).toBeUndefined();
+  });
+
+  it("refuses a blueprint of another snapshot or project, or larger than its limit", () => {
+    const store = setup().snapshots;
+    const first = snapshot(1);
+    const large = {
+      ...blueprint(first, 1),
+      target: {
+        ...blueprint(first, 1).target,
+        title: "x".repeat(blueprintLimits.contentBytes),
+      },
+    };
+
+    expect(() => {
+      store.addSnapshot(first, [], blueprint(snapshot(2), 2));
+    }).toThrow(TypeError);
+    expect(() => {
+      store.addSnapshot(first, [], blueprint(snapshot(1, projectB), 1));
+    }).toThrow(TypeError);
+    expect(() => {
+      store.addSnapshot(first, [], large);
+    }).toThrow(RangeError);
+    expect(store.findSnapshot(first.id)).toBeUndefined();
+  });
+
+  it("stores nothing when the blueprint fails", () => {
+    const store = setup().snapshots;
+    const [first, second] = [snapshot(1), snapshot(2)];
+    store.addSnapshot(first, [], blueprint(first, 1));
+    const reused = { ...blueprint(second, 2), id: id(2001) };
+
+    expect(() => {
+      store.addSnapshot(second, [evidence(second, 1, "dom")], reused);
+    }).toThrow();
+    expect(store.findSnapshot(second.id)).toBeUndefined();
+    expect(store.listEvidence(second.id)).toStrictEqual([]);
+  });
+
+  it("refuses evidence of another snapshot or project, and a missing project", () => {
+    const store = setup().snapshots;
+    const first = snapshot(1);
+    const other = snapshot(2, projectB);
+
+    expect(() => {
+      store.addSnapshot(first, [evidence(other, 1, "dom")]);
+    }).toThrow(TypeError);
+    expect(() => {
+      store.addSnapshot(
+        snapshot(5, "01890000-0000-7000-8000-00000000000f"),
+        [],
+      );
+    }).toThrow(ProjectNotFoundError);
+  });
+});
+
+describe("SqliteSnapshotStore on a file, with raw writes", () => {
+  let directory: string;
+
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), "velltric-snapshots-"));
+  });
+
+  afterEach(() => {
+    // This hook runs before the file's own, and Windows cannot remove a
+    // database file that a connection still holds open.
+    for (const handle of handles.splice(0)) handle.close();
+    rmSync(directory, {
+      recursive: true,
+      force: true,
+      maxRetries: 3,
+      retryDelay: 100,
+    });
+  });
+
+  /** A database with project A and snapshot 2, and a raw connection to it. */
+  function prepared() {
+    const location = join(directory, "velltric.db");
+    const database = SqliteWorkspaceDatabase.open(location);
+    database.projects.add(
+      Project.create({
+        id: ProjectId.from(projectA),
+        name: ProjectName.from("P"),
+      }),
+    );
+    database.projects.add(
+      Project.create({
+        id: ProjectId.from(projectB),
+        name: ProjectName.from("P"),
+      }),
+    );
+    database.snapshots.addSnapshot(
+      snapshot(2),
+      [evidence(snapshot(2), 1, "dom")],
+      blueprint(snapshot(2), 2),
+    );
+    database.close();
+    const raw = new Database(location);
+    handles.push(raw);
+    raw.pragma("foreign_keys = ON");
+    const reopen = () => {
+      const opened = SqliteWorkspaceDatabase.open(location);
+      handles.push(opened);
+      return opened.snapshots;
+    };
+    return { raw, reopen };
+  }
+
+  it("refuses in the database limitations that are not JSON", () => {
+    const { raw } = prepared();
+
+    expect(() =>
+      raw.exec("UPDATE snapshots SET limitations = '[corrupted'"),
+    ).toThrow();
+  });
+
+  it("refuses in the database an evidence row naming another project", () => {
+    const { raw } = prepared();
+
+    expect(() =>
+      raw
+        .prepare(
+          "INSERT INTO evidence (id, snapshot_id, project_id, kind, media_type, byte_size, sha256) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(
+          id(1500),
+          id(2),
+          projectB,
+          "css",
+          "text/css; charset=utf-8",
+          1,
+          sha("1"),
+        ),
+    ).toThrow();
+  });
+
+  it.each([
+    [
+      "an invalid snapshot identifier",
+      "UPDATE snapshots SET id = 'corrupted-id'",
+    ],
+    [
+      "a capture time that is not ISO 8601",
+      "UPDATE snapshots SET captured_at = 'yesterday'",
+    ],
+    [
+      "an unknown limitation",
+      `UPDATE snapshots SET limitations = '["corrupted"]'`,
+    ],
+    [
+      "a repeated limitation",
+      `UPDATE snapshots SET limitations = '["dom_too_large","dom_too_large"]'`,
+    ],
+    ["an empty URL", "UPDATE snapshots SET url = ''"],
+  ])("reports %s instead of skipping it", (_description, statement) => {
+    const { raw, reopen } = prepared();
+    raw.pragma("foreign_keys = OFF");
+    raw.exec(statement);
+    const store = reopen();
+
+    expect(() => store.listSnapshots(ProjectId.from(projectA), 10)).toThrow(
+      StoredSnapshotIntegrityError,
+    );
+  });
+
+  it.each([
+    [
+      "a media type that does not match its kind",
+      "UPDATE evidence SET media_type = 'text/plain'",
+    ],
+    [
+      "a digest that is not one",
+      "UPDATE evidence SET sha256 = '" + "Z".repeat(64) + "'",
+    ],
+    [
+      "an invalid evidence identifier",
+      "UPDATE evidence SET id = 'corrupted-evidence'",
+    ],
+  ])(
+    "reports evidence with %s, without echoing it",
+    (_description, statement) => {
+      const { raw, reopen } = prepared();
+      raw.pragma("foreign_keys = OFF");
+      raw.exec(statement);
+      const store = reopen();
+
+      let error: unknown;
+      try {
+        store.listEvidence(SnapshotId.from(id(2)));
+      } catch (failure) {
+        error = failure;
+      }
+      expect(error).toBeInstanceOf(StoredSnapshotIntegrityError);
+      expect(String(error)).not.toContain("corrupted");
+    },
+  );
+
+  it.each([
+    [
+      "content that is not JSON",
+      "UPDATE blueprints SET content = '{corrupted'",
+    ],
+    [
+      "content above 256 KiB",
+      `UPDATE blueprints SET content = json_object('x', printf('%.*c', ${String(blueprintLimits.contentBytes)}, 'x'))`,
+    ],
+  ])("refuses in the database blueprint %s", (_description, statement) => {
+    const { raw } = prepared();
+
+    expect(() => raw.exec(statement)).toThrow();
+  });
+
+  it("refuses in the database a blueprint naming another project", () => {
+    const { raw } = prepared();
+
+    expect(() =>
+      raw.exec(`UPDATE blueprints SET project_id = '${projectB}'`),
+    ).toThrow();
+  });
+
+  it.each([
+    [
+      "content that is not a blueprint",
+      `UPDATE blueprints SET content = '{"schemaVersion":2,"corrupted":true}'`,
+    ],
+    [
+      "content whose heading level is out of range",
+      "UPDATE blueprints SET content = json_set(content, '$.structure.headings[0].level', 7)",
+    ],
+    [
+      "an identifier that differs from its content",
+      `UPDATE blueprints SET id = '${id(2099)}'`,
+    ],
+    [
+      "a derivation time that differs from its content",
+      "UPDATE blueprints SET derived_at = '2020-01-01T00:00:00.000Z'",
+    ],
+    [
+      "a schema version that differs from its content",
+      "UPDATE blueprints SET schema_version = 2",
+    ],
+    [
+      "a kind that differs from its content",
+      "UPDATE blueprints SET kind = 'corrupted'",
+    ],
+  ])(
+    "reports a blueprint with %s, without echoing it",
+    (_description, statement) => {
+      const { raw, reopen } = prepared();
+      raw.exec(statement);
+      const store = reopen();
+
+      for (const read of [
+        () => store.findBlueprintOfSnapshot(SnapshotId.from(id(2))),
+        () => store.findLatestBlueprint(ProjectId.from(projectA)),
+      ]) {
+        let error: unknown;
+        try {
+          read();
+        } catch (failure) {
+          error = failure;
+        }
+        expect(error).toBeInstanceOf(StoredSnapshotIntegrityError);
+        expect(String(error)).not.toContain("corrupted");
+      }
+    },
+  );
+});

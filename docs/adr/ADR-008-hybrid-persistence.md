@@ -32,6 +32,20 @@ Decided for schema version 3:
 - A database at version 1 or 2 is upgraded to version 3 in the same immediate transaction that checks it, and only when it holds exactly the schema this code wrote at that version and no application identifier. The expected schema is built in an in-memory database from the same statements and compared object by object. An empty database is created directly at version 3. The refusal rules for newer and foreign databases are unchanged.
 - A stored grant whose origin or prefix is not a valid, normalized domain value is reported with `StoredScopeGrantIntegrityError`, never skipped.
 
+Decided for evidence (VLT-FND-012):
+
+- Evidence content is stored once, content-addressed by the SHA-256 of its sanitized bytes, under `artifacts/sha256/<first two hex digits>/<digest>` in the data directory, with mode `0o600` under `0o700` directories on Linux. A file is written to a temporary name, synced and renamed, and published before the database rows that refer to it are committed. Temporary files left by an interrupted publication are removed at start; content that no longer matches its digest is refused when read.
+- Schema version 4 adds `STRICT` tables `snapshots` and `evidence`; a composite foreign key keeps every evidence record in its snapshot's project. Versions 1 to 3 are upgraded only when they hold exactly the schema this code wrote at that version.
+- There is no deletion, retention or garbage collection of artifacts yet; disk usage grows with each capture.
+
+Decided for blueprints (VLT-FND-013):
+
+- Schema version 5 adds a `STRICT` table `blueprints`: identifier, project, snapshot (unique), schema version, kind, derivation time and the content as JSON, checked with `json_valid` and limited to 256 KiB. A composite foreign key keeps a blueprint in its snapshot's project. A blueprint is written in the same transaction as its snapshot and evidence. Content is validated against the blueprint schema when read, and must agree with the columns it is found by; a stored blueprint that fails is reported with `StoredSnapshotIntegrityError`, never skipped. Version 4 is upgraded only when it holds exactly the schema this code wrote.
+
+Decided for jobs (VLT-FND-014):
+
+- Schema version 6 adds a `STRICT` table `jobs`: identifier, project, session, kind (`scan`), profile, state, stage, target URL without query string or fragment, creation, start and finish times, result and limitations as JSON, and error code. A row is validated when read, including the agreement between state, times, result and error, and a stored job that fails is reported with `StoredJobIntegrityError`. Version 5 is upgraded only when it holds exactly the schema this code wrote. Jobs are never deleted yet.
+
 ## Consequences
 
 Flexible storage; cross-store consistency and cleanup require design.

@@ -1,4 +1,7 @@
 import type { ScopeDecision } from "../../workspace/index.js";
+import type { StyledElement } from "../domain/derive-blueprint.js";
+import type { DomNode } from "../domain/sanitize.js";
+import type { CaptureLimitation, Viewport } from "../domain/snapshot.js";
 
 /** A denial reason of a scope decision. */
 export type ScopeDenialReason = Exclude<ScopeDecision["reason"], "granted">;
@@ -45,6 +48,32 @@ export type NavigationOutcome =
     };
 
 /**
+ * What the browser collected about the page, before any sanitization. It is
+ * untrusted page content and never leaves the core unsanitized.
+ */
+export interface RawCapture {
+  /** The URL of the page that was captured. */
+  readonly url: string;
+  readonly viewport: Viewport;
+  /** The main document; shadow trees and other frames are left out. */
+  readonly document: DomNode;
+  /** The main frame's style sheets, in document order, without duplicates. */
+  readonly styleSheets: readonly {
+    readonly sourceUrl: string;
+    readonly text: string;
+  }[];
+  /**
+   * Computed styles (`computedStyleProperties`) of the main document's
+   * rendered elements with a non-empty box, in document order, bounded.
+   */
+  readonly styles: readonly StyledElement[];
+  /** The full page as PNG, clipped to a bounded height. */
+  readonly screenshot: Uint8Array;
+  /** What the adapter could not collect: clipping, shadow roots. */
+  readonly limitations: readonly CaptureLimitation[];
+}
+
+/**
  * A running, isolated browser for one session, with a single tab.
  *
  * Contract:
@@ -60,6 +89,14 @@ export interface BrowserSession {
   navigate(url: string): Promise<NavigationOutcome>;
   /** Replaces the page with an empty one. */
   clear(): Promise<void>;
+  /** The URL of the page loaded in the tab. */
+  url(): string;
+  /**
+   * Collects the page as it is, without running code in it and without
+   * scrolling or interacting. Bounded in time: fails with
+   * `CaptureTimeoutError` when it takes too long.
+   */
+  capture(): Promise<RawCapture>;
   /**
    * Decides every open connection again with the gate and closes those it no
    * longer allows, or that go to an address the new decision did not check.

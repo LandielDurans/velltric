@@ -20,6 +20,7 @@ export {
 export type { Clock } from "./application/clock.js";
 export type { SessionIdSource } from "./application/session-id-source.js";
 export {
+  type CaptureResult,
   type NavigationResult,
   SessionManager,
   type SessionManagerPorts,
@@ -27,3 +28,76 @@ export {
   sessionLimit,
   type SessionView,
 } from "./application/session-manager.js";
+export { EvidenceId } from "./domain/evidence-id.js";
+export { BlueprintId } from "./domain/blueprint-id.js";
+export {
+  type Blueprint,
+  type BlueprintLimitation,
+  blueprintLimitations,
+  blueprintLimits,
+  blueprintSchemaVersion,
+  computedStyleProperties,
+  type FormFieldKind,
+  formFieldKinds,
+  type LandmarkElement,
+  landmarkElements,
+  type LandmarkRole,
+  landmarkRoles,
+  notCovered,
+  parseBlueprint,
+  type StyleSampleElement,
+  styleSampleElements,
+  type StyleValues,
+  type UsageCount,
+} from "./domain/blueprint.js";
+export {
+  type BlueprintSource,
+  deriveBlueprint,
+  type StyledElement,
+} from "./domain/derive-blueprint.js";
+export { SnapshotId } from "./domain/snapshot-id.js";
+export {
+  type CaptureLimitation,
+  captureLimitations,
+  desktopViewport,
+  type Evidence,
+  type EvidenceKind,
+  evidenceKinds,
+  evidenceMediaTypes,
+  evidenceSizeLimits,
+  isSha256,
+  type Snapshot,
+  type Viewport,
+} from "./domain/snapshot.js";
+export {
+  documentSize,
+  type DomNode,
+  encodeUtf8,
+  evidencePolicy,
+  redactSecrets,
+  sanitizeCss,
+  sanitizeDocument,
+  type SanitizedDocument,
+  sanitizeUrl,
+} from "./domain/sanitize.js";
+export type { ArtifactStore } from "./application/artifact-store.js";
+export type { CaptureIdSource } from "./application/capture-id-source.js";
+export type { SnapshotStore } from "./application/snapshot-store.js";
+export type { RawCapture } from "./application/browser.js";
+export {
+  BlueprintNotFoundError,
+  CaptureNotInScopeError,
+  CaptureTimeoutError,
+  EvidenceNotFoundError,
+  SnapshotNotFoundError,
+} from "./application/capture-errors.js";
+export {
+  getBlueprint,
+  getEvidence,
+  getProjectBlueprint,
+  getSnapshot,
+  listSnapshots,
+  readEvidence,
+  snapshotListLimit,
+  type SnapshotWithEvidence,
+} from "./application/evidence-queries.js";

@@ -22,9 +22,13 @@ src/
     index.ts            public surface of the Capture module
     domain/
     application/
+  jobs/
+    index.ts            public surface of the Jobs module
+    domain/
+    application/
 ```
 
-Two modules exist: Workspace and Capture, each with a domain layer and an application layer. Capture uses Workspace only through its public surface. The application layer defines the ports it needs; `@velltric/infrastructure` implements them.
+Three modules exist: Workspace, Capture and Jobs, each with a domain layer and an application layer. Capture uses Workspace, and Jobs uses both, only through their public surfaces; jobs are a cross-cutting capability that coordinates the others. The application layer defines the ports it needs; `@velltric/infrastructure` implements them.
 
 ## Workspace: Project
 
@@ -142,6 +146,42 @@ A session is an isolated browser, with one tab, for one project. `SessionManager
 - **The `Browser` port.** `open` receives a `ScopeGate` built by the core for the session's project: `checkUrl` and `checkConnection` give scope decisions (with the addresses to connect to) for a full URL and for a host and port, and `covers` tells whether a grant covers a URL without resolving it. The gate reads the current grants each time, so a revocation applies to the next connection or request, and it denies instead of throwing. The browser adapter must send every connection through the gate and check every request with `covers`. `BrowserUnavailableError` reports a missing browser.
 
 Workspace offers the two functions the gate needs: `matchScope`, the grants covering a URL without resolution, and `checkScopeConnection`, the decision for a tunnel to a host and port, where a grant of an `http` or `https` origin with that host and port counts and the path prefix does not.
+
+## Capture: snapshots and sanitized evidence
+
+`SessionManager.capture` observes the page loaded in a session as it is, in the session's call queue, and stores a `Snapshot` (page URL without query string, viewport, time, completeness, limitations) with up to three `Evidence` records: `screenshot` (PNG), `dom` (HTML) and `css`.
+
+- The page must still be covered by the scope (`CaptureNotInScopeError` otherwise); nothing is stored then.
+- The `Browser` port's `capture` collects a `RawCapture` without running code in the page; it is untrusted and is sanitized here before anything is stored.
+- `sanitizeDocument` rebuilds HTML from the structured document and starts it with `evidencePolicy`, a content security policy under which the opened evidence fetches nothing, submits no form and runs nothing. It removes comments, the content of scripts, `noscript` and text areas, inline event handlers, `nonce`, `integrity` and `srcdoc`, script sources, `base` targets, the sources of frames and objects, SVG animation values, and input values other than buttons. It empties attributes and `meta` contents whose names suggest a secret, sanitizes URLs (credentials, query string and fragment removed; `javascript:`, `data:`, `blob:` and similar replaced), sanitizes `style` as CSS, escapes everything it writes, and drops elements and attributes whose names HTML cannot carry. It reports frames and canvases, which the evidence does not show.
+- `sanitizeCss` reads CSS with a single-pass tokenizer that follows CSS Syntax Level 3 (line breaks normalized; comments, strings and escapes recognized together; names decoded and compared in ASCII lowercase; brackets, parentheses and braces matched as CSS matches them) and sanitizes the targets of `url(...)`, `src(...)`, `@import` and the strings of `image-set()`, and every other string a page could substitute into a URL: any string but those directly in the value of a text property such as `content` and those of attribute selectors. Inside a `style` element, every `<` and `&` is written as a CSS escape, since SVG and MathML read style content as markup. Attribute values containing `(` (SVG presentation attributes such as `fill`) are sanitized as CSS too.
+- `redactSecrets` replaces e-mail addresses, JSON Web Tokens, runs of 32 or more hexadecimal digits, and runs of 32 or more base64 characters mixing digits and both letter cases with `[redacted]`. It is a heuristic.
+- Each sanitization step is a single forward scan or a pattern without backtracking, and the document is serialized without recursion; tests sanitize several megabytes of hostile input, and a 100 000-level document, in well under a second each. Raw HTML or CSS over four times its evidence limit is not sanitized at all, and the page must be in scope both before and after collection.
+- Evidence over its size limit (20 MB screenshot, 10 MB HTML or CSS) is not stored and makes the snapshot partial. Content is published to the `ArtifactStore` (by SHA-256) before the `SnapshotStore` records the snapshot and its evidence.
+- `listSnapshots` (newest first, at most 100), `getSnapshot`, `getEvidence` and `readEvidence` read them back; `readEvidence` returns content that callers must present as untrusted data.
+
+## Capture: reference blueprints
+
+Each capture also derives a `Blueprint` (schema version 1, `kind: "reference"`), stored with the snapshot by `SnapshotStore.addSnapshot`; `CaptureResult.blueprint` is `undefined` when none could be derived, and the snapshot then records `blueprint_not_derived`.
+
+- `deriveBlueprint` is a pure function over the collected document, the computed styles of rendered elements (`RawCapture.styles`, for `computedStyleProperties`) and the snapshot's metadata. It walks the tree without recursion and is linear; it is bounded by `blueprintLimits`.
+- Every value taken from the page is sanitized as evidence is: URLs through `sanitizeUrl`, texts through `redactSecrets`, cut without splitting a surrogate pair. Texts are read with whitespace collapsed and control characters left out, so padding cannot push part of a secret past what is redacted. Text inside `script`, `style`, `noscript`, `template` and `textarea` is ignored, and so are names inside SVG and MathML, except HTML inside an SVG `foreignObject`. The structure reflects the markup, including elements a stylesheet hides.
+- Fields: `target` (URL, title, language, viewport, capture time, `state: "default"`); `structure` (headings, at most 200 of at most 200 characters; landmark elements and ARIA landmark roles; links as total, same origin, other origin and not `http`, with at most 100 distinct same-origin paths resolved by the URL parser against the page or its first `base` with an `http` or `https` URL, which applies to every link as in browsers; images and those without `alt`; forms, field types as browsers read them, and buttons, never names or values); `style` (the 16 most used colors, 8 font families, 12 font sizes and 8 font weights by rendered element, and the computed values of `body` and the first `h1`, link and button, by HTML name: uppercase in HTML documents, lowercase in XHTML); `coverage` and `notCovered`; `limitations`, which add `headings_truncated`, `links_truncated` and `styles_truncated` to the snapshot's; `provenance` (snapshot, evidence identifiers and digests, producer, derivation time).
+- `referenceId` is the project's reference on the page's origin whose path is the longest prefix of the page's path at a segment boundary, or `null`.
+- `parseBlueprint` accepts exactly schema version 1 within its bounds and raises `CaptureValidationError` (`invalid_blueprint`) otherwise; the capture validates what it derives, and refuses one over 256 KiB of JSON.
+- `getProjectBlueprint` (the newest, or that of one of the project's snapshots) and `getBlueprint` read them back; `BlueprintNotFoundError` when there is none. Their texts are untrusted page data.
+
+## Jobs: scans
+
+`ScanJobs` runs scans as jobs in the daemon's process and records every change of their state in a `JobStore`, so status outlives the process; the work itself does not resume.
+
+- **Submission** (`submit`): the profile must be `basic` (`UnsupportedProfileError`), the project must exist, the session must be open and belong to it (`SessionNotFoundError`), at most `jobLimits.queued` (20) jobs may wait (`JobQueueFullError`), and the URL must be covered by the scope (`NavigationBlockedError`), all before anything is queued. The job's `targetUrl` keeps no query string or fragment; the full URL lives only in memory while the job waits or runs.
+- **A scan** navigates its session to the URL, then captures the page, through `SessionManager.scan`, which runs both steps in one turn of the session's call queue: no other call on the session runs between them. Its result holds the final URL, the status (`null` without a response or outside 100 to 599), the blocked requests and the snapshot and blueprint identifiers. A URL longer than `maximumJobUrlLength` (2048) once normalized is refused at submission with the scope reason `invalid_url`; a final URL that long fails the job with `url_too_long`.
+- **States:** `queued`, `running` and `cancelling`, then exactly one of `completed`, `partial` (a snapshot was stored, but evidence was too large or no blueprint was derived; `limitations` say which), `failed` (an `error` code: `navigation_blocked`, `navigation_failed`, `capture_not_in_scope`, `capture_timeout`, `session_not_found`, `browser_unavailable`, `job_timeout`, `url_too_long` or `job_failed`), `cancelled` and `interrupted`. `transition` refuses any other change. `stage` is the step running, or the last one reached.
+- **Limits** (`jobLimits`): at most 2 jobs run at once, one per session; a job running over 120 seconds fails with `job_timeout`, while its step still ends within its own bounds and keeps what it stored, and its session stays busy until then.
+- **Cancellation** (`cancel`): a queued job is cancelled at once; a running one becomes `cancelling` and stops before its next step, so no capture starts after cancellation was asked; one cancelled while capturing ends with the capture's outcome. A finished job raises `JobFinishedError`.
+- **Recovery:** `recover` marks the jobs a previous process left `queued`, `running` or `cancelling` as `interrupted`; `stop` interrupts this process's jobs and starts no other, and a scan submitted while it stops is recorded `interrupted` at once. Jobs are never resumed.
+- Time limits use a `Timer` port, and a store failure while a job runs does not stop the executor.
 
 ## Provisional choices
 

@@ -22,6 +22,10 @@ The dependency points one way only:
 | `PlaywrightBrowser`                                                                              | `Browser`            | Playwright's headless Chromium, one process per session, behind a `NetworkGuard`                       |
 | `NetworkGuard`                                                                                   |                      | The forward proxy that applies a session's `ScopeGate` to every connection                             |
 | `RandomUuidV7SessionIdSource`                                                                    | `SessionIdSource`    | `randomUUIDv7()`, through `SessionId.from`                                                             |
+| `SqliteSnapshotStore` (type)                                                                     | `SnapshotStore`      | `SqliteWorkspaceDatabase.snapshots`                                                                    |
+| `FileArtifactStore`                                                                              | `ArtifactStore`      | Content-addressed files under `sha256/` in the data directory's `artifacts` folder                     |
+| `RandomUuidV7CaptureIdSource`                                                                    | `CaptureIdSource`    | `randomUUIDv7()`, through `SnapshotId.from` and `EvidenceId.from`                                      |
+| `StoredSnapshotIntegrityError`, `StoredEvidenceIntegrityError`                                   |                      | A stored snapshot row, or stored content, is not valid                                                 |
 | `NodeDnsHostResolver`                                                                            | `HostResolver`       | `dns.lookup` of Node.js (the system resolver, hosts file included), five-second timeout; never rejects |
 | `WhatwgUrlParser`                                                                                | `UrlParser`          | The WHATWG `URL` class of Node.js; never contacts the URL                                              |
 | `IncompatibleProjectDatabaseError`                                                               |                      | A database was refused when opening it                                                                 |
@@ -31,7 +35,7 @@ The dependency points one way only:
 
 `SqliteWorkspaceDatabase.open(location)` opens the database and `close()` releases it. The caller always supplies the location: a file path or `:memory:`. Foreign keys are enforced.
 
-Schema version 3:
+Schema version 6:
 
 ```sql
 CREATE TABLE projects (
@@ -58,13 +62,69 @@ CREATE TABLE scope_grants (
     CHECK (allow_private_network IN (0, 1)),
   UNIQUE (project_id, origin, path_prefix)
 ) STRICT;
+
+CREATE TABLE snapshots (
+  id TEXT PRIMARY KEY NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects (id),
+  url TEXT NOT NULL,
+  viewport_width INTEGER NOT NULL CHECK (viewport_width > 0),
+  viewport_height INTEGER NOT NULL CHECK (viewport_height > 0),
+  captured_at TEXT NOT NULL,
+  complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
+  limitations TEXT NOT NULL,
+  UNIQUE (id, project_id)
+) STRICT;
+CREATE INDEX snapshots_by_project ON snapshots (project_id, captured_at);
+CREATE TABLE evidence (
+  id TEXT PRIMARY KEY NOT NULL,
+  snapshot_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('screenshot', 'dom', 'css')),
+  media_type TEXT NOT NULL,
+  byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+  sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+  UNIQUE (snapshot_id, kind),
+  FOREIGN KEY (snapshot_id, project_id) REFERENCES snapshots (id, project_id)
+) STRICT;
+
+CREATE TABLE blueprints (
+  id TEXT PRIMARY KEY NOT NULL,
+  project_id TEXT NOT NULL,
+  snapshot_id TEXT NOT NULL UNIQUE,
+  schema_version INTEGER NOT NULL CHECK (schema_version > 0),
+  kind TEXT NOT NULL,
+  derived_at TEXT NOT NULL,
+  content TEXT NOT NULL
+    CHECK (json_valid(content) AND length(CAST(content AS BLOB)) <= 262144),
+  FOREIGN KEY (snapshot_id, project_id) REFERENCES snapshots (id, project_id)
+) STRICT;
+CREATE INDEX blueprints_by_project ON blueprints (project_id);
+
+CREATE TABLE jobs (
+  id TEXT PRIMARY KEY NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects (id),
+  session_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('scan')),
+  profile TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'cancelling',
+    'completed', 'partial', 'failed', 'cancelled', 'interrupted')),
+  stage TEXT CHECK (stage IN ('navigating', 'capturing')),
+  target_url TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT,
+  result TEXT CHECK (json_valid(result)),
+  error TEXT,
+  limitations TEXT NOT NULL CHECK (json_valid(limitations))
+) STRICT;
+CREATE INDEX jobs_by_project ON jobs (project_id, created_at);
 ```
 
 Opening a database runs in one immediate transaction:
 
-- An empty database receives the whole schema and `PRAGMA user_version = 3`.
-- A database at schema version 1 or 2 is upgraded to version 3 by adding the missing tables and indexes, but only when it holds exactly the schema this code wrote at that version and no application identifier; otherwise it is refused as `not_a_project_database`. The expected schema is built in an in-memory database from the same statements and compared object by object (type, name, table and SQL, ignoring whitespace and letter case). Its data is kept.
-- A database at schema version 3 is used as it is and not modified.
+- An empty database receives the whole schema and `PRAGMA user_version = 6`.
+- A database at schema version 1 to 5 is upgraded to version 6 by adding the missing tables and indexes, but only when it holds exactly the schema this code wrote at that version and no application identifier; otherwise it is refused as `not_a_project_database`. The expected schema is built in an in-memory database from the same statements and compared object by object (type, name, table and SQL, ignoring whitespace and letter case). Its data is kept.
+- A database at schema version 6 is used as it is and not modified.
 - A database at a higher schema version is refused with `IncompatibleProjectDatabaseError` (`newer_schema_version`).
 - A database at schema version 0 that already holds other objects, at a negative schema version, or with an application identifier is refused with `IncompatibleProjectDatabaseError` (`not_a_project_database`).
 - A blank location is rejected before anything is opened.
@@ -85,6 +145,7 @@ Opening a database runs in one immediate transaction:
   - a duplicate grant identifier is reported as the driver reports it;
   - `removeGrant` deletes only a grant of the given project.
 - **Rows are rebuilt** with the core's value objects. A reference URL is parsed again and must equal its stored normalized form. A grant's origin and prefix are rebuilt the same way and must equal their stored forms. An invalid row raises `StoredProjectIntegrityError`, `StoredReferenceIntegrityError` or `StoredScopeGrantIntegrityError`, keeping the domain failure as `cause`. Listing fails instead of skipping the row.
+- **Jobs:** `SqliteJobStore` adds a job and saves its state, stage, times, result, error and limitations; a foreign-key violation becomes `ProjectNotFoundError`, and saving a job never added raises `TypeError`. `interruptUnfinished` turns every `queued`, `running` or `cancelling` job into `interrupted` in one statement. A row is checked when read: known state, stage, kind, profile, error code and limitations, real ISO times, target and result URLs without credentials, query string or fragment, a result of exactly the scan's fields with a status from 100 to 599 or `null`, and the agreement between them (a finished job has a finish time, a failed one an error, a completed or partial one a result, a partial one its limitations, a started one a start time and a stage, a queued one neither, and times in order); an invalid row raises `StoredJobIntegrityError`.
 - **Statements** are prepared once, and values are always bound, never written into SQL.
 - **Error messages** never include the database location or stored values.
 
@@ -119,6 +180,14 @@ It goes to Playwright's per-user location (`~/.cache/ms-playwright` on Linux, `%
 
 A navigation waits for the `load` event, 30 seconds at most. The adapter reports as blocked a main document refused by the request, redirect or WebSocket check, a guard `403` on plain HTTP, or a refused tunnel to the document's own host and port; as failed a guard `502`, a timeout or another network failure; and otherwise the final URL, the status and the redirect chain.
 
+## Captures and evidence
+
+`PlaywrightSession.capture` opens its own DevTools session and collects, without running code in the page: `DOMSnapshot.captureSnapshot` for the main document (shadow-tree nodes skipped and reported, other frames not included) with the computed styles of `computedStyleProperties` for the kept elements, pseudo-elements excepted, rendered with a non-empty box, in document order (at most one more than the core's limit, so that it can report the truncation), the style sheets owned by elements the DOM snapshot kept, through the `CSS` domain (not those of shadow trees, frames, the browser or constructed sheets; deduplicated), and `Page.captureScreenshot` of the full page, clipped at 16 384 CSS pixels in either direction. Sessions render at 1280 × 800 with a device scale factor of 1. A capture is bounded to 60 seconds (`CaptureTimeoutError`).
+
+`FileArtifactStore` stores content once under `sha256/<two hex digits>/<digest>`: written to a temporary name with mode `0o600` (directories `0o700` on Linux), synced and renamed, and the directory synced on Linux, so a file is absent or complete, and durable, before `publish` resolves. Opening the store removes temporary files an interrupted publication left. `read` refuses a malformed digest and content that no longer matches its digest. Nothing is deleted: unreferenced content is kept.
+
+`SqliteSnapshotStore` writes a snapshot, its evidence and its blueprint in one transaction; the composite foreign keys keep every evidence record and the blueprint in the snapshot's project, and a snapshot has at most one blueprint. A blueprint of another snapshot or project is refused with `TypeError`, and one over 256 KiB of JSON with `RangeError`. Rows are checked when read (identifiers, ISO time, known limitations without repetition, media type matching the kind, digest form; a blueprint's content against `parseBlueprint` and against its own columns) and an invalid one raises `StoredSnapshotIntegrityError`. `findLatestBlueprint` orders by the snapshots' capture time.
+
 ## Tests
 
 - **Contract suites.** `project-store-contract.test-support.ts`, `reference-store-contract.test-support.ts` and `scope-grant-store-contract.test-support.ts` turn the observable statements of the three store contracts into test suites. They run against an in-memory database and a file database.
@@ -131,6 +200,7 @@ A navigation waits for the `load` event, 30 seconds at most. The adapter reports
   - the refusal rules;
   - corrupted rows;
   - the role and private-network checks of the database.
+- **Captures:** the artifact store (deduplication, concurrent publication, permissions, cleanup of temporary files, refused digests and altered content); the snapshot store (transactions, ordering and limit, project isolation, the composite foreign key, corrupted rows); the DOM snapshot conversion; and, with the real browser, a page carrying every kind of secret the sanitizer removes, a page taller than the screenshot limit, and a page that left the scope.
 - **Adapter tests:** the URL parser, the identifier sources and the host resolver (`localhost` through the system resolver; failures and timeouts through an injected lookup).
 - **Network guard:** raw HTTP and `CONNECT` clients against a site on `127.0.0.1`: allowed and refused requests and tunnels, a name that exists only in the gate's answer (the guard never resolves it), address fallback, unreachable addresses and closing.
 - **Browser:** Playwright's Chromium behind `SessionManager`, an in-memory database and a site on `127.0.0.1`, covering subresources, `fetch` and WebSocket outside the scope, redirects to another origin, outside the prefix and to the metadata address, a redirect within the scope, a name pinned to its checked address, a resolution that turns to an always-denied address, revocation, a timeout and two projects kept apart. With a scripted gate, each barrier is tested on its own: the request check with the network allowing everything, the guard on loopback with Playwright's own loopback forcing turned off, redirects of a `fetch`, a frame, a worker and the page held as inside TLS, WebSockets outside the prefix and to a refused origin, a popup closed before it can act, an unreachable address reported as a failure, refusal headers sent by a site ignored, an open WebSocket closed when its origin is revoked, and no shared workers offered to pages. The classification of launch failures (missing browser, unavailable sandbox) is tested on its own. These tests need the browser installed.
@@ -149,8 +219,9 @@ A navigation waits for the `load` event, 30 seconds at most. The adapter reports
 
 - No test fails if the schema preparation is moved out of its transaction. Atomicity rests on the code structure and on a test showing that SQLite rolls back the schema and its version together.
 - The database is not designed for several processes writing the same file at once.
-- A foreign database at schema version 3 with tables of the same names is not detected: it is used as its own. At versions 1 and 2, only the exact Velltric schema is upgraded.
+- A foreign database at schema version 6 with tables of the same names is not detected: it is used as its own. At versions 1 to 5, only the exact Velltric schema is upgraded.
 - The host resolver cannot cancel a slow system lookup; after the timeout its answer is ignored.
 - Revocation applies to open sessions only when the daemon revokes through its route, which every client uses. A connection is also closed when the host's new resolution no longer includes its address, so a host whose DNS rotates among addresses may lose a connection the scope still allows when another grant of the project is revoked.
 - The Chromium sandbox must be available. On Linux distributions that restrict unprivileged user namespaces through AppArmor, such as Ubuntu 23.10 and later, sessions cannot open until Chromium may use them: install an AppArmor profile that allows it for Playwright's Chromium, or set `kernel.apparmor_restrict_unprivileged_userns=0` (which is what CI does on its disposable runner).
 - Only Linux has been exercised locally. Windows is validated by CI.
+- Artifacts are never deleted, and disk usage grows with each capture. Frames other than the main document, shadow trees and canvas content are not captured.

@@ -30,6 +30,17 @@ const project = await client.createProject("Checkout redesign");
 | `listSessions(projectId)`                                              | `GET /projects/:id/sessions`                                                                 |
 | `closeSession(sessionId)`                                              | `DELETE /sessions/:id`, which must answer `204`                                              |
 | `navigate(sessionId, url)`                                             | `POST /sessions/:id/navigate`                                                                |
+| `capture(sessionId)`                                                   | `POST /sessions/:id/capture`: the snapshot with `blueprintId`, or `null`                     |
+| `getProjectBlueprint(projectId, snapshotId?)`                          | `GET /projects/:id/blueprint[?snapshotId=]`; untrusted page data                             |
+| `getBlueprint(blueprintId)`                                            | `GET /blueprints/:id`; untrusted page data                                                   |
+| `scan(request)`                                                        | `POST /scans`: the queued job                                                                |
+| `getJob(jobId)`                                                        | `GET /jobs/:id`                                                                              |
+| `cancelJob(jobId)`                                                     | `POST /jobs/:id/cancel`                                                                      |
+| `listJobs(projectId)`                                                  | `GET /projects/:id/jobs`                                                                     |
+| `listSnapshots(projectId)`                                             | `GET /projects/:id/snapshots`                                                                |
+| `getSnapshot(snapshotId)`                                              | `GET /snapshots/:id`                                                                         |
+| `getEvidence(evidenceId)`                                              | `GET /evidence/:id`                                                                          |
+| `getEvidenceContent(evidenceId)`                                       | `GET /evidence/:id/content`, returned as bytes with the media type; untrusted page data      |
 
 Every response is validated against `@velltric/contracts`. Failures:
 

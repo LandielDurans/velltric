@@ -22,8 +22,24 @@ import {
   ScopeGrantId,
   type ScopeGrantIdSource,
   type ScopeGrantStore,
+  type ArtifactStore,
+  BlueprintId,
+  type Job,
+  JobId,
+  type ScanJobs,
+  type Evidence,
+  EvidenceId,
+  getBlueprint,
+  getEvidence,
+  getProjectBlueprint,
+  getSnapshot,
+  listSnapshots,
+  readEvidence,
   SessionId,
   type SessionManager,
+  type Snapshot,
+  SnapshotId,
+  type SnapshotStore,
   type SessionView,
   type UrlParser,
 } from "@velltric/core";
@@ -48,6 +64,18 @@ import {
   type SessionBody,
   sessionBody,
   sessionListBody,
+  blueprintBody,
+  blueprintQuery,
+  type JobBody,
+  jobBody,
+  jobListBody,
+  scanRequest,
+  captureBody,
+  type EvidenceBody,
+  evidenceBody,
+  type SnapshotBody,
+  snapshotBody,
+  snapshotListBody,
 } from "@velltric/contracts";
 import type { IncomingHttpHeaders } from "node:http";
 import type { Socket } from "node:net";
@@ -66,6 +94,9 @@ export interface ServerDependencies {
   readonly scopeGrantIdSource: ScopeGrantIdSource;
   readonly hostResolver: HostResolver;
   readonly sessionManager: SessionManager;
+  readonly scanJobs: ScanJobs;
+  readonly snapshotStore: SnapshotStore;
+  readonly artifactStore: ArtifactStore;
   /** Bearer token required by every route except health. */
   readonly token: string;
   /**
@@ -401,10 +432,234 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
       },
     );
 
+    // Captures and their evidence. Content is sanitized page data, served as
+    // a download that a browser will neither sniff nor render.
+    projects.post<{ Params: { id: string } }>(
+      "/api/v1/sessions/:id/capture",
+      async (request, reply) => {
+        const { snapshot, evidence, blueprint } =
+          await dependencies.sessionManager.capture(
+            SessionId.from(request.params.id),
+          );
+        return reply.code(201).send(
+          captureBody.parse({
+            ...toSnapshotBody(snapshot, evidence),
+            blueprintId: blueprint?.id ?? null,
+          }),
+        );
+      },
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/snapshots",
+      (request, reply) =>
+        reply.send(
+          snapshotListBody.parse({
+            snapshots: listSnapshots(
+              {
+                projectStore: dependencies.projectStore,
+                snapshotStore: dependencies.snapshotStore,
+              },
+              ProjectId.from(request.params.id),
+            ).map(({ snapshot, evidence }) =>
+              toSnapshotBody(snapshot, evidence),
+            ),
+          }),
+        ),
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/snapshots/:id",
+      (request, reply) => {
+        const { snapshot, evidence } = getSnapshot(
+          { snapshotStore: dependencies.snapshotStore },
+          SnapshotId.from(request.params.id),
+        );
+        return reply.send(toSnapshotBody(snapshot, evidence));
+      },
+    );
+
+    // Scans run as jobs; a job body never holds page content.
+    projects.post("/api/v1/scans", async (request, reply) => {
+      const parsed = scanRequest.safeParse(request.body);
+
+      if (!parsed.success) {
+        throw invalidRequest(parsed.error);
+      }
+
+      const { projectId, sessionId, url, profile } = parsed.data;
+      const job = await dependencies.scanJobs.submit({
+        projectId: ProjectId.from(projectId),
+        sessionId: SessionId.from(sessionId),
+        url,
+        ...(profile === undefined ? {} : { profile }),
+      });
+      return reply.code(202).send(toJobBody(job));
+    });
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/jobs/:id",
+      (request, reply) =>
+        reply.send(
+          toJobBody(dependencies.scanJobs.get(JobId.from(request.params.id))),
+        ),
+    );
+
+    projects.post<{ Params: { id: string } }>(
+      "/api/v1/jobs/:id/cancel",
+      (request, reply) =>
+        reply.send(
+          toJobBody(
+            dependencies.scanJobs.cancel(JobId.from(request.params.id)),
+          ),
+        ),
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/jobs",
+      (request, reply) =>
+        reply.send(
+          jobListBody.parse({
+            jobs: dependencies.scanJobs
+              .list(ProjectId.from(request.params.id))
+              .map(toJobBody),
+          }),
+        ),
+    );
+
+    // Blueprints: derived from captures, their texts are sanitized page data.
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/projects/:id/blueprint",
+      (request, reply) => {
+        const projectId = ProjectId.from(request.params.id);
+        const parsed = blueprintQuery.safeParse(request.query);
+
+        if (!parsed.success) {
+          throw invalidRequest(parsed.error);
+        }
+
+        const { snapshotId } = parsed.data;
+        return reply.send(
+          blueprintBody.parse(
+            getProjectBlueprint(
+              {
+                projectStore: dependencies.projectStore,
+                snapshotStore: dependencies.snapshotStore,
+              },
+              projectId,
+              snapshotId === undefined
+                ? undefined
+                : SnapshotId.from(snapshotId),
+            ),
+          ),
+        );
+      },
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/blueprints/:id",
+      (request, reply) =>
+        reply.send(
+          blueprintBody.parse(
+            getBlueprint(
+              { snapshotStore: dependencies.snapshotStore },
+              BlueprintId.from(request.params.id),
+            ),
+          ),
+        ),
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/evidence/:id",
+      (request, reply) =>
+        reply.send(
+          toEvidenceBody(
+            getEvidence(
+              { snapshotStore: dependencies.snapshotStore },
+              EvidenceId.from(request.params.id),
+            ),
+          ),
+        ),
+    );
+
+    projects.get<{ Params: { id: string } }>(
+      "/api/v1/evidence/:id/content",
+      async (request, reply) => {
+        const { evidence, content } = await readEvidence(
+          {
+            snapshotStore: dependencies.snapshotStore,
+            artifactStore: dependencies.artifactStore,
+          },
+          EvidenceId.from(request.params.id),
+        );
+        const extension = { screenshot: "png", dom: "html", css: "css" }[
+          evidence.kind
+        ];
+
+        return reply
+          .header("content-type", evidence.mediaType)
+          .header(
+            "content-disposition",
+            `attachment; filename="${evidence.id.value}.${extension}"`,
+          )
+          .header("x-content-type-options", "nosniff")
+          .header("content-security-policy", "default-src 'none'; sandbox")
+          .header("cache-control", "no-store")
+          .send(Buffer.from(content));
+      },
+    );
+
     registered();
   });
 
   return server;
+}
+
+function toJobBody(job: Job): JobBody {
+  return jobBody.parse({
+    id: job.id.value,
+    projectId: job.projectId.value,
+    sessionId: job.sessionId.value,
+    kind: job.kind,
+    profile: job.profile,
+    state: job.state,
+    stage: job.stage,
+    targetUrl: job.targetUrl,
+    createdAt: job.createdAt,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
+    result: job.result === null ? null : { ...job.result },
+    error: job.error,
+    limitations: [...job.limitations],
+  });
+}
+
+function toEvidenceBody(evidence: Evidence): EvidenceBody {
+  return evidenceBody.parse({
+    id: evidence.id.value,
+    snapshotId: evidence.snapshotId.value,
+    projectId: evidence.projectId.value,
+    kind: evidence.kind,
+    mediaType: evidence.mediaType,
+    byteSize: evidence.byteSize,
+    sha256: evidence.sha256,
+  });
+}
+
+function toSnapshotBody(
+  snapshot: Snapshot,
+  evidence: readonly Evidence[],
+): SnapshotBody {
+  return snapshotBody.parse({
+    id: snapshot.id.value,
+    projectId: snapshot.projectId.value,
+    url: snapshot.url,
+    viewport: { ...snapshot.viewport },
+    capturedAt: snapshot.capturedAt,
+    complete: snapshot.complete,
+    limitations: [...snapshot.limitations],
+    evidence: evidence.map(toEvidenceBody),
+  });
 }
 
 function toSessionBody(session: SessionView): SessionBody {

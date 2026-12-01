@@ -1,4 +1,14 @@
 import {
+  CaptureNotInScopeError,
+  CaptureTimeoutError,
+  BlueprintNotFoundError,
+  JobFinishedError,
+  JobNotFoundError,
+  JobQueueFullError,
+  JobsValidationError,
+  UnsupportedProfileError,
+  EvidenceNotFoundError,
+  SnapshotNotFoundError,
   BrowserUnavailableError,
   CaptureValidationError,
   NavigationBlockedError,
@@ -73,6 +83,46 @@ export function mapError(error: unknown): MappedError {
 
   if (error instanceof CaptureValidationError) {
     return mapped(400, error.code, error.message);
+  }
+
+  if (error instanceof SnapshotNotFoundError) {
+    return mapped(404, "snapshot_not_found", error.message);
+  }
+
+  if (error instanceof JobsValidationError) {
+    return mapped(400, error.code, error.message);
+  }
+
+  if (error instanceof UnsupportedProfileError) {
+    return mapped(400, "unsupported_profile", error.message);
+  }
+
+  if (error instanceof JobNotFoundError) {
+    return mapped(404, "job_not_found", error.message);
+  }
+
+  if (error instanceof JobFinishedError) {
+    return mapped(409, "job_finished", error.message);
+  }
+
+  if (error instanceof JobQueueFullError) {
+    return mapped(409, "job_queue_full", error.message);
+  }
+
+  if (error instanceof BlueprintNotFoundError) {
+    return mapped(404, "blueprint_not_found", error.message);
+  }
+
+  if (error instanceof EvidenceNotFoundError) {
+    return mapped(404, "evidence_not_found", error.message);
+  }
+
+  if (error instanceof CaptureNotInScopeError) {
+    return mapped(422, "capture_not_in_scope", error.message);
+  }
+
+  if (error instanceof CaptureTimeoutError) {
+    return mapped(504, "capture_timeout", error.message);
   }
 
   if (error instanceof SessionNotFoundError) {

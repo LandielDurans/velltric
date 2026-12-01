@@ -12,7 +12,10 @@ import {
 /** Result of a tool call, in the shape the MCP SDK expects. */
 export interface ToolResult {
   [key: string]: unknown;
-  content: { type: "text"; text: string }[];
+  content: (
+    | { type: "text"; text: string }
+    | { type: "image"; data: string; mimeType: string }
+  )[];
   structuredContent?: Record<string, unknown>;
   isError?: boolean;
 }

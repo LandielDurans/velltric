@@ -49,6 +49,48 @@ export class NavigationFailedError extends Error {
   }
 }
 
+/** No snapshot with this identifier exists. */
+export class SnapshotNotFoundError extends Error {
+  constructor() {
+    super("The snapshot does not exist.");
+    this.name = "SnapshotNotFoundError";
+  }
+}
+
+/** No blueprint matches: the identifier, the snapshot or the project has none. */
+export class BlueprintNotFoundError extends Error {
+  constructor() {
+    super("The blueprint does not exist.");
+    this.name = "BlueprintNotFoundError";
+  }
+}
+
+/** No evidence with this identifier exists. */
+export class EvidenceNotFoundError extends Error {
+  constructor() {
+    super("The evidence does not exist.");
+    this.name = "EvidenceNotFoundError";
+  }
+}
+
+/** The page loaded in the session is outside the authorized scope. */
+export class CaptureNotInScopeError extends Error {
+  constructor() {
+    super(
+      "The page loaded in the session is outside the authorized scope, so it was not captured.",
+    );
+    this.name = "CaptureNotInScopeError";
+  }
+}
+
+/** Collecting the page took longer than allowed. */
+export class CaptureTimeoutError extends Error {
+  constructor() {
+    super("Capturing the page took too long; nothing was stored.");
+    this.name = "CaptureTimeoutError";
+  }
+}
+
 /** No browser is installed for the browser adapter. */
 export class BrowserUnavailableError extends Error {
   constructor(message: string, options?: { readonly cause?: unknown }) {

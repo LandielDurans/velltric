@@ -3,10 +3,13 @@ import { mkdir } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 
-import { SessionManager } from "@velltric/core";
+import { ScanJobs, SessionManager } from "@velltric/core";
 import {
+  FileArtifactStore,
+  RandomUuidV7CaptureIdSource,
   NodeDnsHostResolver,
   PlaywrightBrowser,
+  RandomUuidV7JobIdSource,
   RandomUuidV7ProjectIdSource,
   RandomUuidV7ReferenceIdSource,
   RandomUuidV7ScopeGrantIdSource,
@@ -105,6 +108,10 @@ export async function startDaemon(
       database.close();
     });
 
+    const artifactStore = await FileArtifactStore.open(
+      join(dataDirectory, dataFiles.artifacts),
+      options.platform,
+    );
     const urlParser = new WhatwgUrlParser();
     const hostResolver = new NodeDnsHostResolver();
     const sessionManager = new SessionManager({
@@ -115,6 +122,11 @@ export async function startDaemon(
       browser: new PlaywrightBrowser(),
       sessionIdSource: new RandomUuidV7SessionIdSource(),
       clock: { now: () => Date.now() },
+      artifactStore,
+      snapshotStore: database.snapshots,
+      captureIdSource: new RandomUuidV7CaptureIdSource(),
+      referenceStore: database.references,
+      producer: { name: "velltric", version: options.version },
     });
     // Browser sessions end before the store closes, and idle ones are closed
     // every minute.
@@ -126,6 +138,35 @@ export async function startDaemon(
     cleanups.push(async () => {
       clearInterval(idleCheck);
       await sessionManager.closeAll();
+    });
+
+    // Jobs a previous run left unfinished are interrupted before anything
+    // new is accepted; this run's are interrupted before sessions and the
+    // store close.
+    const scanJobs = new ScanJobs({
+      projectStore: database.projects,
+      scopeGrantStore: database.scopeGrants,
+      urlParser,
+      hostResolver,
+      jobStore: database.jobs,
+      jobIdSource: new RandomUuidV7JobIdSource(),
+      clock: { now: () => Date.now() },
+      timer: {
+        start: (milliseconds, callback) => {
+          const handle = setTimeout(callback, milliseconds);
+          handle.unref();
+          return {
+            cancel: () => {
+              clearTimeout(handle);
+            },
+          };
+        },
+      },
+      sessions: sessionManager,
+    });
+    scanJobs.recover();
+    cleanups.push(() => {
+      scanJobs.stop();
     });
 
     const token = randomBytes(32).toString("base64url");
@@ -142,6 +183,9 @@ export async function startDaemon(
       scopeGrantIdSource: new RandomUuidV7ScopeGrantIdSource(),
       hostResolver,
       sessionManager,
+      scanJobs,
+      snapshotStore: database.snapshots,
+      artifactStore,
       token,
       adminToken,
       instanceId: lock.instanceId,

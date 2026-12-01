@@ -316,7 +316,9 @@ describe("velltric command against a real daemon", () => {
         return;
       }
       response.writeHead(200, { "content-type": "text/html" });
-      response.end('<img src="/outside.png"><p>app</p>');
+      response.end(
+        '<title>App home</title><h1>Welcome</h1><img src="/outside.png"><p>app</p><input value="typed-secret"><script>var key = "script-secret";</script>',
+      );
     });
     await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
     try {
@@ -355,6 +357,99 @@ describe("velltric command against a real daemon", () => {
         sessionId,
         `${origin}/app/home?token=secret`,
       );
+      const captured = await velltric(
+        dataDirectory,
+        "--json",
+        "capture",
+        sessionId,
+      );
+      expect(captured.stderr).toBe("");
+      const snapshot = JSON.parse(captured.stdout) as {
+        id: string;
+        url: string;
+        blueprintId: string | null;
+        evidence: { id: string; kind: string }[];
+      };
+      const blueprinted = await velltric(
+        dataDirectory,
+        "blueprint",
+        "get",
+        projectId,
+        "--snapshot",
+        snapshot.id,
+      );
+      expect(blueprinted.stderr).toBe("");
+      const blueprint = JSON.parse(blueprinted.stdout) as {
+        id: string;
+        target: { url: string; title: string };
+        structure: { headings: unknown[] };
+        provenance: { snapshotId: string };
+      };
+      expect(blueprint.id).toBe(snapshot.blueprintId);
+      expect(blueprint.target).toMatchObject({
+        url: `${origin}/app/home`,
+        title: "App home",
+      });
+      expect(blueprint.structure.headings).toStrictEqual([
+        { level: 1, text: "Welcome" },
+      ]);
+      expect(blueprint.provenance.snapshotId).toBe(snapshot.id);
+      expect(blueprinted.stdout).not.toContain("secret");
+      const scanned = await velltric(
+        dataDirectory,
+        "--json",
+        "scan",
+        "--wait",
+        projectId,
+        sessionId,
+        `${origin}/app/home?scan=secret`,
+      );
+      expect(scanned.stderr).toBe("");
+      expect(scanned.code).toBe(0);
+      const job = JSON.parse(scanned.stdout) as {
+        id: string;
+        state: string;
+        targetUrl: string;
+        result: { snapshotId: string; blueprintId: string | null };
+      };
+      expect(job).toMatchObject({
+        state: "completed",
+        targetUrl: `${origin}/app/home`,
+      });
+      const scannedSnapshot = await velltric(
+        dataDirectory,
+        "--json",
+        "snapshot",
+        "get",
+        job.result.snapshotId,
+      );
+      expect(scannedSnapshot.code).toBe(0);
+      const jobs = await velltric(dataDirectory, "job", "list", projectId);
+      expect(jobs.stdout).toBe(
+        `${job.id}  completed (capturing)  ${origin}/app/home\n`,
+      );
+      expect(scanned.stdout + jobs.stdout).not.toContain("secret");
+      const domId =
+        snapshot.evidence.find((item) => item.kind === "dom")?.id ?? "";
+      const domFile = join(root, "page.html");
+      const written = await velltric(
+        dataDirectory,
+        "evidence",
+        "get",
+        domId,
+        "--output",
+        domFile,
+      );
+      expect(snapshot.url).toBe(`${origin}/app/home`);
+      expect(snapshot.evidence.map((item) => item.kind)).toStrictEqual([
+        "screenshot",
+        "dom",
+        "css",
+      ]);
+      expect(written.code).toBe(0);
+      expect(readFileSync(domFile, "utf8")).toContain("<p>app</p>");
+      expect(readFileSync(domFile, "utf8")).toContain("<h1>Welcome</h1>");
+      expect(readFileSync(domFile, "utf8")).not.toContain("secret");
       const outside = await velltric(
         dataDirectory,
         "session",
