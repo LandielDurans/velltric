@@ -506,6 +506,8 @@ describe("blueprint contract", () => {
     expect(blueprintBody.safeParse(blueprint).success).toBe(true);
     expect(blueprintQuery.safeParse({}).success).toBe(true);
     expect(blueprintQuery.safeParse({ snapshotId: "s" }).success).toBe(true);
+    expect(blueprintQuery.safeParse({ viewport: "tablet" }).success).toBe(true);
+    expect(blueprintQuery.safeParse({ viewport: "watch" }).success).toBe(false);
   });
 
   it("adds the blueprint identifier, or null, to a capture", () => {
@@ -586,16 +588,22 @@ describe("job contract", () => {
     startedAt: "2026-11-30T12:00:01.000Z",
     finishedAt: "2026-11-30T12:00:09.000Z",
     result: {
-      url: "https://a.example/app",
-      status: 200,
-      blockedRequests: 0,
-      blockedOrigins: [],
-      snapshotId: "sn",
-      blueprintId: null,
+      captures: [
+        {
+          viewport: "mobile",
+          url: "https://a.example/app",
+          status: 200,
+          blockedRequests: 0,
+          blockedOrigins: [],
+          snapshotId: "sn",
+          blueprintId: null,
+        },
+      ],
     },
     error: null,
-    limitations: ["blueprint_not_derived"],
+    limitations: ["blueprint_not_derived", "viewport_failed"],
   };
+  const capture = job.result.captures[0];
 
   it("accepts the documented shapes", () => {
     expect(jobBody.safeParse(job).success).toBe(true);
@@ -623,6 +631,14 @@ describe("job contract", () => {
         profile: "deep",
       }).success,
     ).toBe(true);
+    expect(
+      scanRequest.safeParse({
+        projectId: "p",
+        sessionId: "s",
+        url: "u",
+        viewports: ["desktop", "mobile"],
+      }).success,
+    ).toBe(true);
   });
 
   it.each([
@@ -635,6 +651,56 @@ describe("job contract", () => {
       "a result with page content",
       jobBody,
       { ...job, result: { ...job.result, html: "<p>" } },
+    ],
+    [
+      "a capture with page content",
+      jobBody,
+      { ...job, result: { captures: [{ ...capture, html: "<p>" }] } },
+    ],
+    [
+      "a result without captures",
+      jobBody,
+      { ...job, result: { captures: [] } },
+    ],
+    [
+      "more captures than viewports",
+      jobBody,
+      { ...job, result: { captures: [capture, capture, capture, capture] } },
+    ],
+    [
+      "a capture at an unknown viewport",
+      jobBody,
+      { ...job, result: { captures: [{ ...capture, viewport: "watch" }] } },
+    ],
+    [
+      "a single capture's fields without captures",
+      jobBody,
+      { ...job, result: { ...capture } },
+    ],
+    [
+      "a limitation that makes nothing partial",
+      jobBody,
+      { ...job, limitations: ["frames_not_captured"] },
+    ],
+    [
+      "a scan at an unknown viewport",
+      scanRequest,
+      { projectId: "p", sessionId: "s", url: "u", viewports: ["watch"] },
+    ],
+    [
+      "a scan at no viewport",
+      scanRequest,
+      { projectId: "p", sessionId: "s", url: "u", viewports: [] },
+    ],
+    [
+      "a scan at more than three viewports",
+      scanRequest,
+      {
+        projectId: "p",
+        sessionId: "s",
+        url: "u",
+        viewports: ["mobile", "tablet", "desktop", "mobile"],
+      },
     ],
     ["a scan without a session", scanRequest, { projectId: "p", url: "u" }],
     [
@@ -667,6 +733,7 @@ describe("service status contract", () => {
       scanProfiles: ["basic"],
       evidenceKinds: ["screenshot", "dom", "css"],
       blueprintSchemaVersions: [1],
+      viewports: ["mobile", "tablet", "desktop"],
       events: false,
     },
     limits: {

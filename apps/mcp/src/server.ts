@@ -14,6 +14,7 @@ import {
   blueprintBody,
   captureBody,
   jobBody,
+  viewportName,
 } from "@velltric/contracts";
 import { z } from "zod";
 
@@ -338,7 +339,7 @@ export function createVelltricMcpServer(
     "velltric_scan",
     {
       title: "Scan a page with a Velltric session",
-      description: `Start a scan as a job: the browser session navigates to the URL, then the page is captured as a snapshot with sanitized evidence and a basic reference blueprint. Returns the queued job at once; follow it with velltric_job_get until its state is completed, partial, failed, cancelled or interrupted. The only profile is "basic". A URL outside the scope fails with navigation_blocked and its reason, and nothing is queued. ${scopeNote}`,
+      description: `Start a scan as a job: the browser session navigates to the URL, then the page is captured as a snapshot with sanitized evidence and a basic reference blueprint. With viewports, the page is observed at each one, smallest first: mobile (390 × 844), tablet (768 × 1024) and desktop (1280 × 800, the default); only the size is emulated, not the device. Each viewport yields its own snapshot and blueprint, listed in the job's result as captures. Returns the queued job at once; follow it with velltric_job_get until its state is completed, partial, failed, cancelled or interrupted. The only profile is "basic". A URL outside the scope fails with navigation_blocked and its reason, and nothing is queued. ${scopeNote}`,
       inputSchema: z.strictObject({
         projectId: z.string().describe("Project identifier"),
         sessionId: z.string().describe("Open session of the project"),
@@ -347,6 +348,12 @@ export function createVelltricMcpServer(
           .string()
           .optional()
           .describe('Analysis profile; only "basic" exists'),
+        viewports: z
+          .array(viewportName)
+          .min(1)
+          .max(3)
+          .optional()
+          .describe('Distinct viewports to observe; ["desktop"] when omitted'),
       }),
       outputSchema: jobBody,
       annotations: {
@@ -356,13 +363,14 @@ export function createVelltricMcpServer(
         openWorldHint: true,
       },
     },
-    ({ projectId, sessionId, url, profile }) =>
+    ({ projectId, sessionId, url, profile, viewports }) =>
       call((client) =>
         client.scan({
           projectId,
           sessionId,
           url,
           ...(profile === undefined ? {} : { profile }),
+          ...(viewports === undefined ? {} : { viewports }),
         }),
       ),
   );
@@ -406,13 +414,16 @@ export function createVelltricMcpServer(
     "velltric_blueprint_get",
     {
       title: "Read a Velltric blueprint",
-      description: `Read the basic reference blueprint of a project: that of its newest snapshot that has one, or of the snapshot given. It covers one page at one desktop viewport in its default state, and lists what it does not cover: page title and language, headings, landmarks, links by origin, images, form field types, the most used colors, fonts, sizes and weights, coverage, limitations and provenance. As JSON by default; format "markdown" returns a shorter readable summary instead. ${blueprintNotice}`,
+      description: `Read the basic reference blueprint of a project: that of its newest snapshot that has one, or of the snapshot given, and with viewport only one taken at that viewport. It covers one page at one viewport in its default state, and lists what it does not cover: page title and language, headings, landmarks, links by origin, images, form field types, the most used colors, fonts, sizes and weights, coverage, limitations and provenance. As JSON by default; format "markdown" returns a shorter readable summary instead. ${blueprintNotice}`,
       inputSchema: z.strictObject({
         projectId: z.string().describe("Project identifier"),
         snapshotId: z
           .string()
           .optional()
           .describe("Snapshot whose blueprint to read; the newest otherwise"),
+        viewport: viewportName
+          .optional()
+          .describe("Only a blueprint taken at this viewport"),
         format: z
           .enum(["json", "markdown"])
           .optional()
@@ -423,13 +434,14 @@ export function createVelltricMcpServer(
       outputSchema: blueprintOutput,
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    ({ projectId, snapshotId, format }) =>
+    ({ projectId, snapshotId, viewport, format }) =>
       respond(async (client) => {
         if (format === "markdown") {
           // The Markdown opens with the same notice.
           const markdown = await client.getProjectBlueprintMarkdown(
             projectId,
             snapshotId,
+            viewport,
           );
           return {
             content: [{ type: "text", text: markdown }],
@@ -439,6 +451,7 @@ export function createVelltricMcpServer(
         const blueprint = await client.getProjectBlueprint(
           projectId,
           snapshotId,
+          viewport,
         );
         return {
           content: [

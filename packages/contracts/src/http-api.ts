@@ -53,6 +53,9 @@ export const errorBody = z.strictObject({
 export type ProjectBody = z.infer<typeof projectBody>;
 export type CreateProjectRequest = z.infer<typeof createProjectRequest>;
 export type ProjectListBody = z.infer<typeof projectListBody>;
+/** The viewports a scan can observe, smallest first. */
+export const viewportName = z.enum(["mobile", "tablet", "desktop"]);
+
 /**
  * What the service can do and its limits; never a project, URL, path or
  * credential.
@@ -66,6 +69,7 @@ export const serviceStatusBody = z.strictObject({
     scanProfiles: z.array(z.string()),
     evidenceKinds: z.array(z.enum(["screenshot", "dom", "css"])),
     blueprintSchemaVersions: z.array(z.number().int().positive()),
+    viewports: z.array(viewportName),
     events: z.boolean(),
   }),
   limits: z.strictObject({
@@ -211,6 +215,7 @@ export const captureLimitation = z.enum([
   "shadow_roots_not_captured",
   "canvas_not_captured",
   "blueprint_not_derived",
+  "device_not_emulated",
 ]);
 
 export const evidenceKind = z.enum(["screenshot", "dom", "css"]);
@@ -250,9 +255,13 @@ export const captureBody = snapshotBody.extend({
   blueprintId: z.string().nullable(),
 });
 
-/** Selects the blueprint of one of the project's snapshots. */
+/**
+ * Selects the blueprint of one of the project's snapshots, or the newest at
+ * a viewport.
+ */
 export const blueprintQuery = z.strictObject({
   snapshotId: z.string().optional(),
+  viewport: viewportName.optional(),
 });
 
 /** Selects the project whose job events a stream sends. */
@@ -421,12 +430,16 @@ export const blueprintBody = z.strictObject({
   }),
 });
 
-/** A scan to run as a job; the profile defaults to "basic". */
+/**
+ * A scan to run as a job; the profile defaults to "basic", and the
+ * viewports to `["desktop"]`.
+ */
 export const scanRequest = z.strictObject({
   projectId: z.string(),
   sessionId: z.string(),
   url: z.string(),
   profile: z.string().max(100).optional(),
+  viewports: z.array(viewportName).min(1).max(3).optional(),
 });
 
 export const jobState = z.enum([
@@ -467,16 +480,34 @@ export const jobBody = z.strictObject({
   finishedAt: z.iso.datetime().nullable(),
   result: z
     .strictObject({
-      url: z.string(),
-      status: z.number().int().min(100).max(599).nullable(),
-      blockedRequests: z.number().int().min(0),
-      blockedOrigins: blockedOrigins,
-      snapshotId: z.string(),
-      blueprintId: z.string().nullable(),
+      captures: z
+        .array(
+          z.strictObject({
+            viewport: viewportName,
+            url: z.string(),
+            status: z.number().int().min(100).max(599).nullable(),
+            blockedRequests: z.number().int().min(0),
+            blockedOrigins: blockedOrigins,
+            snapshotId: z.string(),
+            blueprintId: z.string().nullable(),
+          }),
+        )
+        .min(1)
+        .max(3),
     })
     .nullable(),
   error: jobErrorCode.nullable(),
-  limitations: z.array(captureLimitation),
+  /** Why a partial scan is partial. */
+  limitations: z.array(
+    z.enum([
+      "screenshot_too_large",
+      "dom_too_large",
+      "css_too_large",
+      "blueprint_not_derived",
+      "viewport_failed",
+      "viewport_cancelled",
+    ]),
+  ),
 });
 
 export const jobListBody = z.strictObject({ jobs: z.array(jobBody) });
@@ -487,6 +518,7 @@ export type JobBody = z.infer<typeof jobBody>;
 export type JobListBody = z.infer<typeof jobListBody>;
 export type CaptureBody = z.infer<typeof captureBody>;
 export type BlueprintQuery = z.infer<typeof blueprintQuery>;
+export type ViewportNameBody = z.infer<typeof viewportName>;
 export type BlueprintBody = z.infer<typeof blueprintBody>;
 export type CaptureLimitationBody = z.infer<typeof captureLimitation>;
 export type EvidenceKindBody = z.infer<typeof evidenceKind>;

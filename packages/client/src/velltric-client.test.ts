@@ -477,6 +477,14 @@ describe("VelltricClient", () => {
       "/api/v1/projects/p%2F1/blueprint?snapshotId=s%2F1%26x%3D1",
     );
 
+    const atViewport = await serve(200, JSON.stringify(blueprint));
+    await atViewport.client.getProjectBlueprint("p/1", undefined, "mobile");
+    await atViewport.client.getProjectBlueprint("p/1", "s/1", "tablet");
+    expect(atViewport.requests.map((request) => request.url)).toStrictEqual([
+      "/api/v1/projects/p%2F1/blueprint?viewport=mobile",
+      "/api/v1/projects/p%2F1/blueprint?snapshotId=s%2F1&viewport=tablet",
+    ]);
+
     const byId = await serve(200, JSON.stringify(blueprint));
     await byId.client.getBlueprint("b/1");
     expect(byId.requests[0]?.url).toBe("/api/v1/blueprints/b%2F1");
@@ -504,6 +512,7 @@ describe("VelltricClient", () => {
     );
     await client.getProjectBlueprintMarkdown("p/1", "s/1");
     await client.getProjectBlueprintMarkdown("p/1");
+    await client.getProjectBlueprintMarkdown("p/1", undefined, "desktop");
     expect(seen).toStrictEqual([
       { url: "/api/v1/blueprints/b%2F1", accept: "text/markdown" },
       {
@@ -511,6 +520,10 @@ describe("VelltricClient", () => {
         accept: "text/markdown",
       },
       { url: "/api/v1/projects/p%2F1/blueprint", accept: "text/markdown" },
+      {
+        url: "/api/v1/projects/p%2F1/blueprint?viewport=desktop",
+        accept: "text/markdown",
+      },
     ]);
 
     type = "application/json";
@@ -654,6 +667,7 @@ describe("VelltricClient", () => {
         scanProfiles: ["basic"],
         evidenceKinds: ["screenshot", "dom", "css"],
         blueprintSchemaVersions: [1],
+        viewports: ["mobile", "tablet", "desktop"],
         events: false,
       },
       limits: {
@@ -713,6 +727,7 @@ describe("VelltricClient", () => {
         projectId: "p/1",
         sessionId: "s/1",
         url: "https://a.example/app?x=1",
+        viewports: ["mobile", "desktop"],
       }),
     ).toStrictEqual(job);
     expect(started.requests[0]).toMatchObject({
@@ -723,6 +738,7 @@ describe("VelltricClient", () => {
       projectId: "p/1",
       sessionId: "s/1",
       url: "https://a.example/app?x=1",
+      viewports: ["mobile", "desktop"],
     });
 
     const got = await serve(200, JSON.stringify(job));

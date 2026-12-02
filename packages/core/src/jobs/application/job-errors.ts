@@ -27,6 +27,16 @@ export class JobQueueFullError extends Error {
   }
 }
 
+/** A scan asked for viewports that do not exist, repeated or none. */
+export class UnsupportedViewportError extends Error {
+  constructor() {
+    super(
+      'A scan takes 1 to 3 distinct viewports among "mobile", "tablet" and "desktop".',
+    );
+    this.name = "UnsupportedViewportError";
+  }
+}
+
 /** The scan asked for an analysis profile that does not exist. */
 export class UnsupportedProfileError extends Error {
   constructor() {

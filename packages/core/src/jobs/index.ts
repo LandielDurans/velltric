@@ -19,6 +19,8 @@ export {
   recordedStatus,
   type ScanProfile,
   scanProfiles,
+  type ScanCapture,
+  type ScanLimitation,
   type ScanResult,
   transition,
   unfinishedJobStates,
@@ -28,6 +30,7 @@ export {
   JobNotFoundError,
   JobQueueFullError,
   UnsupportedProfileError,
+  UnsupportedViewportError,
 } from "./application/job-errors.js";
 export type { JobIdSource } from "./application/job-id-source.js";
 export type { JobStore } from "./application/job-store.js";

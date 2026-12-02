@@ -527,6 +527,8 @@ describe("velltric command against a real daemon", () => {
         "--json",
         "scan",
         "--wait",
+        "--viewports",
+        "desktop,mobile",
         projectId,
         sessionId,
         `${origin}/app/home?scan=secret`,
@@ -538,23 +540,47 @@ describe("velltric command against a real daemon", () => {
         state: string;
         targetUrl: string;
         result: {
-          snapshotId: string;
-          blueprintId: string | null;
-          blockedOrigins: string[];
+          captures: {
+            viewport: string;
+            snapshotId: string;
+            blueprintId: string | null;
+            blockedOrigins: string[];
+          }[];
         };
       };
       expect(job).toMatchObject({
         state: "completed",
         targetUrl: `${origin}/app/home`,
       });
-      // The refused /outside.png, by its origin only.
-      expect(job.result.blockedOrigins).toStrictEqual([origin]);
+      // One capture for each viewport, smallest first; the refused
+      // /outside.png by its origin only.
+      expect(
+        job.result.captures.map((capture) => [
+          capture.viewport,
+          capture.blockedOrigins,
+        ]),
+      ).toStrictEqual([
+        ["mobile", [origin]],
+        ["desktop", [origin]],
+      ]);
+      const mobileBlueprint = await velltric(
+        dataDirectory,
+        "blueprint",
+        "get",
+        projectId,
+        "--viewport",
+        "mobile",
+        "--markdown",
+      );
+      expect(mobileBlueprint.stdout).toContain(
+        "# Reference blueprint: mobile, 390 × 844",
+      );
       const scannedSnapshot = await velltric(
         dataDirectory,
         "--json",
         "snapshot",
         "get",
-        job.result.snapshotId,
+        job.result.captures[1]?.snapshotId ?? "",
       );
       expect(scannedSnapshot.code).toBe(0);
       const jobs = await velltric(dataDirectory, "job", "list", projectId);

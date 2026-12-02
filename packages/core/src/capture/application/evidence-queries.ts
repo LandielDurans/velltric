@@ -6,7 +6,13 @@ import {
 import type { Blueprint } from "../domain/blueprint.js";
 import type { BlueprintId } from "../domain/blueprint-id.js";
 import type { EvidenceId } from "../domain/evidence-id.js";
-import type { Evidence, Snapshot } from "../domain/snapshot.js";
+import {
+  type Evidence,
+  namedViewports,
+  type Snapshot,
+  viewportName,
+  type ViewportName,
+} from "../domain/snapshot.js";
 import type { SnapshotId } from "../domain/snapshot-id.js";
 import type { ArtifactStore } from "./artifact-store.js";
 import {
@@ -130,8 +136,9 @@ export function getBlueprint(
 /**
  * The blueprint of a project: that of `snapshotId`, which must be one of the
  * project's snapshots (`SnapshotNotFoundError` otherwise), or else that of
- * the project's newest snapshot that has one. `BlueprintNotFoundError` when
- * there is none.
+ * the project's newest snapshot that has one; with `viewport`, only a
+ * blueprint taken at that viewport. `BlueprintNotFoundError` when there is
+ * none.
  */
 export function getProjectBlueprint(
   ports: {
@@ -140,6 +147,7 @@ export function getProjectBlueprint(
   },
   projectId: ProjectId,
   snapshotId?: SnapshotId,
+  viewport?: ViewportName,
 ): Blueprint {
   if (ports.projectStore.findById(projectId) === undefined) {
     throw new ProjectNotFoundError(projectId);
@@ -147,13 +155,24 @@ export function getProjectBlueprint(
 
   let blueprint: Blueprint | undefined;
   if (snapshotId === undefined) {
-    blueprint = ports.snapshotStore.findLatestBlueprint(projectId);
+    blueprint = ports.snapshotStore.findLatestBlueprint(
+      projectId,
+      viewport === undefined ? undefined : namedViewports[viewport],
+    );
   } else {
     const snapshot = ports.snapshotStore.findSnapshot(snapshotId);
     if (!snapshot?.projectId.equals(projectId)) {
       throw new SnapshotNotFoundError();
     }
     blueprint = ports.snapshotStore.findBlueprintOfSnapshot(snapshotId);
+    // A snapshot taken at another viewport has no blueprint at this one.
+    if (
+      viewport !== undefined &&
+      blueprint !== undefined &&
+      viewportName(blueprint.target.viewport) !== viewport
+    ) {
+      blueprint = undefined;
+    }
   }
 
   if (blueprint === undefined) {

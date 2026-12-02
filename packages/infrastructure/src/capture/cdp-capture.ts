@@ -7,6 +7,7 @@ import {
   type DomNode,
   type RawCapture,
   type StyledElement,
+  type Viewport,
 } from "@velltric/core";
 import type { CDPSession } from "playwright-core";
 
@@ -227,6 +228,7 @@ interface StyleSheetHeader {
 export async function collectPage(
   session: CDPSession,
   url: string,
+  viewport: Viewport = desktopViewport,
   timeout: number = captureTimeout,
 ): Promise<RawCapture> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -237,13 +239,17 @@ export async function collectPage(
   });
 
   try {
-    return await Promise.race([collect(session, url), expired]);
+    return await Promise.race([collect(session, url, viewport), expired]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function collect(session: CDPSession, url: string): Promise<RawCapture> {
+async function collect(
+  session: CDPSession,
+  url: string,
+  viewport: Viewport,
+): Promise<RawCapture> {
   const limitations: CaptureLimitation[] = [];
   const tree = await session.send("Page.getFrameTree");
   const mainFrame = tree.frameTree.frame.id;
@@ -312,7 +318,7 @@ async function collect(session: CDPSession, url: string): Promise<RawCapture> {
 
   return {
     url,
-    viewport: desktopViewport,
+    viewport,
     document,
     styleSheets,
     styles,

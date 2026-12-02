@@ -26,11 +26,15 @@ import {
 import type { SessionId } from "../domain/session-id.js";
 import {
   type CaptureLimitation,
+  desktopViewport,
   type Evidence,
   type EvidenceKind,
   evidenceMediaTypes,
   evidenceSizeLimits,
+  namedViewports,
   type Snapshot,
+  viewportName,
+  type ViewportName,
 } from "../domain/snapshot.js";
 import type { ArtifactStore } from "./artifact-store.js";
 import type {
@@ -41,6 +45,7 @@ import type {
 } from "./browser.js";
 import type { CaptureIdSource } from "./capture-id-source.js";
 import {
+  BrowserUnavailableError,
   CaptureNotInScopeError,
   NavigationBlockedError,
   NavigationFailedError,
@@ -95,6 +100,31 @@ export interface CaptureResult {
   readonly snapshot: Snapshot;
   readonly evidence: readonly Evidence[];
   readonly blueprint: Blueprint | undefined;
+}
+
+/** What a scan observed at one viewport. */
+export type ViewportScan =
+  | {
+      readonly viewport: ViewportName;
+      readonly navigation: NavigationResult;
+      /** `undefined` when the caller chose not to capture. */
+      readonly capture: CaptureResult | undefined;
+    }
+  | {
+      readonly viewport: ViewportName;
+      /** Why the viewport failed, as `navigate` or `capture` raised it. */
+      readonly error: unknown;
+    };
+
+/** What the caller of a scan decides between its steps. */
+export interface ScanSteps {
+  /** Before a viewport; false stops the scan, and no other viewport runs. */
+  beforeViewport(viewport: ViewportName): boolean;
+  /** After its navigation; false leaves the viewport without a capture. */
+  afterNavigation(
+    viewport: ViewportName,
+    navigation: NavigationResult,
+  ): boolean;
 }
 
 /** An open session as callers see it. */
@@ -237,26 +267,67 @@ export class SessionManager {
   }
 
   /**
-   * Navigates, then captures, in one turn of the session's call queue, so
-   * that no other call on the session runs between the two steps. After the
-   * navigation, `proceed` decides whether to capture; when it answers false,
-   * nothing is captured. Fails as `navigate` and `capture` do.
+   * Observes `url` at each viewport, in order, in one turn of the session's
+   * call queue, so that no other call on the session runs between the
+   * steps. For each viewport the page is cleared, resized, navigated to
+   * (and checked against the scope) and captured, as `steps` decide; the
+   * page is cleared first so that no page left by the one before can block
+   * the resize, and the URL is loaded again even with a fragment. A
+   * viewport whose navigation or capture fails is reported with its error,
+   * and the next one runs; a session that closed or is gone, or a browser
+   * that is unavailable, is reported for the viewport it happened at and
+   * stops the scan. Afterwards the page is cleared and the session renders
+   * at `desktop` again.
    */
   async scan(
     sessionId: SessionId,
     url: string,
-    proceed: (navigation: NavigationResult) => boolean,
-  ): Promise<{
-    readonly navigation: NavigationResult;
-    readonly capture: CaptureResult | undefined;
-  }> {
+    viewports: readonly ViewportName[],
+    steps: ScanSteps,
+  ): Promise<readonly ViewportScan[]> {
     const entry = this.#entry(sessionId);
 
     return this.#serialized(entry, async () => {
-      const navigation = await this.#navigateIn(entry, url);
-      return proceed(navigation)
-        ? { navigation, capture: await this.#captureIn(entry) }
-        : { navigation, capture: undefined };
+      const scanned: ViewportScan[] = [];
+      try {
+        for (const viewport of viewports) {
+          if (!steps.beforeViewport(viewport)) {
+            break;
+          }
+          if (entry.closed) {
+            scanned.push({
+              viewport,
+              error: new SessionNotFoundError(sessionId),
+            });
+            break;
+          }
+          try {
+            await entry.browserSession.clear();
+            await entry.browserSession.resize(namedViewports[viewport]);
+            const navigation = await this.#navigateIn(entry, url);
+            const capture = steps.afterNavigation(viewport, navigation)
+              ? await this.#captureIn(entry)
+              : undefined;
+            scanned.push({ viewport, navigation, capture });
+          } catch (error) {
+            scanned.push({ viewport, error });
+            if (
+              error instanceof SessionNotFoundError ||
+              error instanceof BrowserUnavailableError
+            ) {
+              break;
+            }
+          }
+        }
+      } finally {
+        // Synchronous navigations and captures keep rendering at desktop;
+        // both steps are bounded in time and never fail the scan.
+        await entry.browserSession.clear().catch(() => undefined);
+        await entry.browserSession
+          .resize(desktopViewport)
+          .catch(() => undefined);
+      }
+      return scanned;
     });
   }
 
@@ -334,6 +405,10 @@ export class SessionManager {
     }
 
     const limitations = new Set<CaptureLimitation>(raw.limitations);
+    // Only the size of a smaller viewport is emulated, not the device.
+    if (viewportName(raw.viewport) !== "desktop") {
+      limitations.add("device_not_emulated");
+    }
     // Raw content far beyond its limit is not even sanitized: a page must
     // not be able to exhaust the daemon's memory or time.
     const document =

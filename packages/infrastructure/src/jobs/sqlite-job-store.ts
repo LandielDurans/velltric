@@ -2,7 +2,6 @@ import Database from "better-sqlite3";
 
 import {
   blockedOriginLimit,
-  type CaptureLimitation,
   CaptureValidationError,
   BlueprintId,
   isFinished,
@@ -19,12 +18,16 @@ import {
   ProjectId,
   ProjectNotFoundError,
   reportedOrigins,
+  type ScanCapture,
+  type ScanLimitation,
   type ScanProfile,
   scanProfiles,
   type ScanResult,
   SessionId,
   SnapshotId,
   type JobStore,
+  type ViewportName,
+  viewportNames,
   WorkspaceValidationError,
 } from "@velltric/core";
 
@@ -215,11 +218,27 @@ const isRecordedUrl = (value: string) =>
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-function resultFrom(value: unknown): ScanResult {
+/**
+ * One capture of a stored result. A listed capture has every field. A
+ * result written before viewports existed is a single capture without
+ * `viewport` (it was taken at `desktop`), and one written before blocked
+ * origins were reported has none of them either.
+ */
+function captureFrom(value: unknown, listed: boolean): ScanCapture {
   if (
     !isRecord(value) ||
-    // Results stored before blocked origins were reported have five keys.
-    Object.keys(value).length !== ("blockedOrigins" in value ? 6 : 5) ||
+    (listed
+      ? Object.keys(value).length !== 7 ||
+        !("viewport" in value) ||
+        !("blockedOrigins" in value)
+      : "viewport" in value ||
+        Object.keys(value).length !==
+          5 + ("blockedOrigins" in value ? 1 : 0)) ||
+    !(
+      value["viewport"] === undefined ||
+      (typeof value["viewport"] === "string" &&
+        (viewportNames as readonly string[]).includes(value["viewport"]))
+    ) ||
     typeof value["url"] !== "string" ||
     !isRecordedUrl(value["url"]) ||
     !(
@@ -250,6 +269,7 @@ function resultFrom(value: unknown): ScanResult {
   }
 
   return {
+    viewport: (value["viewport"] ?? "desktop") as ViewportName,
     url: value["url"],
     status: value["status"] as number | null,
     blockedRequests: value["blockedRequests"] as number,
@@ -257,6 +277,41 @@ function resultFrom(value: unknown): ScanResult {
     snapshotId: value["snapshotId"] as string,
     blueprintId: value["blueprintId"] as string | null,
   };
+}
+
+/**
+ * A stored result: `{ captures }`, one to three captures at distinct
+ * viewports in their order, or, written before viewports existed, a single
+ * capture's fields, read as one `desktop` capture.
+ */
+function resultFrom(value: unknown): ScanResult {
+  if (!isRecord(value)) {
+    throw new StoredJobIntegrityError();
+  }
+  if (!("captures" in value)) {
+    return { captures: [captureFrom(value, false)] };
+  }
+  const listed = value["captures"];
+  if (
+    Object.keys(value).length !== 1 ||
+    !Array.isArray(listed) ||
+    listed.length === 0 ||
+    listed.length > viewportNames.length
+  ) {
+    throw new StoredJobIntegrityError();
+  }
+  const captures = listed.map((capture) => captureFrom(capture, true));
+  const order = captures.map((capture) =>
+    viewportNames.indexOf(capture.viewport),
+  );
+  if (
+    order.some(
+      (position, index) => index > 0 && position <= (order[index - 1] ?? -1),
+    )
+  ) {
+    throw new StoredJobIntegrityError();
+  }
+  return { captures };
 }
 
 function jobFromRow(row: unknown): Job {
@@ -284,7 +339,7 @@ function jobFromRow(row: unknown): Job {
     !(error === null || (jobErrorCodes as readonly string[]).includes(error)) ||
     !Array.isArray(limitations) ||
     !limitations.every(
-      (item): item is CaptureLimitation =>
+      (item): item is ScanLimitation =>
         typeof item === "string" &&
         (partialScanLimitations as readonly string[]).includes(item),
     ) ||
