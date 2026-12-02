@@ -33,8 +33,8 @@ The package declares a `velltric` binary for a future installation. The packages
 | `velltric snapshot list <projectId>`                                                           | Lists the newest snapshots as `<id> <time> <url> complete                                                 | partial` |
 | `velltric snapshot get <snapshotId>`                                                           | Shows a snapshot, its evidence and its limitations                                                        |
 | `velltric evidence get <evidenceId> --output <file>`                                           | Writes the sanitized content to a new file; it never prints it and never replaces a file                  |
-| `velltric blueprint get <projectId> [--snapshot <id>] [--markdown]`                            | Prints the project's newest blueprint, or that of the snapshot, as JSON or Markdown                       |
-| `velltric scan <projectId> <sessionId> <url> [--wait]`                                         | Starts a scan and prints the queued job; with `--wait`, waits until it ends                               |
+| `velltric blueprint get <projectId> [--snapshot <id>] [--viewport <name>] [--markdown]`        | Prints the project's newest blueprint, or that of the snapshot, as JSON or Markdown                       |
+| `velltric scan <projectId> <sessionId> <url> [--viewports <names>] [--wait]`                   | Starts a scan and prints the queued job; with `--wait`, waits until it ends                               |
 | `velltric job get <jobId>`                                                                     | Shows a job: its state, stage, result or error                                                            |
 | `velltric job cancel <jobId>`                                                                  | Cancels a queued job, or stops a running one before its next step                                         |
 | `velltric job list <projectId>`                                                                | Lists the newest jobs of a project                                                                        |
@@ -54,6 +54,8 @@ Global options:
 `project delete` and `snapshot delete` connect with the admin credential, show what will be deleted, and ask you to type the project's name or the snapshot's identifier at an interactive terminal; without one, or with another answer, they exit with 3 and nothing is changed. A project with an open session or an unfinished job is refused with 5 (`project_in_use`). Evidence files that nothing else uses are removed after the deletion, or at the daemon's next start for files published in the last ten minutes.
 
 ## Scans
+
+`scan --viewports mobile,tablet,desktop` observes the page at each viewport, smallest first, each with its own snapshot and blueprint; without it, only `desktop`. An unknown name is a usage error (exit code 2). The job prints one block for each viewport captured, and `blueprint get --viewport <name>` reads the newest blueprint taken at that viewport.
 
 `scan --wait` opens the project's event stream before submitting the scan and follows the job by its events; it reads the job when no event came for 10 seconds, and every half second once the stream fails, ends or does not open within 5 seconds, so its result never depends on events. Then it prints the job. It exits with 0 when the job ended `completed` or `partial`, and with 5 when it `failed`, was `cancelled` or was `interrupted`, with the job's error code on standard error. After an hour, enough for a full queue on one session, it prints the job as it is and exits with 1. Without `--wait`, follow the job with `job get`.
 

@@ -32,9 +32,9 @@ const project = await client.createProject("Checkout redesign");
 | `closeSession(sessionId)`                                              | `DELETE /sessions/:id`, which must answer `204`                                              |
 | `navigate(sessionId, url)`                                             | `POST /sessions/:id/navigate`                                                                |
 | `capture(sessionId)`                                                   | `POST /sessions/:id/capture`: the snapshot with `blueprintId`, or `null`                     |
-| `getProjectBlueprint(projectId, snapshotId?)`                          | `GET /projects/:id/blueprint[?snapshotId=]`; untrusted page data                             |
+| `getProjectBlueprint(projectId, snapshotId?, viewport?)`               | `GET /projects/:id/blueprint[?snapshotId=][&viewport=]`; untrusted page data                 |
 | `getBlueprint(blueprintId)`                                            | `GET /blueprints/:id`; untrusted page data                                                   |
-| `getProjectBlueprintMarkdown(projectId, snapshotId?)`                  | The same, as Markdown (`Accept: text/markdown`); any other content type is refused           |
+| `getProjectBlueprintMarkdown(projectId, snapshotId?, viewport?)`       | The same, as Markdown (`Accept: text/markdown`); any other content type is refused           |
 | `getBlueprintMarkdown(blueprintId)`                                    | `GET /blueprints/:id` as Markdown                                                            |
 | `scan(request)`                                                        | `POST /scans`: the queued job                                                                |
 | `getJob(jobId)`                                                        | `GET /jobs/:id`                                                                              |

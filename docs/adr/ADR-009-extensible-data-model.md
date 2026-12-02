@@ -37,6 +37,11 @@ Decided for blueprints (VLT-FND-013):
 - Its reference is the project's registered reference on the page's origin whose path is the longest prefix of the page's path at a segment boundary, or none.
 - Snapshots captured before this decision have no blueprint, and blueprints are not re-derived.
 
+Decided for responsive viewports (VLT-ANL-001):
+
+- Each viewport of a scan yields its own snapshot and blueprint; a blueprint still describes one page at one viewport, and its coverage names that viewport. A snapshot taken at `mobile` or `tablet` records the limitation `device_not_emulated`. Combining viewports is the composite blueprint of a later increment.
+- A job's result is `{ captures }`: one capture for each viewport that stored a snapshot, in order, with its viewport, final URL, status, blocked requests and origins, snapshot and blueprint. A result stored before reads as one `desktop` capture; no migration is needed, since results are stored as JSON. The job records no list of the viewports it was asked for: a failed or cancelled one shows through `viewport_failed` or `viewport_cancelled`.
+
 ## Consequences
 
 Balances integrity and evolution; schema and revision handling required.
