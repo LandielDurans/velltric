@@ -170,16 +170,31 @@ export const navigateRequest = z.strictObject({
 });
 
 /**
+ * The distinct origins (`scheme://host[:port]`, nothing more) of requests
+ * the scope refused, at most 10; a host that looks like a token is
+ * redacted. Requests without such an origin are only counted.
+ */
+const blockedOrigins = z
+  .array(
+    z
+      .string()
+      .max(300)
+      .regex(/^https?:\/\/[a-z0-9.\-[\]:]+$/),
+  )
+  .max(10);
+
+/**
  * Result of a navigation that stayed within the scope: the final URL without
  * query string or fragment, the HTTP status of the main document (`null`
- * without a response), whether a redirect happened, and how many requests of
- * the page the scope refused.
+ * without a response), whether a redirect happened, how many requests of
+ * the page the scope refused, and their origins.
  */
 export const navigationBody = z.strictObject({
   url: z.string(),
   status: z.number().int().nullable(),
   redirected: z.boolean(),
   blockedRequests: z.number().int().min(0),
+  blockedOrigins: blockedOrigins,
 });
 
 export type SessionBody = z.infer<typeof sessionBody>;
@@ -455,6 +470,7 @@ export const jobBody = z.strictObject({
       url: z.string(),
       status: z.number().int().min(100).max(599).nullable(),
       blockedRequests: z.number().int().min(0),
+      blockedOrigins: blockedOrigins,
       snapshotId: z.string(),
       blueprintId: z.string().nullable(),
     })

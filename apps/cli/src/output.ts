@@ -133,8 +133,16 @@ export function navigationLine(navigation: NavigationBody): string {
   const blocked =
     navigation.blockedRequests === 0
       ? "no request blocked"
-      : `${String(navigation.blockedRequests)} ${navigation.blockedRequests === 1 ? "request" : "requests"} outside the scope blocked`;
+      : `${String(navigation.blockedRequests)} ${navigation.blockedRequests === 1 ? "request" : "requests"} outside the scope blocked${blockedFrom(navigation.blockedOrigins)}`;
   return `Loaded ${navigation.url} (${status}${redirected}); ${blocked}.`;
+}
+
+/**
+ * The origins of blocked requests, after their count; requests without an
+ * origin, such as WebSockets, are counted only.
+ */
+function blockedFrom(origins: readonly string[]): string {
+  return origins.length === 0 ? "" : `; origins: ${origins.join(", ")}`;
 }
 
 /** A snapshot on one line: identifier, time, URL and completeness. */
@@ -170,7 +178,7 @@ export function jobLines(job: JobBody): string[] {
         ? "no response"
         : `status ${String(job.result.status)}`;
     lines.push(
-      `  loaded ${job.result.url} (${status}); ${String(job.result.blockedRequests)} requests outside the scope blocked`,
+      `  loaded ${job.result.url} (${status}); ${String(job.result.blockedRequests)} requests outside the scope blocked${blockedFrom(job.result.blockedOrigins)}`,
       `  snapshot ${job.result.snapshotId}`,
       job.result.blueprintId === null
         ? "  no blueprint derived"

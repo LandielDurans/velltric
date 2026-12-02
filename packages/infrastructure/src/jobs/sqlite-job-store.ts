@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 
 import {
+  blockedOriginLimit,
   type CaptureLimitation,
   CaptureValidationError,
   BlueprintId,
@@ -17,6 +18,7 @@ import {
   partialScanLimitations,
   ProjectId,
   ProjectNotFoundError,
+  reportedOrigins,
   type ScanProfile,
   scanProfiles,
   type ScanResult,
@@ -216,7 +218,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 function resultFrom(value: unknown): ScanResult {
   if (
     !isRecord(value) ||
-    Object.keys(value).length !== 5 ||
+    // Results stored before blocked origins were reported have five keys.
+    Object.keys(value).length !== ("blockedOrigins" in value ? 6 : 5) ||
     typeof value["url"] !== "string" ||
     !isRecordedUrl(value["url"]) ||
     !(
@@ -227,6 +230,16 @@ function resultFrom(value: unknown): ScanResult {
     ) ||
     !Number.isSafeInteger(value["blockedRequests"]) ||
     (value["blockedRequests"] as number) < 0 ||
+    !(
+      value["blockedOrigins"] === undefined ||
+      (Array.isArray(value["blockedOrigins"]) &&
+        value["blockedOrigins"].length <= blockedOriginLimit &&
+        value["blockedOrigins"].every(
+          (origin) =>
+            typeof origin === "string" &&
+            reportedOrigins([origin])[0] === origin,
+        ))
+    ) ||
     !isId(value["snapshotId"], (id) => SnapshotId.from(id)) ||
     !(
       value["blueprintId"] === null ||
@@ -240,6 +253,7 @@ function resultFrom(value: unknown): ScanResult {
     url: value["url"],
     status: value["status"] as number | null,
     blockedRequests: value["blockedRequests"] as number,
+    blockedOrigins: (value["blockedOrigins"] ?? []) as string[],
     snapshotId: value["snapshotId"] as string,
     blueprintId: value["blueprintId"] as string | null,
   };

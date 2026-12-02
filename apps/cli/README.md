@@ -27,7 +27,7 @@ The package declares a `velltric` binary for a future installation. The packages
 | `velltric scope check <projectId> <url>`                                                       | Shows whether navigating to the URL is allowed, with the checked addresses, or why not                    |
 | `velltric session open <projectId>`                                                            | Opens a headless browser session for the project                                                          |
 | `velltric session list <projectId>`                                                            | Lists the open sessions of the project                                                                    |
-| `velltric session navigate <sessionId> <url>`                                                  | Loads a URL within the granted scope and prints the final URL, the status and the blocked requests        |
+| `velltric session navigate <sessionId> <url>`                                                  | Loads a URL within the granted scope; prints the final URL, status, blocked requests and their origins    |
 | `velltric session close <sessionId>`                                                           | Closes a session                                                                                          |
 | `velltric capture <sessionId>`                                                                 | Captures the page loaded in a session and prints the snapshot with its evidence and its blueprint         |
 | `velltric snapshot list <projectId>`                                                           | Lists the newest snapshots as `<id> <time> <url> complete                                                 | partial` |

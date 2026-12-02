@@ -1,10 +1,12 @@
 import {
+  blockedOriginLimit,
   type Browser,
   type BrowserSession,
   BrowserUnavailableError,
   desktopViewport,
   type NavigationOutcome,
   type RawCapture,
+  reportedOrigins,
   type ScopeDenialReason,
   type ScopeGate,
 } from "@velltric/core";
@@ -52,6 +54,34 @@ const denialReasons: ReadonlySet<string> = new Set<ScopeDenialReason>([
 /** Requests and connections of a session that the scope refused. */
 interface Counters {
   aborted: number;
+  /**
+   * The distinct origins refused by the request and redirect checks since
+   * the current navigation began, as the core reports them, at most
+   * `blockedOriginLimit`.
+   */
+  origins: string[];
+}
+
+/**
+ * Records the origin of a refused URL, if it has one. It is kept as the
+ * core reports it, so origins that redaction makes alike take one place
+ * and cannot crowd out the others.
+ */
+function noteRefusal(counters: Counters, url: string): void {
+  counters.aborted += 1;
+  if (counters.origins.length >= blockedOriginLimit) {
+    return;
+  }
+  let origin: string;
+  try {
+    origin = new URL(url).origin;
+  } catch {
+    return;
+  }
+  const [reported] = reportedOrigins([origin]);
+  if (reported !== undefined && !counters.origins.includes(reported)) {
+    counters.origins.push(reported);
+  }
 }
 
 /** What the tab has open now, to check again when the scope shrinks. */
@@ -121,14 +151,15 @@ export class PlaywrightBrowser implements Browser {
         acceptDownloads: false,
         permissions: [],
       });
-      const counters: Counters = { aborted: 0 };
+      const counters: Counters = { aborted: 0, origins: [] };
 
       await context.route("**/*", async (route) => {
-        if (gate.covers(route.request().url())) {
+        const requested = route.request().url();
+        if (gate.covers(requested)) {
           await route.continue();
           return;
         }
-        counters.aborted += 1;
+        noteRefusal(counters, requested);
         await route.abort("blockedbyclient");
       });
 
@@ -193,17 +224,19 @@ async function holdRedirects(
       (header) => header.name.toLowerCase() === "location",
     )?.value;
     let refuse = false;
+    let target = "";
 
     if (status >= 300 && status < 400 && location !== undefined) {
       try {
-        refuse = !gate.covers(new URL(location, event.request.url).href);
+        target = new URL(location, event.request.url).href;
+        refuse = !gate.covers(target);
       } catch {
         refuse = true;
       }
     }
 
     if (refuse) {
-      counters.aborted += 1;
+      noteRefusal(counters, target);
     }
 
     void session
@@ -252,6 +285,8 @@ class PlaywrightSession implements BrowserSession {
     const refusedBefore = this.#guard.refusals;
     const tunnelsBefore = this.#guard.tunnelRefusals.length;
     const abortedBefore = this.#counters.aborted;
+    // Origins are reported for this navigation only.
+    this.#counters.origins = [];
     const blocked = () =>
       this.#guard.refusals -
       refusedBefore +
@@ -318,6 +353,7 @@ class PlaywrightSession implements BrowserSession {
         status: null,
         redirects: [],
         blockedRequests: blocked(),
+        blockedOrigins: [...this.#counters.origins],
       };
     }
 
@@ -360,6 +396,7 @@ class PlaywrightSession implements BrowserSession {
       status: response.status(),
       redirects,
       blockedRequests: blocked(),
+      blockedOrigins: [...this.#counters.origins],
     };
   }
 

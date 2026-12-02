@@ -157,6 +157,7 @@ const loaded: NavigationResult = {
   status: 200,
   redirected: false,
   blockedRequests: 2,
+  blockedOrigins: ["https://fonts.example"],
 };
 
 function captured(
@@ -322,6 +323,7 @@ describe("ScanJobs submission", () => {
         url: "https://app.example/app/home",
         status: 200,
         blockedRequests: 2,
+        blockedOrigins: ["https://fonts.example"],
         snapshotId: "01890000-0000-7000-a000-000000000001",
         blueprintId: "01890000-0000-7000-a000-000000000009",
       },

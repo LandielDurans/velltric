@@ -242,7 +242,13 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           additionalProperties: false,
         },
         velltric_navigate: {
-          required: ["url", "status", "redirected", "blockedRequests"],
+          required: [
+            "url",
+            "status",
+            "redirected",
+            "blockedRequests",
+            "blockedOrigins",
+          ],
           additionalProperties: false,
         },
         velltric_capture: {
@@ -418,6 +424,7 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         status: 200,
         redirected: false,
         blockedRequests: 1,
+        blockedOrigins: ["https://fonts.example"],
       };
       const client = await connect(
         era,

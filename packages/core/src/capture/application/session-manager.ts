@@ -19,6 +19,7 @@ import {
   documentSize,
   encodeUtf8,
   sanitizeCss,
+  reportedOrigins,
   sanitizeDocument,
   sanitizeUrl,
 } from "../domain/sanitize.js";
@@ -111,6 +112,11 @@ export interface NavigationResult {
   readonly redirected: boolean;
   /** Requests the browser made and the scope refused. */
   readonly blockedRequests: number;
+  /**
+   * The distinct origins of the refused requests that went through the
+   * request check, at most `blockedOriginLimit`; never a path or query.
+   */
+  readonly blockedOrigins: readonly string[];
 }
 
 interface Entry extends SessionView {
@@ -293,6 +299,7 @@ export class SessionManager {
       status: outcome.status,
       redirected: outcome.redirects.length > 0,
       blockedRequests: outcome.blockedRequests,
+      blockedOrigins: reportedOrigins(outcome.blockedOrigins),
     };
   }
 

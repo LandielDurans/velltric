@@ -91,7 +91,9 @@ const browserScript: {
     url,
     status: 200,
     redirects: [],
-    blockedRequests: 0,
+    blockedRequests: 1,
+    // What the core keeps: the origin, never the "null" of a data URL.
+    blockedOrigins: ["https://fonts.example", "null"],
   }),
   unavailable: false,
   calls: [],
@@ -174,7 +176,9 @@ afterEach(() => {
     url,
     status: 200,
     redirects: [],
-    blockedRequests: 0,
+    blockedRequests: 1,
+    // What the core keeps: the origin, never the "null" of a data URL.
+    blockedOrigins: ["https://fonts.example", "null"],
   });
   browserScript.unavailable = false;
   browserScript.calls = [];
@@ -1404,7 +1408,8 @@ describe("sessions", () => {
       url: "https://app.example/app/x",
       status: 200,
       redirected: false,
-      blockedRequests: 0,
+      blockedRequests: 1,
+      blockedOrigins: ["https://fonts.example"],
     });
     expect(closed.statusCode).toBe(204);
     expect(browserScript.calls.at(-1)).toBe("close");
@@ -1877,7 +1882,8 @@ describe("captures and evidence", () => {
       result: {
         url: "https://app.example/app/next",
         status: 200,
-        blockedRequests: 0,
+        blockedRequests: 1,
+        blockedOrigins: ["https://fonts.example"],
         blueprintId: expect.stringMatching(/^[0-9a-f-]{36}$/) as unknown,
       },
     });

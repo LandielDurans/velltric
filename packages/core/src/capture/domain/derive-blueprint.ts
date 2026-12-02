@@ -261,7 +261,41 @@ interface OpenHeading {
 
 type Task =
   | { readonly node: DomNode; readonly foreign: boolean }
-  | { readonly close: OpenHeading | "title" | "hidden" };
+  | { readonly close: OpenHeading | "title" | "hidden" | "space" };
+
+/**
+ * Elements whose start and end separate words in headings and the title,
+ * as browsers and screen readers show them; `br` does too. Inline elements
+ * such as `span` and `em` do not.
+ */
+const blockElements: ReadonlySet<string> = new Set([
+  "ADDRESS",
+  "ARTICLE",
+  "ASIDE",
+  "BLOCKQUOTE",
+  "DD",
+  "DIV",
+  "DL",
+  "DT",
+  "FIGCAPTION",
+  "FIGURE",
+  "FOOTER",
+  "FORM",
+  "HEADER",
+  "HR",
+  "LI",
+  "MAIN",
+  "NAV",
+  "OL",
+  "P",
+  "PRE",
+  "SECTION",
+  "TABLE",
+  "TD",
+  "TH",
+  "TR",
+  "UL",
+]);
 
 /**
  * Derives a reference blueprint from one snapshot: the structure of its main
@@ -298,6 +332,24 @@ export function deriveBlueprint(
   const fields = zeroCounts(formFieldKinds);
   const textLimit = (limit: number) => limit + readAhead;
 
+  /** A space in the open headings and the title, as a line break shows. */
+  const separateWords = () => {
+    if (inTitle) {
+      titleText = appendCollapsed(
+        titleText,
+        " ",
+        textLimit(blueprintLimits.titleLength),
+      );
+    }
+    for (const heading of openHeadings) {
+      heading.text = appendCollapsed(
+        heading.text,
+        " ",
+        textLimit(blueprintLimits.headingLength),
+      );
+    }
+  };
+
   const pending: Task[] = [{ node: source.document, foreign: false }];
   for (let task = pending.pop(); task !== undefined; task = pending.pop()) {
     if ("close" in task) {
@@ -306,6 +358,8 @@ export function deriveBlueprint(
         title ??= cleanText(titleText, blueprintLimits.titleLength);
       } else if (task.close === "hidden") {
         hiddenDepth -= 1;
+      } else if (task.close === "space") {
+        separateWords();
       } else {
         openHeadings.pop();
       }
@@ -375,6 +429,13 @@ export function deriveBlueprint(
             pending.push({ close: heading });
           } else {
             limitations.add("headings_truncated");
+          }
+        }
+
+        if (hiddenDepth === 0 && (name === "BR" || blockElements.has(name))) {
+          separateWords();
+          if (name !== "BR" && name !== "HR") {
+            pending.push({ close: "space" });
           }
         }
 
