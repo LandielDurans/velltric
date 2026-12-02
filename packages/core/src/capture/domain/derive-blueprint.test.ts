@@ -595,6 +595,22 @@ describe("deriveBlueprint sanitization", () => {
     expect(blueprint.target.title).toBe("Shop front");
   });
 
+  it("separates the words of a heading nested in another", () => {
+    const blueprint = derive(
+      page(
+        element(
+          "H1",
+          [],
+          [text("Title"), element("H2", [], [text("Sub")]), text("tail")],
+        ),
+      ),
+    );
+
+    expect(
+      blueprint.structure.headings.map((heading) => heading.text),
+    ).toStrictEqual(["Title Sub tail", "Sub"]);
+  });
+
   it("leaves control characters out of texts", () => {
     const control = String.fromCharCode(1, 27, 127, 155);
     const blueprint = derive(page(element("H1", [], [text(`a${control}b`)])));

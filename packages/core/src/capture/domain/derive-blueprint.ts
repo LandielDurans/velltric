@@ -281,6 +281,13 @@ const blockElements: ReadonlySet<string> = new Set([
   "FIGURE",
   "FOOTER",
   "FORM",
+  // A heading nested in another, as a script can build, is a block too.
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
   "HEADER",
   "HR",
   "LI",

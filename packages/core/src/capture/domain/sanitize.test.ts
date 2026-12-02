@@ -96,11 +96,14 @@ describe("reportedOrigins", () => {
   it("redacts host labels that look like tokens, and keeps words, numbers and ports", () => {
     const base64ish = ["aB3dE5gH7jK9mN1pQ3", "sT5vW7xY3z"].join("");
     const uuid = "123e4567-e89b-42d3-a456-426614174000";
+    // Digits only: too few letters for the 20-character rule.
+    const digitsUuid = "12345678-1234-4234-8234-123456789012";
 
     expect(
       reportedOrigins([
         `https://${base64ish}.cdn.example`,
         `https://${uuid}.tracker.example:8443`,
+        `https://${digitsUuid}.static.example`,
         "https://fonts-googleapis-cdn-static.example",
         "https://cdn2.example:8080",
         "http://127.0.0.1:9",
@@ -109,6 +112,7 @@ describe("reportedOrigins", () => {
     ).toStrictEqual([
       "https://[redacted].cdn.example",
       "https://[redacted].tracker.example:8443",
+      "https://[redacted].static.example",
       "https://fonts-googleapis-cdn-static.example",
       "https://cdn2.example:8080",
       "http://127.0.0.1:9",
