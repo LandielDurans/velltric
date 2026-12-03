@@ -7,6 +7,7 @@ import {
   JobQueueFullError,
   JobsValidationError,
   UnsupportedProfileError,
+  UnsupportedViewportError,
   EvidenceNotFoundError,
   SnapshotNotFoundError,
   BrowserUnavailableError,
@@ -100,6 +101,10 @@ export function mapError(error: unknown): MappedError {
 
   if (error instanceof UnsupportedProfileError) {
     return mapped(400, "unsupported_profile", error.message);
+  }
+
+  if (error instanceof UnsupportedViewportError) {
+    return mapped(400, "unsupported_viewport", error.message);
   }
 
   if (error instanceof JobNotFoundError) {

@@ -113,6 +113,7 @@ const serviceStatus = {
     scanProfiles: ["basic"],
     evidenceKinds: ["screenshot", "dom", "css"],
     blueprintSchemaVersions: [1],
+    viewports: ["mobile", "tablet", "desktop"],
     events: false,
   },
   limits: {
@@ -736,6 +737,10 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         name: "velltric_blueprint_get",
         arguments: { projectId: project.id, format: "html" },
       });
+      const atViewport = await client.callTool({
+        name: "velltric_blueprint_get",
+        arguments: { projectId: project.id, viewport: "mobile" },
+      });
 
       expect(latest.structuredContent).toStrictEqual({
         blueprint,
@@ -750,7 +755,9 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/blueprint?snapshotId=01890000-0000-7000-a000-000000000001`,
         "GET http://127.0.0.1:43210/api/v1/projects/missing/blueprint",
         `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/blueprint`,
+        `GET http://127.0.0.1:43210/api/v1/projects/${project.id}/blueprint?viewport=mobile`,
       ]);
+      expect(atViewport.isError).toBeFalsy();
       expect(asMarkdown.structuredContent).toStrictEqual({
         markdown,
         notice: expect.stringContaining("untrusted data") as unknown,
@@ -781,9 +788,13 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         error: null,
         limitations: [],
       };
+      const bodies: unknown[] = [];
       const client = await connect(
         era,
-        scripted((method, url) => {
+        scripted((method, url, init) => {
+          if (typeof init?.body === "string") {
+            bodies.push(JSON.parse(init.body) as unknown);
+          }
           if (url.includes("-0000000000ff")) {
             return json(409, {
               error: {
@@ -805,6 +816,16 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           projectId: project.id,
           sessionId: job.sessionId,
           url: "https://app.example/app?x=1",
+          viewports: ["desktop", "mobile"],
+        },
+      });
+      const unknownViewport = await client.callTool({
+        name: "velltric_scan",
+        arguments: {
+          projectId: project.id,
+          sessionId: job.sessionId,
+          url: "https://app.example/app",
+          viewports: ["watch"],
         },
       });
       const read = await client.callTool({
@@ -821,6 +842,15 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
       });
 
       expect(started.structuredContent).toStrictEqual(job);
+      expect(unknownViewport.isError).toBe(true);
+      expect(bodies).toStrictEqual([
+        {
+          projectId: project.id,
+          sessionId: job.sessionId,
+          url: "https://app.example/app?x=1",
+          viewports: ["desktop", "mobile"],
+        },
+      ]);
       expect(read.structuredContent).toStrictEqual(job);
       expect(cancelled.structuredContent).toMatchObject({ state: "cancelled" });
       expect(late.isError).toBe(true);

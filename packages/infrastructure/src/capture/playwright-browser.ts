@@ -4,11 +4,13 @@ import {
   type BrowserSession,
   BrowserUnavailableError,
   desktopViewport,
+  NavigationFailedError,
   type NavigationOutcome,
   type RawCapture,
   reportedOrigins,
   type ScopeDenialReason,
   type ScopeGate,
+  type Viewport,
 } from "@velltric/core";
 import {
   type CDPSession,
@@ -27,6 +29,13 @@ import {
 
 /** Default bound on one navigation, in milliseconds. */
 export const defaultNavigationTimeout = 30_000;
+
+/**
+ * Longest a resize may take, in milliseconds. A page whose script never
+ * yields blocks it; past this, the resize fails instead of holding the
+ * session.
+ */
+export const defaultResizeTimeout = 10_000;
 
 /** Command that installs the browser this adapter uses. */
 export const browserInstallCommand =
@@ -110,10 +119,17 @@ interface InFlight {
  */
 export class PlaywrightBrowser implements Browser {
   readonly #navigationTimeout: number;
+  readonly #resizeTimeout: number;
 
-  constructor(options: { readonly navigationTimeout?: number } = {}) {
+  constructor(
+    options: {
+      readonly navigationTimeout?: number;
+      readonly resizeTimeout?: number;
+    } = {},
+  ) {
     this.#navigationTimeout =
       options.navigationTimeout ?? defaultNavigationTimeout;
+    this.#resizeTimeout = options.resizeTimeout ?? defaultResizeTimeout;
   }
 
   async open({ gate }: { readonly gate: ScopeGate }): Promise<BrowserSession> {
@@ -198,6 +214,7 @@ export class PlaywrightBrowser implements Browser {
         counters,
         inFlight,
         timeout: this.#navigationTimeout,
+        resizeTimeout: this.#resizeTimeout,
         stop,
       });
     } catch (error) {
@@ -261,6 +278,7 @@ class PlaywrightSession implements BrowserSession {
   readonly #counters: Counters;
   readonly #inFlight: InFlight;
   readonly #timeout: number;
+  readonly #resizeTimeout: number;
   readonly #stop: () => Promise<void>;
 
   constructor(parts: {
@@ -270,6 +288,7 @@ class PlaywrightSession implements BrowserSession {
     readonly counters: Counters;
     readonly inFlight: InFlight;
     readonly timeout: number;
+    readonly resizeTimeout: number;
     readonly stop: () => Promise<void>;
   }) {
     this.#page = parts.page;
@@ -278,6 +297,7 @@ class PlaywrightSession implements BrowserSession {
     this.#counters = parts.counters;
     this.#inFlight = parts.inFlight;
     this.#timeout = parts.timeout;
+    this.#resizeTimeout = parts.resizeTimeout;
     this.#stop = parts.stop;
   }
 
@@ -428,7 +448,11 @@ class PlaywrightSession implements BrowserSession {
   async capture(): Promise<RawCapture> {
     const session = await this.#page.context().newCDPSession(this.#page);
     try {
-      return await collectPage(session, this.#page.url());
+      return await collectPage(
+        session,
+        this.#page.url(),
+        this.#page.viewportSize() ?? desktopViewport,
+      );
     } finally {
       await session.detach().catch(() => undefined);
     }
@@ -436,6 +460,30 @@ class PlaywrightSession implements BrowserSession {
 
   url(): string {
     return this.#page.url();
+  }
+
+  /**
+   * Bounded in time: a page whose script never yields blocks the resize, so
+   * past `resizeTimeout` it fails with `NavigationFailedError`.
+   */
+  async resize(viewport: Viewport): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new NavigationFailedError());
+      }, this.#resizeTimeout);
+    });
+    const resized = this.#page.setViewportSize({
+      width: viewport.width,
+      height: viewport.height,
+    });
+    // A resize given up on may still fail later; nobody waits for it.
+    resized.catch(() => undefined);
+    try {
+      await Promise.race([resized, expired]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async clear(): Promise<void> {

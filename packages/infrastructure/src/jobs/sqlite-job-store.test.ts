@@ -87,14 +87,28 @@ function partial(number: number): Job {
   return transition({ ...running, stage: "capturing" }, "partial", {
     finishedAt: at(40),
     result: {
-      url: "https://app.example/app/home",
-      status: 200,
-      blockedRequests: 1,
-      blockedOrigins: ["https://fonts.example"],
-      snapshotId: id(500),
-      blueprintId: null,
+      captures: [
+        {
+          viewport: "mobile",
+          url: "https://app.example/app/home",
+          status: 200,
+          blockedRequests: 0,
+          blockedOrigins: [],
+          snapshotId: id(501),
+          blueprintId: id(601),
+        },
+        {
+          viewport: "desktop",
+          url: "https://app.example/app/home",
+          status: 200,
+          blockedRequests: 1,
+          blockedOrigins: ["https://fonts.example"],
+          snapshotId: id(500),
+          blueprintId: null,
+        },
+      ],
     },
-    limitations: ["blueprint_not_derived"],
+    limitations: ["blueprint_not_derived", "viewport_failed"],
   });
 }
 
@@ -173,16 +187,38 @@ describe("SqliteJobStore", () => {
 });
 
 describe("SqliteJobStore with raw writes", () => {
-  it("reads a result stored before blocked origins were reported as having none", () => {
-    const { raw, reopen } = prepared();
-    raw.exec(
-      `UPDATE jobs SET result = json_remove(result, '$.blockedOrigins')`,
-    );
+  it.each([
+    [
+      "before viewports",
+      `UPDATE jobs SET result = json_remove(json_extract(result, '$.captures[1]'), '$.viewport')`,
+      ["https://fonts.example"],
+    ],
+    [
+      "before blocked origins",
+      `UPDATE jobs SET result = json_remove(json_extract(result, '$.captures[1]'), '$.viewport', '$.blockedOrigins')`,
+      [],
+    ],
+  ])(
+    "reads a result stored %s as one desktop capture",
+    (_description, statement, origins) => {
+      const { raw, reopen } = prepared();
+      raw.exec(statement);
 
-    expect(
-      reopen().find(JobId.from(id(1)))?.result?.blockedOrigins,
-    ).toStrictEqual([]);
-  });
+      expect(reopen().find(JobId.from(id(1)))?.result).toStrictEqual({
+        captures: [
+          {
+            viewport: "desktop",
+            url: "https://app.example/app/home",
+            status: 200,
+            blockedRequests: 1,
+            blockedOrigins: origins,
+            snapshotId: id(500),
+            blueprintId: null,
+          },
+        ],
+      });
+    },
+  );
 
   /** A database file with one partial job, and a raw connection to it. */
   function prepared() {
@@ -246,15 +282,15 @@ describe("SqliteJobStore with raw writes", () => {
     ],
     [
       "a result with an extra field",
-      `UPDATE jobs SET result = json_set(result, '$.corrupted', 1)`,
+      `UPDATE jobs SET result = json_set(result, '$.captures[0].corrupted', 1)`,
     ],
     [
       "a result with an invalid snapshot",
-      `UPDATE jobs SET result = json_set(result, '$.snapshotId', 'corrupted')`,
+      `UPDATE jobs SET result = json_set(result, '$.captures[1].snapshotId', 'corrupted')`,
     ],
     [
       "a result with an impossible status",
-      `UPDATE jobs SET result = json_set(result, '$.status', 42)`,
+      `UPDATE jobs SET result = json_set(result, '$.captures[1].status', 42)`,
     ],
     ["a started job without a start time", "UPDATE jobs SET started_at = NULL"],
     [
@@ -283,23 +319,69 @@ describe("SqliteJobStore with raw writes", () => {
     ],
     [
       "a result URL with a fragment",
-      `UPDATE jobs SET result = json_set(result, '$.url', 'https://app.example/#corrupted')`,
+      `UPDATE jobs SET result = json_set(result, '$.captures[1].url', 'https://app.example/#corrupted')`,
     ],
     [
       "a queued job with a start time",
       "UPDATE jobs SET state = 'queued', finished_at = NULL, result = NULL, limitations = '[]'",
     ],
     [
+      "no captures",
+      `UPDATE jobs SET result = json_set(result, '$.captures', json('[]'))`,
+    ],
+    [
+      "captures out of order",
+      `UPDATE jobs SET result = json_set(result, '$.captures[0].viewport', 'desktop', '$.captures[1].viewport', 'mobile')`,
+    ],
+    [
+      "a repeated viewport",
+      `UPDATE jobs SET result = json_set(result, '$.captures[0].viewport', 'desktop')`,
+    ],
+    [
+      "an unknown viewport",
+      `UPDATE jobs SET result = json_set(result, '$.captures[0].viewport', 'corrupted')`,
+    ],
+    [
+      "a listed capture without a viewport",
+      // The last one: without a viewport, it would read as desktop and keep
+      // the order.
+      `UPDATE jobs SET result = json_remove(result, '$.captures[1].viewport')`,
+    ],
+    [
+      "a listed capture with another field for its viewport",
+      `UPDATE jobs SET result = json_set(json_remove(result, '$.captures[1].viewport'), '$.captures[1].corrupted', 1)`,
+    ],
+    [
+      "a listed capture with another field for its blocked origins",
+      `UPDATE jobs SET result = json_set(json_remove(result, '$.captures[1].blockedOrigins'), '$.captures[1].corrupted', 1)`,
+    ],
+    [
+      "a listed capture without blocked origins",
+      `UPDATE jobs SET result = json_remove(result, '$.captures[0].blockedOrigins')`,
+    ],
+    [
+      "a single capture's fields with a viewport",
+      `UPDATE jobs SET result = json_extract(result, '$.captures[1]')`,
+    ],
+    [
+      "a result with captures and other fields",
+      `UPDATE jobs SET result = json_set(result, '$.corrupted', 1)`,
+    ],
+    [
+      "an unknown limitation",
+      `UPDATE jobs SET limitations = '["viewport_failed","corrupted"]'`,
+    ],
+    [
       "a blocked origin with a path",
-      `UPDATE jobs SET result = json_set(result, '$.blockedOrigins', json('["https://a.example/corrupted"]'))`,
+      `UPDATE jobs SET result = json_set(result, '$.captures[1].blockedOrigins', json('["https://a.example/corrupted"]'))`,
     ],
     [
       "blocked origins that are not a list",
-      `UPDATE jobs SET result = json_set(result, '$.blockedOrigins', 'corrupted')`,
+      `UPDATE jobs SET result = json_set(result, '$.captures[1].blockedOrigins', 'corrupted')`,
     ],
     [
       "more blocked origins than the limit",
-      `UPDATE jobs SET result = json_set(result, '$.blockedOrigins', json('["https://a0.example","https://a1.example","https://a2.example","https://a3.example","https://a4.example","https://a5.example","https://a6.example","https://a7.example","https://a8.example","https://a9.example","https://corrupted.example"]'))`,
+      `UPDATE jobs SET result = json_set(result, '$.captures[1].blockedOrigins', json('["https://a0.example","https://a1.example","https://a2.example","https://a3.example","https://a4.example","https://a5.example","https://a6.example","https://a7.example","https://a8.example","https://a9.example","https://corrupted.example"]'))`,
     ],
   ])("reports a job with %s, without echoing it", (_description, statement) => {
     const { raw, reopen } = prepared();

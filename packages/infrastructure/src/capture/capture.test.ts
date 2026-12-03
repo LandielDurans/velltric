@@ -79,6 +79,20 @@ button { font: 600 14px Arial, sans-serif; color: rgb(255, 255, 255); background
 
 const tall = `<!doctype html><html><body style="margin:0"><div style="height:20000px;background:linear-gradient(#fff,#000)">tall</div></body></html>`;
 
+/** A page whose heading and layout change with the width it renders at. */
+const responsive = `<!doctype html><title>Responsive</title>
+<style>
+  h1 { font-size: 40px }
+  .wide { display: block }
+  @media (max-width: 900px) { h1 { font-size: 28px } }
+  @media (max-width: 500px) { h1 { font-size: 20px } .wide { display: none } }
+</style>
+<h1>Title</h1><nav class="wide"><a href="/app/a">A</a></nav>`;
+
+/** A page whose script never yields once loaded. */
+const spinning = `<!doctype html><title>Spin</title>
+<script>addEventListener("load", () => setTimeout(() => { for (;;) {} }, 0));</script>`;
+
 async function site(): Promise<string> {
   const server: Server = createServer((request, response) => {
     const path = (request.url ?? "").split("?")[0] ?? "";
@@ -96,7 +110,15 @@ async function site(): Promise<string> {
     }
     response.writeHead(200, { "content-type": "text/html" });
     response.end(
-      path === "/app/tall" ? tall : path === "/app/styled" ? styled : secrets,
+      path === "/app/tall"
+        ? tall
+        : path === "/app/styled"
+          ? styled
+          : path === "/app/responsive"
+            ? responsive
+            : path === "/app/spin"
+              ? spinning
+              : secrets,
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -110,7 +132,9 @@ async function site(): Promise<string> {
   return `http://127.0.0.1:${String(port)}`;
 }
 
-async function setup() {
+async function setup(
+  browserOptions: ConstructorParameters<typeof PlaywrightBrowser>[0] = {},
+) {
   const directory = mkdtempSync(join(tmpdir(), "velltric-capture-"));
   closers.push(() => {
     rmSync(directory, {
@@ -136,7 +160,7 @@ async function setup() {
   };
   const manager = new SessionManager({
     ...scope,
-    browser: new PlaywrightBrowser(),
+    browser: new PlaywrightBrowser(browserOptions),
     sessionIdSource: new RandomUuidV7SessionIdSource(),
     clock: { now: () => Date.now() },
     artifactStore,
@@ -282,6 +306,114 @@ describe("blueprints of real captures", () => {
     expect(serialized).not.toContain("owner@example.com");
     expect(serialized).not.toContain("0123456789abcdef");
   });
+});
+
+describe("scans at responsive viewports", () => {
+  it("captures each viewport at its size, and each blueprint shows the page as it renders there", async () => {
+    const { manager, session, origin, bytesOf, database, project } =
+      await setup();
+
+    const scanned = await manager.scan(
+      session.id,
+      `${origin}/app/responsive`,
+      ["mobile", "tablet", "desktop"],
+      { beforeViewport: () => true, afterNavigation: () => true },
+    );
+    const captures = scanned.map((viewport) =>
+      "capture" in viewport ? viewport.capture : undefined,
+    );
+
+    expect(scanned.map((viewport) => viewport.viewport)).toStrictEqual([
+      "mobile",
+      "tablet",
+      "desktop",
+    ]);
+    expect(captures.map((capture) => capture?.snapshot.viewport)).toStrictEqual(
+      [
+        { width: 390, height: 844 },
+        { width: 768, height: 1024 },
+        { width: 1280, height: 800 },
+      ],
+    );
+    // The h1 sample follows the media queries.
+    expect(
+      captures.map(
+        (capture) =>
+          capture?.blueprint?.style.samples.find(
+            (sample) => sample.element === "h1",
+          )?.fontSize,
+      ),
+    ).toStrictEqual(["20px", "28px", "40px"]);
+    expect(
+      captures.map((capture) =>
+        capture?.snapshot.limitations.includes("device_not_emulated"),
+      ),
+    ).toStrictEqual([true, true, false]);
+    // Screenshots are as wide as their viewport.
+    const widths: number[] = [];
+    for (const capture of captures) {
+      const shot = capture?.evidence.find((item) => item.kind === "screenshot");
+      widths.push(
+        shot === undefined ? 0 : pngSize(await bytesOf(shot.id)).width,
+      );
+    }
+    expect(widths).toStrictEqual([390, 768, 1280]);
+    expect(
+      database.snapshots.findLatestBlueprint(project.id, {
+        width: 390,
+        height: 844,
+      })?.id,
+    ).toBe(captures[0]?.blueprint?.id);
+
+    // The session renders at desktop again.
+    await manager.navigate(session.id, `${origin}/app/responsive`);
+    const after = await manager.capture(session.id);
+    expect(after.snapshot.viewport).toStrictEqual({ width: 1280, height: 800 });
+  }, 60_000);
+});
+
+describe("scans at responsive viewports, with hostile pages", () => {
+  it("loads a URL with a fragment again at every viewport", async () => {
+    const { manager, session, origin } = await setup();
+
+    const scanned = await manager.scan(
+      session.id,
+      `${origin}/app/responsive#top`,
+      ["mobile", "desktop"],
+      { beforeViewport: () => true, afterNavigation: () => true },
+    );
+
+    // A navigation to the same URL with a fragment alone would not load the
+    // page again, and would answer no status.
+    expect(
+      scanned.map((viewport) =>
+        "navigation" in viewport ? viewport.navigation.status : undefined,
+      ),
+    ).toStrictEqual([200, 200]);
+  }, 60_000);
+
+  it("is not held by a page whose script never yields", async () => {
+    const { manager, session, origin } = await setup({
+      navigationTimeout: 3000,
+      resizeTimeout: 1000,
+    });
+    const started = Date.now();
+
+    const scanned = await manager.scan(
+      session.id,
+      `${origin}/app/spin`,
+      ["mobile", "desktop"],
+      // The spinning page is not captured: only leaving it is tested.
+      { beforeViewport: () => true, afterNavigation: () => false },
+    );
+
+    expect(scanned.map((viewport) => viewport.viewport)).toStrictEqual([
+      "mobile",
+      "desktop",
+    ]);
+    // Every step is bounded: clearing, resizing and navigating.
+    expect(Date.now() - started).toBeLessThan(30_000);
+  }, 60_000);
 });
 
 describe("capture with the Playwright browser", () => {

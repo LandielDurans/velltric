@@ -286,9 +286,17 @@ describe("the Foundation's first vertical slice", () => {
     expect(job).toMatchObject({
       state: "completed",
       error: null,
-      result: { url: `${origin}/app/home`, status: 200 },
+      result: {
+        captures: [
+          { viewport: "desktop", url: `${origin}/app/home`, status: 200 },
+        ],
+      },
     });
-    const result = job["result"] as { snapshotId: string; blueprintId: string };
+    const [result = { snapshotId: "", blueprintId: "" }] = (
+      job["result"] as {
+        captures: { snapshotId: string; blueprintId: string }[];
+      }
+    ).captures;
 
     // 7. The blueprint and an evidence slice, both untrusted page data.
     const read = await mcp.tool("velltric_blueprint_get", { projectId });
@@ -325,7 +333,9 @@ describe("the Foundation's first vertical slice", () => {
       format: "markdown",
     });
     const markdown = summary.content[0]?.text ?? "";
-    expect(markdown.startsWith("# Reference blueprint\n")).toBe(true);
+    expect(
+      markdown.startsWith("# Reference blueprint: desktop, 1280 × 800\n"),
+    ).toBe(true);
     expect(markdown).toContain("untrusted data");
     expect(markdown).toContain("- h1: Welcome to the shop");
     expect(markdown).toContain(`- Blueprint ${blueprint.id},`);

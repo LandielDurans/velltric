@@ -27,9 +27,10 @@ Wire contracts shared by the Velltric daemon and its clients, defined with Zod.
 | `evidenceKind`, `captureLimitation` | The kinds of evidence and the limitations of a snapshot                                                                                                         |
 | `captureBody`                       | Response of `POST /api/v1/sessions/:id/capture`: the snapshot with `blueprintId`, or `null`                                                                     |
 | `blueprintBody`                     | A reference blueprint, schema version 1; its texts are untrusted page data                                                                                      |
-| `blueprintQuery`                    | Query of `GET /api/v1/projects/:id/blueprint`: `{ snapshotId? }`                                                                                                |
-| `scanRequest`                       | Body of `POST /api/v1/scans`: `{ projectId, sessionId, url, profile? }`                                                                                         |
+| `blueprintQuery`                    | Query of `GET /api/v1/projects/:id/blueprint`: `{ snapshotId?, viewport? }`                                                                                     |
+| `scanRequest`                       | Body of `POST /api/v1/scans`: `{ projectId, sessionId, url, profile?, viewports? }`                                                                             |
 | `jobBody`                           | A job: `{ id, projectId, sessionId, kind, profile, state, stage, targetUrl, createdAt, startedAt, finishedAt, result, error, limitations }`; never page content |
+| `viewportName`                      | The viewports a scan can observe: `mobile`, `tablet`, `desktop`; a job result lists its `captures`, one per viewport                                            |
 | `jobListBody`                       | Response of `GET /api/v1/projects/:id/jobs`: `{ jobs }`                                                                                                         |
 | `eventsQuery`                       | Query of `GET /api/v1/events`: `{ projectId }`; each event's data is a `jobBody`                                                                                |
 | `jobState`, `jobErrorCode`          | The states of a job and the codes of a failed one                                                                                                               |

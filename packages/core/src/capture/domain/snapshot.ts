@@ -38,7 +38,8 @@ export type CaptureLimitation =
   | "frames_not_captured"
   | "shadow_roots_not_captured"
   | "canvas_not_captured"
-  | "blueprint_not_derived";
+  | "blueprint_not_derived"
+  | "device_not_emulated";
 
 export const captureLimitations: readonly CaptureLimitation[] = [
   "screenshot_clipped",
@@ -49,6 +50,7 @@ export const captureLimitations: readonly CaptureLimitation[] = [
   "shadow_roots_not_captured",
   "canvas_not_captured",
   "blueprint_not_derived",
+  "device_not_emulated",
 ];
 
 /** Rendering conditions, in CSS pixels. */
@@ -57,8 +59,38 @@ export interface Viewport {
   readonly height: number;
 }
 
-/** The viewport every session renders at. */
-export const desktopViewport: Viewport = { width: 1280, height: 800 };
+/** The viewports a scan can observe, by name. */
+export type ViewportName = "mobile" | "tablet" | "desktop";
+
+/** The named viewports, in the order a scan observes them. */
+export const viewportNames: readonly ViewportName[] = [
+  "mobile",
+  "tablet",
+  "desktop",
+];
+
+/**
+ * The size of each named viewport. Only the size is emulated: no mobile user
+ * agent, touch or device pixel ratio, so a snapshot at another viewport than
+ * `desktop` records `device_not_emulated`.
+ */
+export const namedViewports: Readonly<Record<ViewportName, Viewport>> = {
+  mobile: { width: 390, height: 844 },
+  tablet: { width: 768, height: 1024 },
+  desktop: { width: 1280, height: 800 },
+};
+
+/** The viewport a session renders at outside a scan. */
+export const desktopViewport: Viewport = namedViewports.desktop;
+
+/** The name of a viewport's size, or `undefined` for another size. */
+export function viewportName(viewport: Viewport): ViewportName | undefined {
+  return viewportNames.find(
+    (name) =>
+      namedViewports[name].width === viewport.width &&
+      namedViewports[name].height === viewport.height,
+  );
+}
 
 /** One observation of a page. */
 export interface Snapshot {

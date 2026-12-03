@@ -1,4 +1,8 @@
-import type { CaptureLimitation, SessionId } from "../../capture/index.js";
+import type {
+  CaptureLimitation,
+  SessionId,
+  ViewportName,
+} from "../../capture/index.js";
 import type { ProjectId } from "../../workspace/index.js";
 import type { JobId } from "./job-id.js";
 
@@ -92,16 +96,34 @@ export function recordedStatus(status: number | null): number | null {
     : null;
 }
 
+/**
+ * Why a scan is partial: a capture's evidence or blueprint is missing, a
+ * viewport failed, or cancellation stopped the viewports left.
+ */
+export type ScanLimitation =
+  | Extract<
+      CaptureLimitation,
+      | "screenshot_too_large"
+      | "dom_too_large"
+      | "css_too_large"
+      | "blueprint_not_derived"
+    >
+  | "viewport_failed"
+  | "viewport_cancelled";
+
 /** Limitations that make a scan partial. */
-export const partialScanLimitations: readonly CaptureLimitation[] = [
+export const partialScanLimitations: readonly ScanLimitation[] = [
   "screenshot_too_large",
   "dom_too_large",
   "css_too_large",
   "blueprint_not_derived",
+  "viewport_failed",
+  "viewport_cancelled",
 ];
 
-/** What a scan produced. */
-export interface ScanResult {
+/** What a scan produced at one viewport. */
+export interface ScanCapture {
+  readonly viewport: ViewportName;
   /** The final URL, without query string or fragment. */
   readonly url: string;
   /**
@@ -114,6 +136,12 @@ export interface ScanResult {
   readonly blockedOrigins: readonly string[];
   readonly snapshotId: string;
   readonly blueprintId: string | null;
+}
+
+/** What a scan produced: a capture for each viewport that stored one. */
+export interface ScanResult {
+  /** At least one, in the order the viewports ran. */
+  readonly captures: readonly ScanCapture[];
 }
 
 /**
@@ -141,7 +169,7 @@ export interface Job {
   /** Set when the job failed. */
   readonly error: JobErrorCode | null;
   /** Why a partial scan is partial. */
-  readonly limitations: readonly CaptureLimitation[];
+  readonly limitations: readonly ScanLimitation[];
 }
 
 // The allowed transitions; finished states have none.

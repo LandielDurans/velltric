@@ -93,6 +93,11 @@ export interface RawCapture {
 export interface BrowserSession {
   /** Loads `url` in the tab and waits for its `load` event, bounded in time. */
   navigate(url: string): Promise<NavigationOutcome>;
+  /**
+   * Sets the size the tab renders at, in CSS pixels; the device scale
+   * factor stays 1. The page loaded is not reloaded.
+   */
+  resize(viewport: Viewport): Promise<void>;
   /** Replaces the page with an empty one. */
   clear(): Promise<void>;
   /** The URL of the page loaded in the tab. */

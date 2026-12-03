@@ -9,11 +9,20 @@ import {
   DaemonNotRunningError,
   type LocalDaemonConnection,
 } from "@velltric/client/node";
-import type { JobBody } from "@velltric/contracts";
+import {
+  type JobBody,
+  viewportName,
+  type ViewportNameBody,
+} from "@velltric/contracts";
 import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
-import { Command, CommanderError } from "commander";
+import {
+  Command,
+  CommanderError,
+  InvalidArgumentError,
+  Option,
+} from "commander";
 
 import { exitCodes } from "./exit-codes.js";
 import { JobWatch } from "./job-watch.js";
@@ -95,6 +104,20 @@ async function waitForJob(
     }
   }
   return job;
+}
+
+/** One viewport name, as an option gives it; a usage error otherwise. */
+function parseViewport(value: string): ViewportNameBody {
+  const parsed = viewportName.safeParse(value.trim());
+  if (!parsed.success) {
+    throw new InvalidArgumentError(`Use ${viewportName.options.join(", ")}.`);
+  }
+  return parsed.data;
+}
+
+/** A comma-separated list of viewport names. */
+function parseViewports(value: string): ViewportNameBody[] {
+  return value.split(",").map(parseViewport);
 }
 
 /** A job that `scan --wait` followed ended without its result. */
@@ -672,6 +695,12 @@ export async function runCli(
       "--wait",
       "wait until the job ends, and exit with 5 unless it succeeded",
     )
+    .addOption(
+      new Option(
+        "--viewports <names>",
+        "comma-separated viewports to scan at, each with its own snapshot and blueprint: mobile, tablet, desktop (default desktop)",
+      ).argParser(parseViewports),
+    )
     .description(
       "scan a page as a job: navigate the session to the URL, then capture it",
     );
@@ -683,7 +712,11 @@ export async function runCli(
         options,
         [projectId = "", sessionId = "", url = ""],
       ) => {
-        const wait = scan.opts<{ wait?: boolean }>().wait === true;
+        const { wait: waitOption, viewports } = scan.opts<{
+          wait?: boolean;
+          viewports?: ViewportNameBody[];
+        }>();
+        const wait = waitOption === true;
         const unfinished = () => unfinishedStates.includes(job.state);
         // The stream opens before the scan starts, so no change is missed.
         const stream = new AbortController();
@@ -692,7 +725,12 @@ export async function runCli(
           const watch = wait
             ? await JobWatch.open(client, projectId, stream.signal)
             : undefined;
-          job = await client.scan({ projectId, sessionId, url });
+          job = await client.scan({
+            projectId,
+            sessionId,
+            url,
+            ...(viewports === undefined ? {} : { viewports }),
+          });
           if (wait) {
             job = await waitForJob(
               client,
@@ -784,6 +822,12 @@ export async function runCli(
       "--snapshot <snapshotId>",
       "read the blueprint of this snapshot instead of the newest one",
     )
+    .addOption(
+      new Option(
+        "--viewport <name>",
+        "read the newest blueprint taken at this viewport: mobile, tablet or desktop",
+      ).argParser(parseViewport),
+    )
     .option(
       "--markdown",
       "print it as Markdown, a readable summary, instead of JSON",
@@ -794,8 +838,9 @@ export async function runCli(
 
   blueprintGet.action(
     withDaemon(async ({ client }, options, [projectId = ""]) => {
-      const { snapshot, markdown } = blueprintGet.opts<{
+      const { snapshot, viewport, markdown } = blueprintGet.opts<{
         snapshot?: string;
+        viewport?: ViewportNameBody;
         markdown?: boolean;
       }>();
       if (markdown === true) {
@@ -806,12 +851,20 @@ export async function runCli(
         // terminal still gets control and direction characters escaped.
         output.out(
           terminalText(
-            await client.getProjectBlueprintMarkdown(projectId, snapshot),
+            await client.getProjectBlueprintMarkdown(
+              projectId,
+              snapshot,
+              viewport,
+            ),
           ).trimEnd(),
         );
         return;
       }
-      const blueprint = await client.getProjectBlueprint(projectId, snapshot);
+      const blueprint = await client.getProjectBlueprint(
+        projectId,
+        snapshot,
+        viewport,
+      );
       // JSON either way: the texts it holds are page data, escaped so the
       // terminal shows them as text.
       output.out(

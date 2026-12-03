@@ -32,6 +32,7 @@ import {
   blueprintMarkdown,
   blueprintLimits,
   blueprintSchemaVersion,
+  viewportNames,
   evidenceKinds,
   evidenceSizeLimits,
   jobLimits,
@@ -279,6 +280,7 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
             scanProfiles: [...scanProfiles],
             evidenceKinds: [...evidenceKinds],
             blueprintSchemaVersions: [blueprintSchemaVersion],
+            viewports: [...viewportNames],
             events: true,
           },
           limits: {
@@ -612,12 +614,13 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
         throw invalidRequest(parsed.error);
       }
 
-      const { projectId, sessionId, url, profile } = parsed.data;
+      const { projectId, sessionId, url, profile, viewports } = parsed.data;
       const job = await dependencies.scanJobs.submit({
         projectId: ProjectId.from(projectId),
         sessionId: SessionId.from(sessionId),
         url,
         ...(profile === undefined ? {} : { profile }),
+        ...(viewports === undefined ? {} : { viewports }),
       });
       return reply.code(202).send(toJobBody(job));
     });
@@ -663,7 +666,7 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
           throw invalidRequest(parsed.error);
         }
 
-        const { snapshotId } = parsed.data;
+        const { snapshotId, viewport } = parsed.data;
         return sendBlueprint(
           request.headers.accept,
           reply,
@@ -674,6 +677,7 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
             },
             projectId,
             snapshotId === undefined ? undefined : SnapshotId.from(snapshotId),
+            viewport,
           ),
         );
       },
@@ -850,7 +854,15 @@ function toJobBody(job: Job): JobBody {
     createdAt: job.createdAt,
     startedAt: job.startedAt,
     finishedAt: job.finishedAt,
-    result: job.result === null ? null : { ...job.result },
+    result:
+      job.result === null
+        ? null
+        : {
+            captures: job.result.captures.map((capture) => ({
+              ...capture,
+              blockedOrigins: [...capture.blockedOrigins],
+            })),
+          },
     error: job.error,
     limitations: [...job.limitations],
   });

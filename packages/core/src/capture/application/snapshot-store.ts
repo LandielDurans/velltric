@@ -2,7 +2,7 @@ import type { ProjectId } from "../../workspace/index.js";
 import type { Blueprint } from "../domain/blueprint.js";
 import type { BlueprintId } from "../domain/blueprint-id.js";
 import type { EvidenceId } from "../domain/evidence-id.js";
-import type { Evidence, Snapshot } from "../domain/snapshot.js";
+import type { Evidence, Snapshot, Viewport } from "../domain/snapshot.js";
 import type { SnapshotId } from "../domain/snapshot-id.js";
 
 /**
@@ -35,7 +35,14 @@ export interface SnapshotStore {
   findEvidence(id: EvidenceId): Evidence | undefined;
   findBlueprint(id: BlueprintId): Blueprint | undefined;
   findBlueprintOfSnapshot(snapshotId: SnapshotId): Blueprint | undefined;
-  findLatestBlueprint(projectId: ProjectId): Blueprint | undefined;
+  /**
+   * The blueprint of the project's newest snapshot that has one, taken at
+   * `viewport` when it is given.
+   */
+  findLatestBlueprint(
+    projectId: ProjectId,
+    viewport?: Viewport,
+  ): Blueprint | undefined;
   /**
    * Deletes a snapshot with its evidence records and blueprint, together or
    * not at all, and returns the digests its evidence referred to; `undefined`

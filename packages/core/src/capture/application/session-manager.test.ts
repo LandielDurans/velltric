@@ -37,6 +37,7 @@ import type {
 } from "./browser.js";
 import {
   BlueprintNotFoundError,
+  BrowserUnavailableError,
   CaptureNotInScopeError,
   NavigationBlockedError,
   NavigationFailedError,
@@ -50,6 +51,7 @@ import {
   getProjectBlueprint,
 } from "./evidence-queries.js";
 import {
+  type ScanSteps,
   SessionManager,
   type SessionManagerPorts,
   sessionIdleTimeout,
@@ -150,9 +152,11 @@ class FakeBrowser implements Browser {
   hold: Promise<void> | undefined;
   failOpen = false;
   /** What a capture collects; the URL defaults to the page last loaded. */
+  /** The size the tab renders at, as `resize` last set it. */
+  size = { width: 1280, height: 800 };
   raw: (url: string) => RawCapture = (url) => ({
     url,
-    viewport: { width: 1280, height: 800 },
+    viewport: { ...this.size },
     document: {
       kind: "document",
       children: [
@@ -206,6 +210,11 @@ class FakeBrowser implements Browser {
       },
       clear: () => {
         this.calls.push(`clear ${String(index)}`);
+        return Promise.resolve();
+      },
+      resize: (viewport) => {
+        this.size = { ...viewport };
+        this.calls.push(`resize ${String(index)} ${String(viewport.width)}`);
         return Promise.resolve();
       },
       revalidate: () => {
@@ -332,9 +341,18 @@ class Snapshots {
       (blueprint) => blueprint.provenance.snapshotId === snapshotId.value,
     );
   }
-  findLatestBlueprint(projectId: ProjectId): Blueprint | undefined {
+  findLatestBlueprint(
+    projectId: ProjectId,
+    viewport?: { width: number; height: number },
+  ): Blueprint | undefined {
     return this.blueprints
-      .filter((blueprint) => blueprint.projectId === projectId.value)
+      .filter(
+        (blueprint) =>
+          blueprint.projectId === projectId.value &&
+          (viewport === undefined ||
+            (blueprint.target.viewport.width === viewport.width &&
+              blueprint.target.viewport.height === viewport.height)),
+      )
       .at(-1);
   }
   listSnapshots(projectId: ProjectId, limit: number): readonly Snapshot[] {
@@ -1269,53 +1287,249 @@ describe("SessionManager scan", () => {
     return { ...context, session };
   }
 
+  /** Steps that capture every viewport, recording what they saw. */
+  function every(seen: string[] = []): ScanSteps {
+    return {
+      beforeViewport: (viewport) => {
+        seen.push(`before ${viewport}`);
+        return true;
+      },
+      afterNavigation: (viewport, navigation) => {
+        seen.push(`after ${viewport} ${navigation.url}`);
+        return true;
+      },
+    };
+  }
+
   it("navigates and captures in one turn: a call made meanwhile runs after both", async () => {
     const { manager, session, browser } = await loaded();
     let release: () => void = () => undefined;
     browser.hold = new Promise((resolve) => {
       release = resolve;
     });
-    const navigations: string[] = [];
+    const seen: string[] = [];
 
     const scanned = manager.scan(
       session.id,
       "https://app.example/one",
-      (navigation) => {
-        navigations.push(navigation.url);
-        return true;
-      },
+      ["desktop"],
+      every(seen),
     );
     const other = manager.navigate(session.id, "https://app.example/two");
     release();
-    const { navigation, capture } = await scanned;
+    const [desktop] = await scanned;
     await other;
 
-    expect(navigations).toStrictEqual(["https://app.example/one"]);
-    expect(navigation.url).toBe("https://app.example/one");
-    expect(capture?.snapshot.url).toBe("https://app.example/one");
+    expect(seen).toStrictEqual([
+      "before desktop",
+      "after desktop https://app.example/one",
+    ]);
+    expect(desktop).toMatchObject({
+      viewport: "desktop",
+      navigation: { url: "https://app.example/one" },
+      capture: { snapshot: { url: "https://app.example/one" } },
+    });
     expect(
       browser.calls.filter((call) => !call.startsWith("open")),
     ).toStrictEqual([
+      "clear 0",
+      "resize 0 1280",
       "navigate 0 start",
       "navigate 0 end",
       "capture 0",
+      "clear 0",
+      "resize 0 1280",
       "navigate 0 start",
       "navigate 0 end",
     ]);
   });
 
-  it("captures nothing when proceed declines", async () => {
-    const { manager, session, browser, snapshotStore } = await loaded();
+  it("observes each viewport at its size, then renders at desktop again", async () => {
+    const { manager, session, browser } = await loaded();
 
-    const { capture } = await manager.scan(
+    const scanned = await manager.scan(
       session.id,
       "https://app.example/one",
-      () => false,
+      ["mobile", "tablet", "desktop"],
+      every(),
     );
 
-    expect(capture).toBeUndefined();
+    expect(
+      browser.calls.filter((call) => call.startsWith("resize")),
+    ).toStrictEqual([
+      "resize 0 390",
+      "resize 0 768",
+      "resize 0 1280",
+      "resize 0 1280",
+    ]);
+    expect(
+      scanned.map((viewport) =>
+        "capture" in viewport
+          ? [
+              viewport.viewport,
+              viewport.capture?.snapshot.viewport,
+              viewport.capture?.snapshot.limitations.includes(
+                "device_not_emulated",
+              ),
+              viewport.capture?.blueprint?.coverage.viewports,
+            ]
+          : [],
+      ),
+    ).toStrictEqual([
+      [
+        "mobile",
+        { width: 390, height: 844 },
+        true,
+        [{ width: 390, height: 844 }],
+      ],
+      [
+        "tablet",
+        { width: 768, height: 1024 },
+        true,
+        [{ width: 768, height: 1024 }],
+      ],
+      [
+        "desktop",
+        { width: 1280, height: 800 },
+        false,
+        [{ width: 1280, height: 800 }],
+      ],
+    ]);
+    expect(
+      scanned.flatMap((viewport) =>
+        "capture" in viewport
+          ? (viewport.capture?.blueprint?.limitations ?? [])
+          : [],
+      ),
+    ).toContain("device_not_emulated");
+  });
+
+  it("reports a failed viewport and goes on with the next", async () => {
+    const { manager, session, browser } = await loaded();
+    browser.outcome = (url) =>
+      browser.size.width === 390
+        ? { kind: "failed", blockedRequests: 0 }
+        : {
+            kind: "loaded",
+            url,
+            status: 200,
+            redirects: [],
+            blockedRequests: 0,
+            blockedOrigins: [],
+          };
+
+    const [mobile, desktop] = await manager.scan(
+      session.id,
+      "https://app.example/one",
+      ["mobile", "desktop"],
+      every(),
+    );
+
+    expect(mobile).toMatchObject({ viewport: "mobile" });
+    expect(
+      mobile !== undefined && "error" in mobile && mobile.error,
+    ).toBeInstanceOf(NavigationFailedError);
+    expect(desktop).toMatchObject({
+      viewport: "desktop",
+      capture: { snapshot: { viewport: { width: 1280, height: 800 } } },
+    });
+  });
+
+  it("stops before a viewport, or leaves it uncaptured, as the steps decide", async () => {
+    const { manager, session, browser, snapshotStore } = await loaded();
+
+    const declined = await manager.scan(
+      session.id,
+      "https://app.example/one",
+      ["mobile", "desktop"],
+      {
+        beforeViewport: (viewport) => viewport === "mobile",
+        afterNavigation: () => false,
+      },
+    );
+
+    expect(declined).toStrictEqual([
+      expect.objectContaining({ viewport: "mobile", capture: undefined }),
+    ]);
     expect(browser.calls).not.toContain("capture 0");
     expect(snapshotStore.snapshots).toHaveLength(0);
+    expect(browser.calls.at(-1)).toBe("resize 0 1280");
+  });
+
+  it("stops at a viewport whose browser is gone, keeping the captures before it, and still resizes back", async () => {
+    const { manager, session, browser } = await loaded();
+    browser.outcome = (url) => {
+      if (browser.size.width === 768) {
+        throw new BrowserUnavailableError("gone");
+      }
+      return {
+        kind: "loaded",
+        url,
+        status: 200,
+        redirects: [],
+        blockedRequests: 0,
+        blockedOrigins: [],
+      };
+    };
+
+    const scanned = await manager.scan(
+      session.id,
+      "https://app.example/one",
+      ["mobile", "tablet", "desktop"],
+      every(),
+    );
+
+    expect(scanned.map((viewport) => viewport.viewport)).toStrictEqual([
+      "mobile",
+      "tablet",
+    ]);
+    expect(scanned[0]).toMatchObject({ capture: { snapshot: {} } });
+    expect(
+      scanned[1] !== undefined && "error" in scanned[1] && scanned[1].error,
+    ).toBeInstanceOf(BrowserUnavailableError);
+    expect(
+      browser.calls.filter(
+        (call) => call.startsWith("resize") || call.startsWith("clear"),
+      ),
+    ).toStrictEqual([
+      "clear 0",
+      "resize 0 390",
+      "clear 0",
+      "resize 0 768",
+      "clear 0",
+      "resize 0 1280",
+    ]);
+  });
+
+  it("stops before the next viewport once the session is closed", async () => {
+    const { manager, session, browser } = await loaded();
+    let closing: Promise<void> | undefined;
+
+    const scanned = await manager.scan(
+      session.id,
+      "https://app.example/one",
+      ["mobile", "desktop"],
+      {
+        beforeViewport: () => true,
+        afterNavigation: () => {
+          closing ??= manager.close(session.id);
+          return true;
+        },
+      },
+    );
+    await closing;
+
+    expect(scanned.map((viewport) => viewport.viewport)).toStrictEqual([
+      "mobile",
+      "desktop",
+    ]);
+    expect(
+      scanned[1] !== undefined && "error" in scanned[1] && scanned[1].error,
+    ).toBeInstanceOf(SessionNotFoundError);
+    expect(browser.calls.filter((call) => call === "capture 0")).toHaveLength(
+      1,
+    );
+    expect(browser.calls.at(-1)).toBe("close 0");
   });
 });
 
@@ -1400,6 +1614,45 @@ describe("blueprint queries", () => {
     expect(
       getBlueprint(ports, BlueprintId.from(first.blueprint?.id ?? "")),
     ).toBe(first.blueprint);
+  });
+
+  it("reads the newest blueprint at a viewport, and none of a snapshot at another", async () => {
+    const context = setup(publicDns);
+    context.grants.add(projectA, "https://app.example", "/");
+    const session = await context.manager.open(a);
+    const scanned = await context.manager.scan(
+      session.id,
+      "https://app.example/one",
+      ["mobile", "desktop"],
+      {
+        beforeViewport: () => true,
+        afterNavigation: () => true,
+      },
+    );
+    const ports = {
+      projectStore: projects,
+      snapshotStore: context.snapshotStore,
+    };
+    const [mobile, desktop] = scanned.map((viewport) =>
+      "capture" in viewport ? viewport.capture : undefined,
+    );
+
+    expect(getProjectBlueprint(ports, a, undefined, "mobile")).toBe(
+      mobile?.blueprint,
+    );
+    expect(getProjectBlueprint(ports, a, undefined, "desktop")).toBe(
+      desktop?.blueprint,
+    );
+    expect(getProjectBlueprint(ports, a)).toBe(desktop?.blueprint);
+    expect(() => getProjectBlueprint(ports, a, undefined, "tablet")).toThrow(
+      BlueprintNotFoundError,
+    );
+    expect(getProjectBlueprint(ports, a, mobile?.snapshot.id, "mobile")).toBe(
+      mobile?.blueprint,
+    );
+    expect(() =>
+      getProjectBlueprint(ports, a, mobile?.snapshot.id, "desktop"),
+    ).toThrow(BlueprintNotFoundError);
   });
 
   it("refuses a snapshot of another project and reports what is missing", async () => {

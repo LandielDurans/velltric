@@ -9,9 +9,12 @@ import {
   NavigationBlockedError,
   NavigationFailedError,
   type NavigationResult,
+  type ScanSteps,
   SessionId,
   SessionNotFoundError,
   SnapshotId,
+  type ViewportName,
+  type ViewportScan,
 } from "../../capture/index.js";
 import {
   Project,
@@ -34,6 +37,7 @@ import {
   JobNotFoundError,
   JobQueueFullError,
   UnsupportedProfileError,
+  UnsupportedViewportError,
 } from "./job-errors.js";
 import type { JobStore } from "./job-store.js";
 import { jobLimits, ScanJobs, type ScanSessions } from "./scan-jobs.js";
@@ -132,23 +136,49 @@ class Sessions implements ScanSessions {
       : [];
   }
 
-  /** Navigates, asks `proceed`, then captures, each step answered by the test. */
+  readonly viewports: ViewportName[][] = [];
+
+  /**
+   * As the session manager does: for each viewport, asks `steps`, then
+   * navigates and captures, each step answered by the test. A step that
+   * fails is reported for its viewport, except a lost session or browser.
+   */
   async scan(
     sessionId: SessionId,
     url: string,
-    proceed: (navigation: NavigationResult) => boolean,
-  ) {
-    this.calls.push(`navigate ${sessionId.value.slice(-1)} ${url}`);
-    const navigated = deferred<NavigationResult>();
-    this.navigations.push(navigated);
-    const navigation = await navigated.promise;
-    if (!proceed(navigation)) {
-      return { navigation, capture: undefined };
+    viewports: readonly ViewportName[],
+    steps: ScanSteps,
+  ): Promise<readonly ViewportScan[]> {
+    this.viewports.push([...viewports]);
+    const scanned: ViewportScan[] = [];
+    for (const viewport of viewports) {
+      if (!steps.beforeViewport(viewport)) {
+        break;
+      }
+      try {
+        this.calls.push(`navigate ${sessionId.value.slice(-1)} ${url}`);
+        const navigated = deferred<NavigationResult>();
+        this.navigations.push(navigated);
+        const navigation = await navigated.promise;
+        if (!steps.afterNavigation(viewport, navigation)) {
+          scanned.push({ viewport, navigation, capture: undefined });
+          continue;
+        }
+        this.calls.push(`capture ${sessionId.value.slice(-1)}`);
+        const captured = deferred<CaptureResult>();
+        this.captures.push(captured);
+        scanned.push({ viewport, navigation, capture: await captured.promise });
+      } catch (error) {
+        scanned.push({ viewport, error });
+        if (
+          error instanceof SessionNotFoundError ||
+          error instanceof BrowserUnavailableError
+        ) {
+          break;
+        }
+      }
     }
-    this.calls.push(`capture ${sessionId.value.slice(-1)}`);
-    const captured = deferred<CaptureResult>();
-    this.captures.push(captured);
-    return { navigation, capture: await captured.promise };
+    return scanned;
   }
 }
 
@@ -286,6 +316,220 @@ async function failure(action: () => unknown): Promise<unknown> {
   throw new Error("Expected a failure.");
 }
 
+/** The capture of one viewport, with its own snapshot identifier. */
+function capturedAt(
+  number: number,
+  limitations: CaptureLimitation[] = [],
+): CaptureResult {
+  const base = captured(limitations);
+  return {
+    ...base,
+    snapshot: {
+      ...base.snapshot,
+      id: SnapshotId.from(
+        `01890000-0000-7000-a000-${String(number).padStart(12, "0")}`,
+      ),
+    },
+  };
+}
+
+describe("ScanJobs viewports", () => {
+  const several = (viewports: readonly string[]) => {
+    const context = setup();
+    const submit = () =>
+      context.jobs.submit({
+        projectId: projectA,
+        sessionId: session(1),
+        url: "https://app.example/app/home",
+        viewports,
+      });
+    return { ...context, submit };
+  };
+
+  it.each([
+    ["none", []],
+    ["an unknown name", ["watch"]],
+    ["an unknown name beside a known one", ["mobile", "watch"]],
+    ["a repeated name", ["mobile", "mobile"]],
+    ["more than the names", ["mobile", "tablet", "desktop", "mobile"]],
+  ])("refuses %s, queueing nothing", async (_description, viewports) => {
+    const { submit, jobStore } = several(viewports);
+
+    expect(await failure(submit)).toBeInstanceOf(UnsupportedViewportError);
+    expect(jobStore.saved).toHaveLength(0);
+  });
+
+  it("scans the viewports smallest first, within a limit for each, and records a capture for each", async () => {
+    const { submit, sessions, jobs, jobStore, timers } = several([
+      "desktop",
+      "mobile",
+      "tablet",
+    ]);
+    const job = await submit();
+    for (const number of [1, 2, 3]) {
+      await settle();
+      sessions.navigations[number - 1]?.resolve(loaded);
+      await settle();
+      sessions.captures[number - 1]?.resolve(
+        capturedAt(number, number < 3 ? ["frames_not_captured"] : []),
+      );
+    }
+    await settle();
+
+    expect(sessions.viewports).toStrictEqual([["mobile", "tablet", "desktop"]]);
+    expect(timers.started.map((timer) => timer.milliseconds)).toStrictEqual([
+      3 * jobLimits.duration,
+    ]);
+    expect(jobStore.states(job.id)).toStrictEqual([
+      "queued",
+      "running/navigating",
+      "running/capturing",
+      "running/navigating",
+      "running/capturing",
+      "running/navigating",
+      "running/capturing",
+      "completed/capturing",
+    ]);
+    const done = jobs.get(job.id);
+    expect(done.state).toBe("completed");
+    expect(done.limitations).toStrictEqual([]);
+    expect(
+      done.result?.captures.map((capture) => [
+        capture.viewport,
+        capture.snapshotId.slice(-1),
+      ]),
+    ).toStrictEqual([
+      ["mobile", "1"],
+      ["tablet", "2"],
+      ["desktop", "3"],
+    ]);
+  });
+
+  it("ends partial when one viewport fails and another is captured", async () => {
+    const { submit, sessions, jobs } = several(["mobile", "desktop"]);
+    const job = await submit();
+    await settle();
+    sessions.navigations[0]?.reject(new NavigationFailedError());
+    await settle();
+    sessions.navigations[1]?.resolve(loaded);
+    await settle();
+    sessions.captures[0]?.resolve(capturedAt(2, ["dom_too_large"]));
+    await settle();
+
+    expect(jobs.get(job.id)).toMatchObject({
+      state: "partial",
+      error: null,
+      limitations: ["dom_too_large", "viewport_failed"],
+      result: { captures: [{ viewport: "desktop" }] },
+    });
+  });
+
+  it("fails with the first viewport's error when none is captured", async () => {
+    const { submit, sessions, jobs } = several(["mobile", "desktop"]);
+    const job = await submit();
+    await settle();
+    sessions.navigations[0]?.reject(
+      new NavigationBlockedError("no_matching_grant"),
+    );
+    await settle();
+    sessions.navigations[1]?.reject(new NavigationFailedError());
+    await settle();
+
+    expect(jobs.get(job.id)).toMatchObject({
+      state: "failed",
+      error: "navigation_blocked",
+      result: null,
+    });
+  });
+
+  it("fails a viewport whose final URL is too long, and goes on", async () => {
+    const { submit, sessions, jobs } = several(["mobile", "desktop"]);
+    const job = await submit();
+    await settle();
+    sessions.navigations[0]?.resolve({
+      ...loaded,
+      url: `https://app.example/${"a".repeat(2100)}`,
+    });
+    await settle();
+    sessions.navigations[1]?.resolve(loaded);
+    await settle();
+    sessions.captures[0]?.resolve(capturedAt(2));
+    await settle();
+
+    expect(jobs.get(job.id)).toMatchObject({
+      state: "partial",
+      limitations: ["viewport_failed"],
+      result: { captures: [{ viewport: "desktop" }] },
+    });
+  });
+
+  it("stops before the next viewport when cancelled, keeping what was captured", async () => {
+    const { submit, sessions, jobs } = several(["mobile", "tablet", "desktop"]);
+    const job = await submit();
+    await settle();
+    sessions.navigations[0]?.resolve(loaded);
+    await settle();
+    jobs.cancel(job.id);
+    sessions.captures[0]?.resolve(capturedAt(1));
+    await settle();
+
+    expect(sessions.navigations).toHaveLength(1);
+    expect(jobs.get(job.id)).toMatchObject({
+      state: "partial",
+      limitations: ["viewport_cancelled"],
+      result: { captures: [{ viewport: "mobile" }] },
+    });
+  });
+
+  it("is cancelled when cancellation comes before any capture", async () => {
+    const { submit, sessions, jobs } = several(["mobile", "desktop"]);
+    const job = await submit();
+    await settle();
+    jobs.cancel(job.id);
+    sessions.navigations[0]?.resolve(loaded);
+    await settle();
+
+    expect(sessions.captures).toHaveLength(0);
+    expect(jobs.get(job.id)).toMatchObject({
+      state: "cancelled",
+      result: null,
+    });
+  });
+
+  it("keeps the captures stored before the browser was gone", async () => {
+    const { submit, sessions, jobs } = several(["mobile", "tablet", "desktop"]);
+    const job = await submit();
+    await settle();
+    sessions.navigations[0]?.resolve(loaded);
+    await settle();
+    sessions.captures[0]?.resolve(capturedAt(1));
+    await settle();
+    sessions.navigations[1]?.reject(new BrowserUnavailableError("gone"));
+    await settle();
+
+    expect(sessions.navigations).toHaveLength(2);
+    expect(jobs.get(job.id)).toMatchObject({
+      state: "partial",
+      limitations: ["viewport_failed"],
+      result: { captures: [{ viewport: "mobile" }] },
+    });
+  });
+
+  it("fails the whole job when the browser is gone", async () => {
+    const { submit, sessions, jobs } = several(["mobile", "desktop"]);
+    const job = await submit();
+    await settle();
+    sessions.navigations[0]?.reject(new BrowserUnavailableError("gone"));
+    await settle();
+
+    expect(sessions.navigations).toHaveLength(1);
+    expect(jobs.get(job.id)).toMatchObject({
+      state: "failed",
+      error: "browser_unavailable",
+    });
+  });
+});
+
 describe("ScanJobs submission", () => {
   it("queues a scan, navigates with the full URL, then captures, recording every state", async () => {
     const { submit, sessions, jobStore, jobs } = await Promise.resolve(setup());
@@ -320,14 +564,21 @@ describe("ScanJobs submission", () => {
       error: null,
       limitations: [],
       result: {
-        url: "https://app.example/app/home",
-        status: 200,
-        blockedRequests: 2,
-        blockedOrigins: ["https://fonts.example"],
-        snapshotId: "01890000-0000-7000-a000-000000000001",
-        blueprintId: "01890000-0000-7000-a000-000000000009",
+        captures: [
+          {
+            viewport: "desktop",
+            url: "https://app.example/app/home",
+            status: 200,
+            blockedRequests: 2,
+            blockedOrigins: ["https://fonts.example"],
+            snapshotId: "01890000-0000-7000-a000-000000000001",
+            blueprintId: "01890000-0000-7000-a000-000000000009",
+          },
+        ],
       },
     });
+    // Without viewports, a scan observes the desktop one.
+    expect(sessions.viewports).toStrictEqual([["desktop"]]);
     expect(jobs.get(job.id).startedAt).not.toBeNull();
     expect(jobs.get(job.id).finishedAt).not.toBeNull();
     expect(JSON.stringify(jobStore.saved)).not.toContain("token");
@@ -352,9 +603,13 @@ describe("ScanJobs submission", () => {
         state: "partial",
         limitations: reasons,
         result: {
-          blueprintId: blueprint
-            ? "01890000-0000-7000-a000-000000000009"
-            : null,
+          captures: [
+            {
+              blueprintId: blueprint
+                ? "01890000-0000-7000-a000-000000000009"
+                : null,
+            },
+          ],
         },
       });
     },
@@ -473,7 +728,7 @@ describe("ScanJobs submission", () => {
     sessions.captures[0]?.resolve(captured());
     await settle();
 
-    expect(jobs.get(job.id).result?.status).toBeNull();
+    expect(jobs.get(job.id).result?.captures[0]?.status).toBeNull();
   });
 
   it("fails without capturing when the final URL is too long to record", async () => {
@@ -653,7 +908,9 @@ describe("ScanJobs cancellation", () => {
 
     expect(jobs.get(job.id)).toMatchObject({
       state: "completed",
-      result: { snapshotId: "01890000-0000-7000-a000-000000000001" },
+      result: {
+        captures: [{ snapshotId: "01890000-0000-7000-a000-000000000001" }],
+      },
     });
   });
 

@@ -183,6 +183,35 @@ describe("SqliteSnapshotStore", () => {
     expect(store.findBlueprintOfSnapshot(snapshot(4).id)).toBeUndefined();
   });
 
+  it("finds the newest blueprint at a viewport", () => {
+    const store = setup().snapshots;
+    const mobile = { ...snapshot(1), viewport: { width: 390, height: 844 } };
+    const desktop = snapshot(2);
+    const newerMobileWithout = {
+      ...snapshot(3),
+      viewport: { width: 390, height: 844 },
+    };
+    store.addSnapshot(mobile, [], blueprint(mobile, 1));
+    store.addSnapshot(desktop, [], blueprint(desktop, 2));
+    store.addSnapshot(newerMobileWithout, []);
+    const project = ProjectId.from(projectA);
+
+    expect(
+      store.findLatestBlueprint(project, { width: 390, height: 844 })?.id,
+    ).toBe(id(2001));
+    expect(
+      store.findLatestBlueprint(project, { width: 1280, height: 800 })?.id,
+    ).toBe(id(2002));
+    expect(
+      store.findLatestBlueprint(project, { width: 768, height: 1024 }),
+    ).toBeUndefined();
+    // Width and height both count.
+    expect(
+      store.findLatestBlueprint(project, { width: 390, height: 800 }),
+    ).toBeUndefined();
+    expect(store.findLatestBlueprint(project)?.id).toBe(id(2002));
+  });
+
   it("refuses a blueprint of another snapshot or project, or larger than its limit", () => {
     const store = setup().snapshots;
     const first = snapshot(1);

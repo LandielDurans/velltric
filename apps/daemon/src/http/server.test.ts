@@ -194,8 +194,17 @@ const scriptedBrowser: Browser = {
       );
     }
     let current = "about:blank";
+    let size = { width: 1280, height: 800 };
     return Promise.resolve({
-      capture: () => browserScript.capture(current),
+      capture: async () => ({
+        ...(await browserScript.capture(current)),
+        viewport: size,
+      }),
+      resize: (viewport) => {
+        size = { ...viewport };
+        browserScript.calls.push(`resize ${String(viewport.width)}`);
+        return Promise.resolve();
+      },
       url: () => current,
       navigate: (url) => {
         current = url;
@@ -388,6 +397,7 @@ describe("service status", () => {
         scanProfiles: ["basic"],
         evidenceKinds: ["screenshot", "dom", "css"],
         blueprintSchemaVersions: [1],
+        viewports: ["mobile", "tablet", "desktop"],
         events: true,
       },
       limits: {
@@ -1818,7 +1828,14 @@ describe("captures and evidence", () => {
   interface JobJson {
     id: string;
     state: string;
-    result: { snapshotId: string; blueprintId: string | null } | null;
+    limitations: string[];
+    result: {
+      captures: {
+        viewport: string;
+        snapshotId: string;
+        blueprintId: string | null;
+      }[];
+    } | null;
   }
 
   /** Reads a job until it has finished, a few seconds at most. */
@@ -1861,7 +1878,7 @@ describe("captures and evidence", () => {
       headers: authorized,
     });
     const snapshot = await server.inject({
-      url: `/api/v1/snapshots/${done.result?.snapshotId ?? ""}`,
+      url: `/api/v1/snapshots/${done.result?.captures[0]?.snapshotId ?? ""}`,
       headers: authorized,
     });
 
@@ -1880,16 +1897,76 @@ describe("captures and evidence", () => {
       error: null,
       limitations: [],
       result: {
-        url: "https://app.example/app/next",
-        status: 200,
-        blockedRequests: 1,
-        blockedOrigins: ["https://fonts.example"],
-        blueprintId: expect.stringMatching(/^[0-9a-f-]{36}$/) as unknown,
+        captures: [
+          {
+            viewport: "desktop",
+            url: "https://app.example/app/next",
+            status: 200,
+            blockedRequests: 1,
+            blockedOrigins: ["https://fonts.example"],
+            blueprintId: expect.stringMatching(/^[0-9a-f-]{36}$/) as unknown,
+          },
+        ],
       },
     });
     expect(listed.json()).toStrictEqual({ jobs: [done] });
     expect(snapshot.statusCode).toBe(200);
     expect(submitted.body + listed.body).not.toContain("secret");
+  });
+
+  it("scans at the viewports asked, smallest first, and reads a blueprint by viewport", async () => {
+    const { server, projectId, sessionId } = await opened();
+    const scan = (viewports: unknown) =>
+      server.inject({
+        method: "POST",
+        url: "/api/v1/scans",
+        headers: authorized,
+        payload: {
+          projectId,
+          sessionId,
+          url: "https://app.example/app",
+          viewports,
+        },
+      });
+
+    const repeated = await scan(["mobile", "mobile"]);
+    const unknown = await scan(["watch"]);
+    const job = (await scan(["desktop", "mobile"])).json<JobJson>();
+    const done = await finished(server, job.id);
+    const blueprintAt = (viewport: string) =>
+      server.inject({
+        url: `/api/v1/projects/${projectId}/blueprint?viewport=${viewport}`,
+        headers: authorized,
+      });
+    const [mobile, desktop, tablet, odd] = await Promise.all([
+      blueprintAt("mobile"),
+      blueprintAt("desktop"),
+      blueprintAt("tablet"),
+      blueprintAt("watch"),
+    ]);
+
+    expect(errorOf(repeated.body)).toMatchObject({
+      code: "unsupported_viewport",
+    });
+    expect(repeated.statusCode).toBe(400);
+    expect(unknown.statusCode).toBe(400);
+    expect(done.state).toBe("completed");
+    expect(
+      done.result?.captures.map((capture) => capture.viewport),
+    ).toStrictEqual(["mobile", "desktop"]);
+    expect(
+      browserScript.calls.filter((call) => call.startsWith("resize")),
+    ).toStrictEqual(["resize 390", "resize 1280", "resize 1280"]);
+    expect(mobile.json()).toMatchObject({
+      id: done.result?.captures[0]?.blueprintId,
+      target: { viewport: { width: 390, height: 844 } },
+      limitations: expect.arrayContaining(["device_not_emulated"]) as unknown,
+    });
+    expect(desktop.json<{ id: string }>().id).toBe(
+      done.result?.captures[1]?.blueprintId,
+    );
+    expect(tablet.statusCode).toBe(404);
+    expect(odd.statusCode).toBe(400);
   });
 
   it("cancels a running job and refuses to cancel a finished one", async () => {
@@ -2317,7 +2394,7 @@ describe("captures and evidence", () => {
       "accept",
       "accept",
     ]);
-    expect(markdown.body.startsWith("# Reference blueprint\n")).toBe(true);
+    expect(markdown.body.startsWith("# Reference blueprint: ")).toBe(true);
     expect(markdown.body).toContain("untrusted data");
     expect(latest.body).toBe(markdown.body);
     expect(json.json()).toMatchObject({ id: captured.blueprintId });

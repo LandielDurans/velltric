@@ -1,4 +1,12 @@
 import type { Blueprint, UsageCount } from "./blueprint.js";
+import { type Viewport, viewportName } from "./snapshot.js";
+
+/** A viewport as the title names it: its name, when it has one, and size. */
+function viewportTitle(viewport: Viewport): string {
+  const size = `${String(viewport.width)} × ${String(viewport.height)}`;
+  const name = viewportName(viewport);
+  return name === undefined ? size : `${name}, ${size}`;
+}
 
 /** U+200B: breaks what GitHub-flavored Markdown would turn into a link. */
 const zeroWidthSpace = String.fromCharCode(0x200b);
@@ -89,7 +97,7 @@ export function blueprintMarkdown(blueprint: Blueprint): string {
     .map(([name, count]) => `${name} ${String(count)}`);
 
   const lines = [
-    "# Reference blueprint",
+    `# Reference blueprint: ${viewportTitle(target.viewport)}`,
     "",
     notice,
     "",
