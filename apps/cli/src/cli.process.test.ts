@@ -245,8 +245,12 @@ describe("velltric command against a real daemon", () => {
     const statusJson = await run("--json", "status");
     expect(JSON.parse(statusJson.stdout)).toMatchObject({
       status: "ok",
-      schemaVersion: 6,
-      capabilities: { scanProfiles: ["basic"], events: true },
+      schemaVersion: 7,
+      capabilities: {
+        scanProfiles: ["quick", "deep", "custom"],
+        profileViewports: { quick: ["desktop"] },
+        events: true,
+      },
     });
 
     const created = await run("project", "create", "Checkout");
@@ -528,7 +532,7 @@ describe("velltric command against a real daemon", () => {
         "scan",
         "--wait",
         "--viewports",
-        "desktop,mobile",
+        "1440x900,mobile",
         projectId,
         sessionId,
         `${origin}/app/home?scan=secret`,
@@ -537,6 +541,8 @@ describe("velltric command against a real daemon", () => {
       expect(scanned.code).toBe(0);
       const job = JSON.parse(scanned.stdout) as {
         id: string;
+        profile: string;
+        viewports: string[];
         state: string;
         targetUrl: string;
         result: {
@@ -549,10 +555,12 @@ describe("velltric command against a real daemon", () => {
         };
       };
       expect(job).toMatchObject({
+        profile: "custom",
+        viewports: ["mobile", "1440x900"],
         state: "completed",
         targetUrl: `${origin}/app/home`,
       });
-      // One capture for each viewport, smallest first; the refused
+      // One capture for each viewport, narrowest first; the refused
       // /outside.png by its origin only.
       expect(
         job.result.captures.map((capture) => [
@@ -561,7 +569,7 @@ describe("velltric command against a real daemon", () => {
         ]),
       ).toStrictEqual([
         ["mobile", [origin]],
-        ["desktop", [origin]],
+        ["1440x900", [origin]],
       ]);
       const mobileBlueprint = await velltric(
         dataDirectory,
@@ -575,6 +583,30 @@ describe("velltric command against a real daemon", () => {
       expect(mobileBlueprint.stdout).toContain(
         "# Reference blueprint: mobile, 390 × 844",
       );
+      const wideBlueprint = await velltric(
+        dataDirectory,
+        "--json",
+        "blueprint",
+        "get",
+        projectId,
+        "--viewport",
+        "1440x900",
+      );
+      expect(wideBlueprint.code).toBe(0);
+      expect(JSON.parse(wideBlueprint.stdout)).toMatchObject({
+        id: job.result.captures[1]?.blueprintId,
+        target: { viewport: { width: 1440, height: 900 } },
+      });
+      const tooWide = await velltric(
+        dataDirectory,
+        "blueprint",
+        "get",
+        projectId,
+        "--viewport",
+        "3841x900",
+      );
+      expect(tooWide.code).not.toBe(0);
+      expect(tooWide.stderr).toContain("unsupported_viewport");
       const scannedSnapshot = await velltric(
         dataDirectory,
         "--json",

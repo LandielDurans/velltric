@@ -394,7 +394,11 @@ describe("service status", () => {
       version: "0.0.0-test",
       schemaVersion: 6,
       capabilities: {
-        scanProfiles: ["basic"],
+        scanProfiles: ["quick", "deep", "custom"],
+        profileViewports: {
+          quick: ["desktop"],
+          deep: ["mobile", "tablet", "desktop"],
+        },
         evidenceKinds: ["screenshot", "dom", "css"],
         blueprintSchemaVersions: [1],
         viewports: ["mobile", "tablet", "desktop"],
@@ -406,6 +410,13 @@ describe("service status", () => {
         runningJobs: 2,
         waitingJobs: 20,
         jobSeconds: 120,
+        viewportsPerScan: 3,
+        customViewport: {
+          minWidth: 320,
+          maxWidth: 3840,
+          minHeight: 320,
+          maxHeight: 2160,
+        },
         screenshotBytes: 20 * 1024 * 1024,
         domBytes: 10 * 1024 * 1024,
         cssBytes: 10 * 1024 * 1024,
@@ -1887,7 +1898,8 @@ describe("captures and evidence", () => {
       projectId,
       sessionId,
       kind: "scan",
-      profile: "basic",
+      profile: "quick",
+      viewports: ["desktop"],
       state: "queued",
       targetUrl: "https://app.example/app/next",
     });
@@ -1914,7 +1926,7 @@ describe("captures and evidence", () => {
     expect(submitted.body + listed.body).not.toContain("secret");
   });
 
-  it("scans at the viewports asked, smallest first, and reads a blueprint by viewport", async () => {
+  it("scans at the viewports asked, narrowest first, and reads a blueprint by viewport", async () => {
     const { server, projectId, sessionId } = await opened();
     const scan = (viewports: unknown) =>
       server.inject({
@@ -1931,42 +1943,86 @@ describe("captures and evidence", () => {
 
     const repeated = await scan(["mobile", "mobile"]);
     const unknown = await scan(["watch"]);
-    const job = (await scan(["desktop", "mobile"])).json<JobJson>();
+    const tooLarge = await scan(["3841x900"]);
+    const job = (await scan(["1440x900", "mobile"])).json<JobJson>();
     const done = await finished(server, job.id);
     const blueprintAt = (viewport: string) =>
       server.inject({
         url: `/api/v1/projects/${projectId}/blueprint?viewport=${viewport}`,
         headers: authorized,
       });
-    const [mobile, desktop, tablet, odd] = await Promise.all([
+    const [mobile, wide, desktop, odd] = await Promise.all([
       blueprintAt("mobile"),
+      blueprintAt("1440x900"),
       blueprintAt("desktop"),
-      blueprintAt("tablet"),
       blueprintAt("watch"),
     ]);
 
-    expect(errorOf(repeated.body)).toMatchObject({
-      code: "unsupported_viewport",
+    expect(
+      [repeated, unknown, tooLarge].map((response) => [
+        response.statusCode,
+        errorOf(response.body).code,
+      ]),
+    ).toStrictEqual([
+      [400, "unsupported_viewport"],
+      [400, "unsupported_viewport"],
+      [400, "unsupported_viewport"],
+    ]);
+    expect(job).toMatchObject({
+      profile: "custom",
+      viewports: ["mobile", "1440x900"],
     });
-    expect(repeated.statusCode).toBe(400);
-    expect(unknown.statusCode).toBe(400);
     expect(done.state).toBe("completed");
     expect(
       done.result?.captures.map((capture) => capture.viewport),
-    ).toStrictEqual(["mobile", "desktop"]);
+    ).toStrictEqual(["mobile", "1440x900"]);
     expect(
       browserScript.calls.filter((call) => call.startsWith("resize")),
-    ).toStrictEqual(["resize 390", "resize 1280", "resize 1280"]);
+    ).toStrictEqual(["resize 390", "resize 1440", "resize 1280"]);
     expect(mobile.json()).toMatchObject({
       id: done.result?.captures[0]?.blueprintId,
       target: { viewport: { width: 390, height: 844 } },
       limitations: expect.arrayContaining(["device_not_emulated"]) as unknown,
     });
-    expect(desktop.json<{ id: string }>().id).toBe(
-      done.result?.captures[1]?.blueprintId,
+    expect(wide.json()).toMatchObject({
+      id: done.result?.captures[1]?.blueprintId,
+      target: { viewport: { width: 1440, height: 900 } },
+    });
+    expect(wide.json<{ limitations: string[] }>().limitations).not.toContain(
+      "device_not_emulated",
     );
-    expect(tablet.statusCode).toBe(404);
-    expect(odd.statusCode).toBe(400);
+    expect(desktop.statusCode).toBe(404);
+    expect([odd.statusCode, errorOf(odd.body).code]).toStrictEqual([
+      400,
+      "unsupported_viewport",
+    ]);
+  });
+
+  it("scans at the viewports of the deep profile", async () => {
+    const { server, projectId, sessionId } = await opened();
+
+    const job = (
+      await server.inject({
+        method: "POST",
+        url: "/api/v1/scans",
+        headers: authorized,
+        payload: {
+          projectId,
+          sessionId,
+          url: "https://app.example/app",
+          profile: "deep",
+        },
+      })
+    ).json<JobJson>();
+    const done = await finished(server, job.id);
+
+    expect(job).toMatchObject({
+      profile: "deep",
+      viewports: ["mobile", "tablet", "desktop"],
+    });
+    expect(
+      done.result?.captures.map((capture) => capture.viewport),
+    ).toStrictEqual(["mobile", "tablet", "desktop"]);
   });
 
   it("cancels a running job and refuses to cancel a finished one", async () => {
@@ -2027,7 +2083,20 @@ describe("captures and evidence", () => {
         projectId,
         sessionId,
         url: "https://app.example/app",
-        profile: "deep",
+        profile: "basic",
+      }),
+      await scan({
+        projectId,
+        sessionId,
+        url: "https://app.example/app",
+        profile: "quick",
+        viewports: ["mobile"],
+      }),
+      await scan({
+        projectId,
+        sessionId,
+        url: "https://app.example/app",
+        profile: "custom",
       }),
       await scan({ projectId, url: "https://app.example/app" }),
       await scan({
@@ -2071,6 +2140,8 @@ describe("captures and evidence", () => {
       ]),
     ).toStrictEqual([
       [400, "unsupported_profile"],
+      [400, "invalid_scan_plan"],
+      [400, "invalid_scan_plan"],
       [400, "invalid_request"],
       [404, "session_not_found"],
       [422, "navigation_blocked"],

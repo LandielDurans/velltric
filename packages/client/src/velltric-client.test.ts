@@ -90,7 +90,8 @@ const streamedJob = {
   projectId: "p/1",
   sessionId: "s1",
   kind: "scan",
-  profile: "basic",
+  profile: "quick",
+  viewports: ["desktop"],
   state: "running",
   stage: "navigating",
   targetUrl: "https://a.example/app",
@@ -480,9 +481,11 @@ describe("VelltricClient", () => {
     const atViewport = await serve(200, JSON.stringify(blueprint));
     await atViewport.client.getProjectBlueprint("p/1", undefined, "mobile");
     await atViewport.client.getProjectBlueprint("p/1", "s/1", "tablet");
+    await atViewport.client.getProjectBlueprint("p/1", undefined, "1440x900");
     expect(atViewport.requests.map((request) => request.url)).toStrictEqual([
       "/api/v1/projects/p%2F1/blueprint?viewport=mobile",
       "/api/v1/projects/p%2F1/blueprint?snapshotId=s%2F1&viewport=tablet",
+      "/api/v1/projects/p%2F1/blueprint?viewport=1440x900",
     ]);
 
     const byId = await serve(200, JSON.stringify(blueprint));
@@ -662,9 +665,13 @@ describe("VelltricClient", () => {
       status: "ok",
       instanceId: "i",
       version: "1.0.0",
-      schemaVersion: 6,
+      schemaVersion: 7,
       capabilities: {
-        scanProfiles: ["basic"],
+        scanProfiles: ["quick", "deep", "custom"],
+        profileViewports: {
+          quick: ["desktop"],
+          deep: ["mobile", "tablet", "desktop"],
+        },
         evidenceKinds: ["screenshot", "dom", "css"],
         blueprintSchemaVersions: [1],
         viewports: ["mobile", "tablet", "desktop"],
@@ -676,6 +683,13 @@ describe("VelltricClient", () => {
         runningJobs: 2,
         waitingJobs: 20,
         jobSeconds: 120,
+        viewportsPerScan: 3,
+        customViewport: {
+          minWidth: 320,
+          maxWidth: 3840,
+          minHeight: 320,
+          maxHeight: 2160,
+        },
         screenshotBytes: 1,
         domBytes: 1,
         cssBytes: 1,
@@ -709,7 +723,8 @@ describe("VelltricClient", () => {
       projectId: "p/1",
       sessionId: "s/1",
       kind: "scan",
-      profile: "basic",
+      profile: "custom",
+      viewports: ["mobile", "1440x900"],
       state: "queued",
       stage: null,
       targetUrl: "https://a.example/app",
@@ -727,7 +742,8 @@ describe("VelltricClient", () => {
         projectId: "p/1",
         sessionId: "s/1",
         url: "https://a.example/app?x=1",
-        viewports: ["mobile", "desktop"],
+        profile: "custom",
+        viewports: ["1440x900", "mobile"],
       }),
     ).toStrictEqual(job);
     expect(started.requests[0]).toMatchObject({
@@ -738,7 +754,8 @@ describe("VelltricClient", () => {
       projectId: "p/1",
       sessionId: "s/1",
       url: "https://a.example/app?x=1",
-      viewports: ["mobile", "desktop"],
+      profile: "custom",
+      viewports: ["1440x900", "mobile"],
     });
 
     const got = await serve(200, JSON.stringify(job));

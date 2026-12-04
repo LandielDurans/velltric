@@ -53,8 +53,26 @@ export const errorBody = z.strictObject({
 export type ProjectBody = z.infer<typeof projectBody>;
 export type CreateProjectRequest = z.infer<typeof createProjectRequest>;
 export type ProjectListBody = z.infer<typeof projectListBody>;
-/** The viewports a scan can observe, smallest first. */
+/** The named viewports, smallest first. */
 export const viewportName = z.enum(["mobile", "tablet", "desktop"]);
+
+/**
+ * A viewport as the service writes it: its name, or a size without a name
+ * written `WIDTHxHEIGHT`, for example `1440x900`.
+ */
+export const viewportLabel = z.union([
+  viewportName,
+  z.string().regex(/^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$/),
+]);
+
+/**
+ * A viewport as a request names it; the service decides which exist and
+ * answers `unsupported_viewport` for another.
+ */
+const requestedViewport = z.string().max(20);
+
+/** Analysis profiles. */
+export const scanProfile = z.enum(["quick", "deep", "custom"]);
 
 /**
  * What the service can do and its limits; never a project, URL, path or
@@ -67,6 +85,11 @@ export const serviceStatusBody = z.strictObject({
   schemaVersion: z.number().int().positive(),
   capabilities: z.strictObject({
     scanProfiles: z.array(z.string()),
+    /** The viewports of each profile that chooses its own. */
+    profileViewports: z.strictObject({
+      quick: z.array(viewportName),
+      deep: z.array(viewportName),
+    }),
     evidenceKinds: z.array(z.enum(["screenshot", "dom", "css"])),
     blueprintSchemaVersions: z.array(z.number().int().positive()),
     viewports: z.array(viewportName),
@@ -78,6 +101,14 @@ export const serviceStatusBody = z.strictObject({
     runningJobs: z.number().int().positive(),
     waitingJobs: z.number().int().positive(),
     jobSeconds: z.number().int().positive(),
+    viewportsPerScan: z.number().int().positive(),
+    /** Bounds of a viewport given by its size, in CSS pixels. */
+    customViewport: z.strictObject({
+      minWidth: z.number().int().positive(),
+      maxWidth: z.number().int().positive(),
+      minHeight: z.number().int().positive(),
+      maxHeight: z.number().int().positive(),
+    }),
     screenshotBytes: z.number().int().positive(),
     domBytes: z.number().int().positive(),
     cssBytes: z.number().int().positive(),
@@ -261,7 +292,7 @@ export const captureBody = snapshotBody.extend({
  */
 export const blueprintQuery = z.strictObject({
   snapshotId: z.string().optional(),
-  viewport: viewportName.optional(),
+  viewport: requestedViewport.optional(),
 });
 
 /** Selects the project whose job events a stream sends. */
@@ -431,15 +462,15 @@ export const blueprintBody = z.strictObject({
 });
 
 /**
- * A scan to run as a job; the profile defaults to "basic", and the
- * viewports to `["desktop"]`.
+ * A scan to run as a job. The profile defaults to "quick", or to "custom"
+ * when viewports are given; only "custom" takes viewports, names or sizes.
  */
 export const scanRequest = z.strictObject({
   projectId: z.string(),
   sessionId: z.string(),
   url: z.string(),
   profile: z.string().max(100).optional(),
-  viewports: z.array(viewportName).min(1).max(3).optional(),
+  viewports: z.array(requestedViewport).max(10).optional(),
 });
 
 export const jobState = z.enum([
@@ -471,7 +502,9 @@ export const jobBody = z.strictObject({
   projectId: z.string(),
   sessionId: z.string(),
   kind: z.literal("scan"),
-  profile: z.literal("basic"),
+  profile: scanProfile,
+  /** The viewports to observe, in the order they run. */
+  viewports: z.array(viewportLabel).min(1).max(3),
   state: jobState,
   stage: z.enum(["navigating", "capturing"]).nullable(),
   targetUrl: z.string(),
@@ -483,7 +516,7 @@ export const jobBody = z.strictObject({
       captures: z
         .array(
           z.strictObject({
-            viewport: viewportName,
+            viewport: viewportLabel,
             url: z.string(),
             status: z.number().int().min(100).max(599).nullable(),
             blockedRequests: z.number().int().min(0),
@@ -519,6 +552,8 @@ export type JobListBody = z.infer<typeof jobListBody>;
 export type CaptureBody = z.infer<typeof captureBody>;
 export type BlueprintQuery = z.infer<typeof blueprintQuery>;
 export type ViewportNameBody = z.infer<typeof viewportName>;
+export type ViewportLabelBody = z.infer<typeof viewportLabel>;
+export type ScanProfileBody = z.infer<typeof scanProfile>;
 export type BlueprintBody = z.infer<typeof blueprintBody>;
 export type CaptureLimitationBody = z.infer<typeof captureLimitation>;
 export type EvidenceKindBody = z.infer<typeof evidenceKind>;

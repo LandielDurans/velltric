@@ -507,7 +507,14 @@ describe("blueprint contract", () => {
     expect(blueprintQuery.safeParse({}).success).toBe(true);
     expect(blueprintQuery.safeParse({ snapshotId: "s" }).success).toBe(true);
     expect(blueprintQuery.safeParse({ viewport: "tablet" }).success).toBe(true);
-    expect(blueprintQuery.safeParse({ viewport: "watch" }).success).toBe(false);
+    expect(blueprintQuery.safeParse({ viewport: "1440x900" }).success).toBe(
+      true,
+    );
+    // The service decides which viewports exist; the query only bounds them.
+    expect(blueprintQuery.safeParse({ viewport: "watch" }).success).toBe(true);
+    expect(blueprintQuery.safeParse({ viewport: "x".repeat(21) }).success).toBe(
+      false,
+    );
   });
 
   it("adds the blueprint identifier, or null, to a capture", () => {
@@ -580,7 +587,8 @@ describe("job contract", () => {
     projectId: "p",
     sessionId: "s",
     kind: "scan",
-    profile: "basic",
+    profile: "custom",
+    viewports: ["mobile", "1440x900"],
     state: "partial",
     stage: "capturing",
     targetUrl: "https://a.example/app",
@@ -636,7 +644,23 @@ describe("job contract", () => {
         projectId: "p",
         sessionId: "s",
         url: "u",
-        viewports: ["desktop", "mobile"],
+        viewports: ["desktop", "1440x900"],
+      }).success,
+    ).toBe(true);
+    expect(
+      jobBody.safeParse({
+        ...job,
+        profile: "deep",
+        viewports: ["mobile", "tablet", "desktop"],
+        result: {
+          captures: [capture, { ...capture, viewport: "desktop" }],
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      jobBody.safeParse({
+        ...job,
+        result: { captures: [{ ...capture, viewport: "3840x2160" }] },
       }).success,
     ).toBe(true);
   });
@@ -645,7 +669,19 @@ describe("job contract", () => {
     ["an unknown state", jobBody, { ...job, state: "planning" }],
     ["an unknown stage", jobBody, { ...job, stage: "finalizing" }],
     ["an unknown error", jobBody, { ...job, error: "oops" }],
-    ["another profile", jobBody, { ...job, profile: "deep" }],
+    ["the retired profile", jobBody, { ...job, profile: "basic" }],
+    ["no viewports", jobBody, { ...job, viewports: [] }],
+    [
+      "more than three viewports",
+      jobBody,
+      { ...job, viewports: ["mobile", "tablet", "desktop", "1440x900"] },
+    ],
+    ["a size with a capital X", jobBody, { ...job, viewports: ["1440X900"] }],
+    [
+      "a size with a leading zero",
+      jobBody,
+      { ...job, viewports: ["0390x844"] },
+    ],
     ["page content", jobBody, { ...job, content: "<p>" }],
     [
       "a result with page content",
@@ -683,24 +719,24 @@ describe("job contract", () => {
       { ...job, limitations: ["frames_not_captured"] },
     ],
     [
-      "a scan at an unknown viewport",
+      "a scan at a viewport longer than any",
       scanRequest,
-      { projectId: "p", sessionId: "s", url: "u", viewports: ["watch"] },
+      { projectId: "p", sessionId: "s", url: "u", viewports: ["x".repeat(21)] },
     ],
     [
-      "a scan at no viewport",
-      scanRequest,
-      { projectId: "p", sessionId: "s", url: "u", viewports: [] },
-    ],
-    [
-      "a scan at more than three viewports",
+      "a scan at more than ten viewports",
       scanRequest,
       {
         projectId: "p",
         sessionId: "s",
         url: "u",
-        viewports: ["mobile", "tablet", "desktop", "mobile"],
+        viewports: Array.from({ length: 11 }, () => "mobile"),
       },
+    ],
+    [
+      "a scan with viewports that are not text",
+      scanRequest,
+      { projectId: "p", sessionId: "s", url: "u", viewports: [390] },
     ],
     ["a scan without a session", scanRequest, { projectId: "p", url: "u" }],
     [
@@ -728,9 +764,13 @@ describe("service status contract", () => {
     status: "ok",
     instanceId: "i",
     version: "1.0.0",
-    schemaVersion: 6,
+    schemaVersion: 7,
     capabilities: {
-      scanProfiles: ["basic"],
+      scanProfiles: ["quick", "deep", "custom"],
+      profileViewports: {
+        quick: ["desktop"],
+        deep: ["mobile", "tablet", "desktop"],
+      },
       evidenceKinds: ["screenshot", "dom", "css"],
       blueprintSchemaVersions: [1],
       viewports: ["mobile", "tablet", "desktop"],
@@ -742,6 +782,13 @@ describe("service status contract", () => {
       runningJobs: 2,
       waitingJobs: 20,
       jobSeconds: 120,
+      viewportsPerScan: 3,
+      customViewport: {
+        minWidth: 320,
+        maxWidth: 3840,
+        minHeight: 320,
+        maxHeight: 2160,
+      },
       screenshotBytes: 1,
       domBytes: 1,
       cssBytes: 1,
@@ -766,6 +813,26 @@ describe("service status contract", () => {
     [
       "a zero limit",
       { ...status, limits: { ...status.limits, runningJobs: 0 } },
+    ],
+    [
+      "a profile's viewport given by size",
+      {
+        ...status,
+        capabilities: {
+          ...status.capabilities,
+          profileViewports: { quick: ["1440x900"], deep: [] },
+        },
+      },
+    ],
+    [
+      "custom bounds without a maximum",
+      {
+        ...status,
+        limits: {
+          ...status.limits,
+          customViewport: { minWidth: 320, minHeight: 320, maxHeight: 2160 },
+        },
+      },
     ],
     [
       "an unknown evidence kind",

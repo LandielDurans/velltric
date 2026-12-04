@@ -98,3 +98,16 @@ export class BrowserUnavailableError extends Error {
     this.name = "BrowserUnavailableError";
   }
 }
+
+/**
+ * A viewport that does not exist, or a scan with viewports repeated, too
+ * many or none.
+ */
+export class UnsupportedViewportError extends Error {
+  constructor() {
+    super(
+      'A viewport is "mobile", "tablet", "desktop" or a size such as "1440x900", 320 to 3840 wide and 320 to 2160 high; a scan takes 1 to 3 distinct ones.',
+    );
+    this.name = "UnsupportedViewportError";
+  }
+}

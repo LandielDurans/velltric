@@ -26,11 +26,18 @@ export {
   unfinishedJobStates,
 } from "./domain/job.js";
 export {
+  maximumScanViewports,
+  planScan,
+  profileViewports,
+  type ScanPlan,
+  type ScanPlanProblem,
+} from "./domain/scan-plan.js";
+export {
   JobFinishedError,
   JobNotFoundError,
   JobQueueFullError,
+  InvalidScanPlanError,
   UnsupportedProfileError,
-  UnsupportedViewportError,
 } from "./application/job-errors.js";
 export type { JobIdSource } from "./application/job-id-source.js";
 export type { JobStore } from "./application/job-store.js";

@@ -239,7 +239,11 @@ describe("the Foundation's first vertical slice", () => {
     // 1. What the service can do.
     expect(await mcp.call("velltric_status")).toMatchObject({
       status: "ok",
-      capabilities: { scanProfiles: ["basic"], events: true },
+      capabilities: {
+        scanProfiles: ["quick", "deep", "custom"],
+        profileViewports: { deep: ["mobile", "tablet", "desktop"] },
+        events: true,
+      },
     });
 
     // 2–3. A project and the application it observes.
@@ -259,7 +263,7 @@ describe("the Foundation's first vertical slice", () => {
       allowPrivateNetwork: true,
     });
 
-    // 5–6. A session, and a scan followed to its end.
+    // 5–6. A session, and a deep scan followed to its end.
     const sessionId = (await mcp.call("velltric_session_open", { projectId }))[
       "id"
     ] as string;
@@ -267,9 +271,12 @@ describe("the Foundation's first vertical slice", () => {
       projectId,
       sessionId,
       url: `${origin}/app/home?visit=secret`,
+      profile: "deep",
     });
     expect(queued).toMatchObject({
       state: "queued",
+      profile: "deep",
+      viewports: ["mobile", "tablet", "desktop"],
       targetUrl: `${origin}/app/home`,
     });
     const jobId = queued["id"] as string;
@@ -288,15 +295,18 @@ describe("the Foundation's first vertical slice", () => {
       error: null,
       result: {
         captures: [
+          { viewport: "mobile", url: `${origin}/app/home`, status: 200 },
+          { viewport: "tablet", url: `${origin}/app/home`, status: 200 },
           { viewport: "desktop", url: `${origin}/app/home`, status: 200 },
         ],
       },
     });
+    // The newest blueprint is that of the last viewport, desktop.
     const [result = { snapshotId: "", blueprintId: "" }] = (
       job["result"] as {
         captures: { snapshotId: string; blueprintId: string }[];
       }
-    ).captures;
+    ).captures.slice(-1);
 
     // 7. The blueprint and an evidence slice, both untrusted page data.
     const read = await mcp.tool("velltric_blueprint_get", { projectId });

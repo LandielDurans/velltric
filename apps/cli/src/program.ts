@@ -11,8 +11,10 @@ import {
 } from "@velltric/client/node";
 import {
   type JobBody,
-  viewportName,
-  type ViewportNameBody,
+  scanProfile,
+  type ScanProfileBody,
+  viewportLabel,
+  type ViewportLabelBody,
 } from "@velltric/contracts";
 import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -106,17 +108,22 @@ async function waitForJob(
   return job;
 }
 
-/** One viewport name, as an option gives it; a usage error otherwise. */
-function parseViewport(value: string): ViewportNameBody {
-  const parsed = viewportName.safeParse(value.trim());
+/**
+ * One viewport, a name or a size, as an option gives it; a usage error when
+ * it is neither. Which sizes exist, the daemon decides.
+ */
+function parseViewport(value: string): ViewportLabelBody {
+  const parsed = viewportLabel.safeParse(value.trim());
   if (!parsed.success) {
-    throw new InvalidArgumentError(`Use ${viewportName.options.join(", ")}.`);
+    throw new InvalidArgumentError(
+      "Use mobile, tablet, desktop or a size such as 1440x900.",
+    );
   }
   return parsed.data;
 }
 
-/** A comma-separated list of viewport names. */
-function parseViewports(value: string): ViewportNameBody[] {
+/** A comma-separated list of viewports. */
+function parseViewports(value: string): ViewportLabelBody[] {
   return value.split(",").map(parseViewport);
 }
 
@@ -697,8 +704,14 @@ export async function runCli(
     )
     .addOption(
       new Option(
-        "--viewports <names>",
-        "comma-separated viewports to scan at, each with its own snapshot and blueprint: mobile, tablet, desktop (default desktop)",
+        "--profile <name>",
+        "what to observe: quick (desktop), deep (mobile, tablet and desktop) or custom (the --viewports given); default quick, or custom with --viewports",
+      ).choices(scanProfile.options),
+    )
+    .addOption(
+      new Option(
+        "--viewports <list>",
+        "comma-separated viewports for the custom profile, 1 to 3, each with its own snapshot and blueprint: mobile, tablet, desktop or a size such as 1440x900",
       ).argParser(parseViewports),
     )
     .description(
@@ -712,9 +725,14 @@ export async function runCli(
         options,
         [projectId = "", sessionId = "", url = ""],
       ) => {
-        const { wait: waitOption, viewports } = scan.opts<{
+        const {
+          wait: waitOption,
+          profile,
+          viewports,
+        } = scan.opts<{
           wait?: boolean;
-          viewports?: ViewportNameBody[];
+          profile?: ScanProfileBody;
+          viewports?: ViewportLabelBody[];
         }>();
         const wait = waitOption === true;
         const unfinished = () => unfinishedStates.includes(job.state);
@@ -729,6 +747,7 @@ export async function runCli(
             projectId,
             sessionId,
             url,
+            ...(profile === undefined ? {} : { profile }),
             ...(viewports === undefined ? {} : { viewports }),
           });
           if (wait) {
@@ -824,8 +843,8 @@ export async function runCli(
     )
     .addOption(
       new Option(
-        "--viewport <name>",
-        "read the newest blueprint taken at this viewport: mobile, tablet or desktop",
+        "--viewport <viewport>",
+        "read the newest blueprint taken at this viewport: mobile, tablet, desktop or a size such as 1440x900",
       ).argParser(parseViewport),
     )
     .option(
@@ -840,7 +859,7 @@ export async function runCli(
     withDaemon(async ({ client }, options, [projectId = ""]) => {
       const { snapshot, viewport, markdown } = blueprintGet.opts<{
         snapshot?: string;
-        viewport?: ViewportNameBody;
+        viewport?: ViewportLabelBody;
         markdown?: boolean;
       }>();
       if (markdown === true) {

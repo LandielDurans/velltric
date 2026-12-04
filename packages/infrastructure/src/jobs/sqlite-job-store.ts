@@ -26,15 +26,14 @@ import {
   SessionId,
   SnapshotId,
   type JobStore,
-  type ViewportName,
-  viewportNames,
+  planScan,
   WorkspaceValidationError,
 } from "@velltric/core";
 
 import { StoredJobIntegrityError } from "./stored-job-integrity-error.js";
 
 const columns =
-  "id, project_id, session_id, kind, profile, state, stage, target_url, created_at, started_at, finished_at, result, error, limitations";
+  "id, project_id, session_id, kind, profile, viewports, state, stage, target_url, created_at, started_at, finished_at, result, error, limitations";
 
 /**
  * `JobStore` on the Workspace database. It is created by
@@ -45,6 +44,7 @@ const columns =
 export class SqliteJobStore implements JobStore {
   readonly #insert: Database.Statement<
     [
+      string,
       string,
       string,
       string,
@@ -79,7 +79,7 @@ export class SqliteJobStore implements JobStore {
 
   constructor(database: Database.Database) {
     this.#insert = database.prepare(
-      `INSERT INTO jobs (${columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO jobs (${columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     this.#update = database.prepare(
       "UPDATE jobs SET state = ?, stage = ?, started_at = ?, finished_at = ?, result = ?, error = ?, limitations = ? WHERE id = ?",
@@ -101,6 +101,7 @@ export class SqliteJobStore implements JobStore {
         job.sessionId.value,
         job.kind,
         job.profile,
+        JSON.stringify(job.viewports),
         job.state,
         job.stage,
         job.targetUrl,
@@ -222,7 +223,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  * One capture of a stored result. A listed capture has every field. A
  * result written before viewports existed is a single capture without
  * `viewport` (it was taken at `desktop`), and one written before blocked
- * origins were reported has none of them either.
+ * origins were reported has none of them either. Its viewport is checked
+ * against the job's plan by `resultFrom`.
  */
 function captureFrom(value: unknown, listed: boolean): ScanCapture {
   if (
@@ -235,9 +237,7 @@ function captureFrom(value: unknown, listed: boolean): ScanCapture {
         Object.keys(value).length !==
           5 + ("blockedOrigins" in value ? 1 : 0)) ||
     !(
-      value["viewport"] === undefined ||
-      (typeof value["viewport"] === "string" &&
-        (viewportNames as readonly string[]).includes(value["viewport"]))
+      value["viewport"] === undefined || typeof value["viewport"] === "string"
     ) ||
     typeof value["url"] !== "string" ||
     !isRecordedUrl(value["url"]) ||
@@ -269,7 +269,7 @@ function captureFrom(value: unknown, listed: boolean): ScanCapture {
   }
 
   return {
-    viewport: (value["viewport"] ?? "desktop") as ViewportName,
+    viewport: value["viewport"] ?? "desktop",
     url: value["url"],
     status: value["status"] as number | null,
     blockedRequests: value["blockedRequests"] as number,
@@ -280,45 +280,81 @@ function captureFrom(value: unknown, listed: boolean): ScanCapture {
 }
 
 /**
- * A stored result: `{ captures }`, one to three captures at distinct
- * viewports in their order, or, written before viewports existed, a single
+ * A stored result: `{ captures }`, one or more captures at viewports of the
+ * job's plan, in its order, or, written before viewports existed, a single
  * capture's fields, read as one `desktop` capture.
  */
-function resultFrom(value: unknown): ScanResult {
+function resultFrom(value: unknown, viewports: readonly string[]): ScanResult {
   if (!isRecord(value)) {
     throw new StoredJobIntegrityError();
   }
-  if (!("captures" in value)) {
-    return { captures: [captureFrom(value, false)] };
+  let captures: ScanCapture[];
+  if ("captures" in value) {
+    const listed = value["captures"];
+    if (
+      Object.keys(value).length !== 1 ||
+      !Array.isArray(listed) ||
+      listed.length === 0
+    ) {
+      throw new StoredJobIntegrityError();
+    }
+    captures = listed.map((capture) => captureFrom(capture, true));
+  } else {
+    captures = [captureFrom(value, false)];
   }
-  const listed = value["captures"];
-  if (
-    Object.keys(value).length !== 1 ||
-    !Array.isArray(listed) ||
-    listed.length === 0 ||
-    listed.length > viewportNames.length
-  ) {
-    throw new StoredJobIntegrityError();
-  }
-  const captures = listed.map((capture) => captureFrom(capture, true));
-  const order = captures.map((capture) =>
-    viewportNames.indexOf(capture.viewport),
-  );
-  if (
-    order.some(
-      (position, index) => index > 0 && position <= (order[index - 1] ?? -1),
-    )
-  ) {
-    throw new StoredJobIntegrityError();
+  // Each capture is at a later viewport of the plan than the one before.
+  let next = 0;
+  for (const capture of captures) {
+    const position = viewports.indexOf(capture.viewport, next);
+    if (position === -1) {
+      throw new StoredJobIntegrityError();
+    }
+    next = position + 1;
   }
   return { captures };
+}
+
+/**
+ * A job's profile and plan as stored. `basic`, the Foundation's only
+ * profile, reads as `quick` when it observed desktop only, and otherwise as
+ * `custom`: a `basic` scan could name viewports since VLT-ANL-001, and its
+ * plan holds those it captured. The plan must be what `planScan` makes of
+ * the profile: the profile's own viewports, or for `custom` one to three
+ * distinct names or sizes, written as `viewportLabel` writes them, in order.
+ */
+function planFrom(
+  stored: string,
+  viewports: unknown,
+): { readonly profile: ScanProfile; readonly viewports: readonly string[] } {
+  const desktopOnly =
+    Array.isArray(viewports) &&
+    viewports.length === 1 &&
+    viewports[0] === "desktop";
+  const profile =
+    stored === "basic" ? (desktopOnly ? "quick" : "custom") : stored;
+  if (
+    !(scanProfiles as readonly string[]).includes(profile) ||
+    !Array.isArray(viewports) ||
+    !viewports.every((label) => typeof label === "string")
+  ) {
+    throw new StoredJobIntegrityError();
+  }
+  const plan = planScan(profile, profile === "custom" ? viewports : undefined);
+  if (
+    typeof plan === "string" ||
+    plan.labels.length !== viewports.length ||
+    plan.labels.some((label, index) => label !== viewports[index])
+  ) {
+    throw new StoredJobIntegrityError();
+  }
+  return { profile: plan.profile, viewports: plan.labels };
 }
 
 function jobFromRow(row: unknown): Job {
   const state = text(row, "state");
   const stage = optionalText(row, "stage");
   const kind = text(row, "kind");
-  const profile = text(row, "profile");
+  const plan = planFrom(text(row, "profile"), json(text(row, "viewports")));
   const targetUrl = text(row, "target_url");
   const createdAt = text(row, "created_at");
   const startedAt = optionalText(row, "started_at");
@@ -331,7 +367,6 @@ function jobFromRow(row: unknown): Job {
     !(jobStates as readonly string[]).includes(state) ||
     !(stage === null || (jobStages as readonly string[]).includes(stage)) ||
     kind !== "scan" ||
-    !(scanProfiles as readonly string[]).includes(profile) ||
     !isRecordedUrl(targetUrl) ||
     ![createdAt, startedAt, finishedAt].every(
       (time) => time === null || isTimestamp(time),
@@ -362,7 +397,15 @@ function jobFromRow(row: unknown): Job {
     throw new StoredJobIntegrityError();
   }
 
-  const result = resultText === null ? null : resultFrom(json(resultText));
+  const result =
+    resultText === null ? null : resultFrom(json(resultText), plan.viewports);
+  // A completed job captured every viewport of its plan.
+  if (
+    state === "completed" &&
+    result?.captures.length !== plan.viewports.length
+  ) {
+    throw new StoredJobIntegrityError();
+  }
 
   try {
     return {
@@ -370,7 +413,8 @@ function jobFromRow(row: unknown): Job {
       projectId: ProjectId.from(text(row, "project_id")),
       sessionId: SessionId.from(text(row, "session_id")),
       kind: "scan",
-      profile: profile as ScanProfile,
+      profile: plan.profile,
+      viewports: plan.viewports,
       state: state as JobState,
       stage: stage as JobStage | null,
       targetUrl,

@@ -3,7 +3,7 @@ import Database from "better-sqlite3";
 import { IncompatibleProjectDatabaseError } from "./project-database-errors.js";
 
 /** Schema version written by this code to `PRAGMA user_version`. */
-export const schemaVersion = 6;
+export const schemaVersion = 7;
 
 // Version 1: projects.
 const createProjects = `
@@ -110,6 +110,18 @@ const createJobs = `
   CREATE INDEX jobs_by_project ON jobs (project_id, created_at);
 `;
 
+// Version 7: the viewports a job observes, as a JSON list of names or
+// sizes. A job stored before it observed desktop only, or, when its result
+// lists captures, the viewports it captured, in their order.
+const addJobViewports = `
+  ALTER TABLE jobs ADD COLUMN viewports TEXT NOT NULL DEFAULT '["desktop"]'
+    CHECK (json_valid(viewports));
+  UPDATE jobs SET viewports = (
+    SELECT json_group_array(json_extract(value, '$.viewport') ORDER BY key)
+    FROM json_each(jobs.result, '$.captures')
+  ) WHERE json_type(result, '$.captures') = 'array';
+`;
+
 /** The statements that bring schema version `index` to version `index + 1`. */
 const upgradeSteps: readonly string[] = [
   createProjects,
@@ -118,17 +130,18 @@ const upgradeSteps: readonly string[] = [
   createCaptures,
   createBlueprints,
   createJobs,
+  addJobViewports,
 ];
 
 /**
  * Brings the database to the current schema version. Runs inside the caller's
  * immediate transaction, so every change below commits or rolls back as one.
  *
- * - Version 6 is used as it is.
- * - Version 1 to 5 is upgraded to version 6 by adding the missing tables, but
- *   only when the database holds exactly the schema this code wrote at that
- *   version and no application identifier.
- * - An empty database receives the whole schema at version 6.
+ * - Version 7 is used as it is.
+ * - Version 1 to 6 is upgraded to version 7 by adding the missing tables and
+ *   columns, but only when the database holds exactly the schema this code
+ *   wrote at that version and no application identifier.
+ * - An empty database receives the whole schema at version 7.
  * - A higher version is refused as `newer_schema_version`.
  * - Any other version, a version 0 database with other objects, or one with
  *   an application identifier is refused as `not_a_project_database`.

@@ -66,8 +66,12 @@ export { SnapshotId } from "./domain/snapshot-id.js";
 export {
   type CaptureLimitation,
   captureLimitations,
+  customViewportBounds,
   desktopViewport,
+  isNarrowerThanDesktop,
   namedViewports,
+  parseViewport,
+  viewportLabel,
   viewportName,
   type ViewportName,
   viewportNames,
@@ -103,6 +107,7 @@ export {
   CaptureTimeoutError,
   EvidenceNotFoundError,
   SnapshotNotFoundError,
+  UnsupportedViewportError,
 } from "./application/capture-errors.js";
 export {
   deleteSnapshot,

@@ -1,8 +1,4 @@
-import type {
-  CaptureLimitation,
-  SessionId,
-  ViewportName,
-} from "../../capture/index.js";
+import type { CaptureLimitation, SessionId } from "../../capture/index.js";
 import type { ProjectId } from "../../workspace/index.js";
 import type { JobId } from "./job-id.js";
 
@@ -49,10 +45,14 @@ export type JobStage = "navigating" | "capturing";
 
 export const jobStages: readonly JobStage[] = ["navigating", "capturing"];
 
-/** Analysis profiles a scan accepts; the Foundation has one. */
-export type ScanProfile = "basic";
+/**
+ * Analysis profiles a scan accepts: `quick` observes `desktop`, `deep` every
+ * named viewport, `custom` the viewports the scan names. All of them run the
+ * same analysis for now.
+ */
+export type ScanProfile = "quick" | "deep" | "custom";
 
-export const scanProfiles: readonly ScanProfile[] = ["basic"];
+export const scanProfiles: readonly ScanProfile[] = ["quick", "deep", "custom"];
 
 /**
  * Why a job failed. Codes only: never a URL or a page detail.
@@ -123,7 +123,8 @@ export const partialScanLimitations: readonly ScanLimitation[] = [
 
 /** What a scan produced at one viewport. */
 export interface ScanCapture {
-  readonly viewport: ViewportName;
+  /** The viewport's name, or its size written `WIDTHxHEIGHT`. */
+  readonly viewport: string;
   /** The final URL, without query string or fragment. */
   readonly url: string;
   /**
@@ -155,6 +156,11 @@ export interface Job {
   readonly sessionId: SessionId;
   readonly kind: "scan";
   readonly profile: ScanProfile;
+  /**
+   * The viewports to observe, in the order they run, each its name or its
+   * size written `WIDTHxHEIGHT`; one to three.
+   */
+  readonly viewports: readonly string[];
   readonly state: JobState;
   /** The step running, or the last one reached; `null` before the first. */
   readonly stage: JobStage | null;

@@ -14,7 +14,8 @@ import {
   blueprintBody,
   captureBody,
   jobBody,
-  viewportName,
+  scanProfile,
+  viewportLabel,
 } from "@velltric/contracts";
 import { z } from "zod";
 
@@ -111,7 +112,7 @@ export function createVelltricMcpServer(
     {
       title: "Velltric status",
       description:
-        "Check whether the local Velltric daemon is running, and learn what it can do before acting: its version, database schema, scan profiles, evidence kinds, blueprint schema versions, whether events exist, its limits on sessions, jobs and sizes, and how much is stored. Stored data is never deleted by a tool: only the person can delete, with `velltric project delete` or `velltric snapshot delete`.",
+        "Check whether the local Velltric daemon is running, and learn what it can do before acting: its version, database schema, scan profiles and their viewports, the bounds of custom viewport sizes, evidence kinds, blueprint schema versions, whether events exist, its limits on sessions, jobs and sizes, and how much is stored. Stored data is never deleted by a tool: only the person can delete, with `velltric project delete` or `velltric snapshot delete`.",
       outputSchema: serviceStatusBody,
       annotations: { readOnlyHint: true },
     },
@@ -339,21 +340,24 @@ export function createVelltricMcpServer(
     "velltric_scan",
     {
       title: "Scan a page with a Velltric session",
-      description: `Start a scan as a job: the browser session navigates to the URL, then the page is captured as a snapshot with sanitized evidence and a basic reference blueprint. With viewports, the page is observed at each one, smallest first: mobile (390 × 844), tablet (768 × 1024) and desktop (1280 × 800, the default); only the size is emulated, not the device. Each viewport yields its own snapshot and blueprint, listed in the job's result as captures. Returns the queued job at once; follow it with velltric_job_get until its state is completed, partial, failed, cancelled or interrupted. The only profile is "basic". A URL outside the scope fails with navigation_blocked and its reason, and nothing is queued. ${scopeNote}`,
+      description: `Start a scan as a job: the browser session navigates to the URL, then the page is captured as a snapshot with sanitized evidence and a basic reference blueprint. The profile chooses the viewports: "quick" (the default) observes desktop (1280 × 800); "deep" observes mobile (390 × 844), tablet (768 × 1024) and desktop; "custom" observes the viewports given, 1 to 3 names or sizes such as "1440x900", and is implied when viewports are given. Viewports run narrowest first; only the size is emulated, not the device. Every profile runs the same basic analysis for now: the Quick Scan is not complete, and later analyses will tell the profiles further apart. Each viewport yields its own snapshot and blueprint, listed in the job's result as captures; the job lists the viewports it was asked to observe. Returns the queued job at once; follow it with velltric_job_get until its state is completed, partial, failed, cancelled or interrupted. A URL outside the scope fails with navigation_blocked and its reason, and nothing is queued. ${scopeNote}`,
       inputSchema: z.strictObject({
         projectId: z.string().describe("Project identifier"),
         sessionId: z.string().describe("Open session of the project"),
         url: z.string().describe("Absolute http or https URL to scan"),
-        profile: z
-          .string()
+        profile: scanProfile
           .optional()
-          .describe('Analysis profile; only "basic" exists'),
+          .describe(
+            '"quick" when omitted, or "custom" when viewports are given',
+          ),
         viewports: z
-          .array(viewportName)
+          .array(viewportLabel)
           .min(1)
           .max(3)
           .optional()
-          .describe('Distinct viewports to observe; ["desktop"] when omitted'),
+          .describe(
+            'Only with the "custom" profile: distinct viewports to observe, "mobile", "tablet", "desktop" or sizes such as "1440x900", 320 to 3840 wide and 320 to 2160 high',
+          ),
       }),
       outputSchema: jobBody,
       annotations: {
@@ -421,9 +425,11 @@ export function createVelltricMcpServer(
           .string()
           .optional()
           .describe("Snapshot whose blueprint to read; the newest otherwise"),
-        viewport: viewportName
+        viewport: viewportLabel
           .optional()
-          .describe("Only a blueprint taken at this viewport"),
+          .describe(
+            'Only a blueprint taken at this viewport: "mobile", "tablet", "desktop" or a size such as "1440x900"',
+          ),
         format: z
           .enum(["json", "markdown"])
           .optional()
