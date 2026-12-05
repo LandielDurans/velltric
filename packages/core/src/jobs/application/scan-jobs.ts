@@ -9,8 +9,9 @@ import {
   SessionNotFoundError,
   type SessionView,
   type ScanSteps,
-  type ViewportName,
-  viewportNames,
+  UnsupportedViewportError,
+  type Viewport,
+  viewportLabel,
   type ViewportScan,
 } from "../../capture/index.js";
 import {
@@ -30,17 +31,16 @@ import {
   recordedStatus,
   type ScanCapture,
   type ScanLimitation,
-  type ScanProfile,
-  scanProfiles,
   transition,
 } from "../domain/job.js";
+import { planScan } from "../domain/scan-plan.js";
 import type { JobId } from "../domain/job-id.js";
 import {
   JobFinishedError,
   JobNotFoundError,
+  InvalidScanPlanError,
   JobQueueFullError,
   UnsupportedProfileError,
-  UnsupportedViewportError,
 } from "./job-errors.js";
 import type { JobIdSource } from "./job-id-source.js";
 import type { JobStore } from "./job-store.js";
@@ -69,7 +69,7 @@ export interface ScanSessions {
   scan(
     sessionId: SessionId,
     url: string,
-    viewports: readonly ViewportName[],
+    viewports: readonly Viewport[],
     steps: ScanSteps,
   ): Promise<readonly ViewportScan[]>;
 }
@@ -97,8 +97,8 @@ interface Entry {
   job: Job;
   /** The URL asked for, in full; it lives in memory only. */
   readonly url: string;
-  /** The viewports to scan, in order; they live in memory only. */
-  readonly viewports: readonly ViewportName[];
+  /** The viewports to scan, in order, as `job.viewports` writes them. */
+  readonly viewports: readonly Viewport[];
   deadline: { cancel(): void } | undefined;
 }
 
@@ -121,8 +121,9 @@ function errorCodeOf(error: unknown): JobErrorCode {
  * - A scan navigates its session to the URL, then captures the page, in the
  *   session's call queue. At most `jobLimits.running` jobs run at once, at
  *   most one per session; at most `jobLimits.queued` wait.
- * - Submission checks the profile, the project, the session and the scope
- *   before anything is queued.
+ * - Submission plans the scan from its profile and viewports (see
+ *   `planScan`), then checks the project, the session and the scope, before
+ *   anything is queued.
  * - Cancelling a queued job cancels it at once; a running job stops before
  *   its next step, and a capture never starts after cancellation was asked.
  * - A job running longer than `jobLimits.duration` fails with `job_timeout`;
@@ -154,26 +155,21 @@ export class ScanJobs {
     readonly projectId: ProjectId;
     readonly sessionId: SessionId;
     readonly url: string;
+    /** `quick` when absent, or `custom` when viewports are given. */
     readonly profile?: string;
-    /** Names among `viewportNames`, 1 to 3, distinct; `desktop` when none. */
+    /** Only with `custom`: names or `WIDTHxHEIGHT` sizes, 1 to 3. */
     readonly viewports?: readonly string[];
   }): Promise<Job> {
-    const profile = input.profile ?? "basic";
-    if (!(scanProfiles as readonly string[]).includes(profile)) {
+    const plan = planScan(input.profile, input.viewports);
+    if (plan === "unsupported_profile") {
       throw new UnsupportedProfileError();
     }
-    const asked = input.viewports ?? ["desktop"];
-    if (
-      asked.length === 0 ||
-      new Set(asked).size !== asked.length ||
-      !asked.every((name) =>
-        (viewportNames as readonly string[]).includes(name),
-      )
-    ) {
+    if (plan === "invalid_scan_plan") {
+      throw new InvalidScanPlanError();
+    }
+    if (plan === "unsupported_viewport") {
       throw new UnsupportedViewportError();
     }
-    // Always smallest first, whatever the order asked.
-    const viewports = viewportNames.filter((name) => asked.includes(name));
     if (this.#ports.projectStore.findById(input.projectId) === undefined) {
       throw new ProjectNotFoundError(input.projectId);
     }
@@ -210,7 +206,8 @@ export class ScanJobs {
       projectId: input.projectId,
       sessionId: input.sessionId,
       kind: "scan",
-      profile: profile as ScanProfile,
+      profile: plan.profile,
+      viewports: plan.labels,
       state: "queued",
       stage: null,
       targetUrl,
@@ -226,7 +223,7 @@ export class ScanJobs {
     const entry: Entry = {
       job,
       url: input.url,
-      viewports,
+      viewports: plan.viewports,
       deadline: undefined,
     };
     if (this.#stopped) {
@@ -374,7 +371,8 @@ export class ScanJobs {
       // Every viewport runs in one turn of the session's queue. Before each
       // one, and between its navigation and its capture, a cancellation or
       // a deadline that came meanwhile stops the job.
-      const tooLong = new Set<ViewportName>();
+      // Viewports by label, whatever object the sessions hand back.
+      const tooLong = new Set<string>();
       const scanned = await this.#ports.sessions.scan(
         entry.job.sessionId,
         entry.url,
@@ -394,7 +392,7 @@ export class ScanJobs {
               return false;
             }
             if (loaded.url.length > maximumJobUrlLength) {
-              tooLong.add(viewport);
+              tooLong.add(viewportLabel(viewport));
               return false;
             }
             this.#record(entry, { ...entry.job, stage: "capturing" });
@@ -423,7 +421,7 @@ export class ScanJobs {
   #conclude(
     entry: Entry,
     scanned: readonly ViewportScan[],
-    tooLong: ReadonlySet<ViewportName>,
+    tooLong: ReadonlySet<string>,
   ): void {
     const captures: ScanCapture[] = [];
     const limitations = new Set<ScanLimitation>();
@@ -442,7 +440,7 @@ export class ScanJobs {
       }
       const { navigation, capture } = viewport;
       if (capture === undefined) {
-        if (tooLong.has(viewport.viewport)) {
+        if (tooLong.has(viewportLabel(viewport.viewport))) {
           failed += 1;
           firstError ??= "url_too_long";
         } else {
@@ -451,7 +449,7 @@ export class ScanJobs {
         continue;
       }
       captures.push({
-        viewport: viewport.viewport,
+        viewport: viewportLabel(viewport.viewport),
         url: navigation.url,
         status: recordedStatus(navigation.status),
         blockedRequests: navigation.blockedRequests,

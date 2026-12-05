@@ -6,6 +6,7 @@ import {
   JobNotFoundError,
   JobQueueFullError,
   JobsValidationError,
+  InvalidScanPlanError,
   UnsupportedProfileError,
   UnsupportedViewportError,
   EvidenceNotFoundError,
@@ -101,6 +102,10 @@ export function mapError(error: unknown): MappedError {
 
   if (error instanceof UnsupportedProfileError) {
     return mapped(400, "unsupported_profile", error.message);
+  }
+
+  if (error instanceof InvalidScanPlanError) {
+    return mapped(400, "invalid_scan_plan", error.message);
   }
 
   if (error instanceof UnsupportedViewportError) {

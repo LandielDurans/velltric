@@ -42,6 +42,12 @@ Decided for responsive viewports (VLT-ANL-001):
 - Each viewport of a scan yields its own snapshot and blueprint; a blueprint still describes one page at one viewport, and its coverage names that viewport. A snapshot taken at `mobile` or `tablet` records the limitation `device_not_emulated`. Combining viewports is the composite blueprint of a later increment.
 - A job's result is `{ captures }`: one capture for each viewport that stored a snapshot, in order, with its viewport, final URL, status, blocked requests and origins, snapshot and blueprint. A result stored before reads as one `desktop` capture; no migration is needed, since results are stored as JSON. The job records no list of the viewports it was asked for: a failed or cancelled one shows through `viewport_failed` or `viewport_cancelled`.
 
+Decided for analysis profiles (VLT-ANL-002):
+
+- A viewport is written as its name, or as its size `WIDTHxHEIGHT` when it has no name, in a job's plan, a capture's `viewport` and a blueprint query. A blueprint at a size keeps describing one page at one viewport; the Markdown title gives its size without a name.
+- `device_not_emulated` is recorded for every snapshot narrower than the desktop width, 1280 pixels, named or not.
+- A job records its plan: the viewports to observe, in order. A capture's viewport belongs to the plan, so a `partial` job shows which viewports have no capture.
+
 ## Consequences
 
 Balances integrity and evolution; schema and revision handling required.

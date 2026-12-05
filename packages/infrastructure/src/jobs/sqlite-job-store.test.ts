@@ -65,7 +65,8 @@ function queued(number: number, project = projectA, second = number): Job {
     projectId: ProjectId.from(project),
     sessionId: SessionId.from("01890000-0000-7000-9000-000000000001"),
     kind: "scan",
-    profile: "basic",
+    profile: "deep",
+    viewports: ["mobile", "tablet", "desktop"],
     state: "queued",
     stage: null,
     targetUrl: "https://app.example/app",
@@ -234,8 +235,49 @@ describe("SqliteJobStore with raw writes", () => {
     return { raw, reopen };
   }
 
+  it("reads a job stored with the basic profile as quick", () => {
+    const { raw, reopen } = prepared();
+    raw.exec(
+      `UPDATE jobs SET profile = 'basic', viewports = '["desktop"]', result = json_remove(json_extract(result, '$.captures[1]'), '$.viewport')`,
+    );
+
+    expect(reopen().find(JobId.from(id(1)))).toMatchObject({
+      profile: "quick",
+      viewports: ["desktop"],
+      result: { captures: [{ viewport: "desktop", snapshotId: id(500) }] },
+    });
+  });
+
+  it("reads a basic job that captured other viewports than desktop as custom", () => {
+    const { raw, reopen } = prepared();
+    raw.exec(
+      `UPDATE jobs SET profile = 'basic', viewports = '["mobile","desktop"]'`,
+    );
+
+    expect(reopen().find(JobId.from(id(1)))).toMatchObject({
+      profile: "custom",
+      viewports: ["mobile", "desktop"],
+    });
+  });
+
+  it("reads a custom plan with sizes, and captures at some of its viewports", () => {
+    const { raw, reopen } = prepared();
+    raw.exec(
+      `UPDATE jobs SET profile = 'custom', viewports = '["mobile","1440x900","1920x1080"]', result = json_set(result, '$.captures[1].viewport', '1920x1080')`,
+    );
+
+    expect(reopen().find(JobId.from(id(1)))).toMatchObject({
+      profile: "custom",
+      viewports: ["mobile", "1440x900", "1920x1080"],
+      result: {
+        captures: [{ viewport: "mobile" }, { viewport: "1920x1080" }],
+      },
+    });
+  });
+
   it.each([
     ["an unknown state", "UPDATE jobs SET state = 'paused'"],
+    ["a plan that is not JSON", "UPDATE jobs SET viewports = '[corrupted'"],
     ["an unknown stage", "UPDATE jobs SET stage = 'planning'"],
     ["another kind", "UPDATE jobs SET kind = 'crawl'"],
     ["a result that is not JSON", "UPDATE jobs SET result = '{corrupted'"],
@@ -252,6 +294,56 @@ describe("SqliteJobStore with raw writes", () => {
   it.each([
     ["an invalid job identifier", "UPDATE jobs SET id = 'corrupted-id'"],
     ["an unknown profile", "UPDATE jobs SET profile = 'corrupted'"],
+    ["a quick job with another plan", "UPDATE jobs SET profile = 'quick'"],
+    [
+      "a basic job with a plan out of order",
+      `UPDATE jobs SET profile = 'basic', viewports = '["desktop","mobile"]'`,
+    ],
+    [
+      "a deep job with its plan and one more viewport",
+      `UPDATE jobs SET viewports = '["mobile","tablet","desktop","1440x900"]'`,
+    ],
+    [
+      "a deep job with another plan",
+      `UPDATE jobs SET viewports = '["mobile","desktop"]'`,
+    ],
+    ["a plan that is not a list", `UPDATE jobs SET viewports = '"corrupted"'`],
+    [
+      "a plan with something else than a viewport",
+      `UPDATE jobs SET profile = 'custom', viewports = '["mobile",7,"desktop"]'`,
+    ],
+    [
+      "a plan with an unknown viewport",
+      `UPDATE jobs SET profile = 'custom', viewports = '["mobile","corrupted","desktop"]'`,
+    ],
+    [
+      "an empty plan",
+      `UPDATE jobs SET profile = 'custom', viewports = '[]', result = NULL, state = 'cancelled', limitations = '[]'`,
+    ],
+    [
+      "a plan out of order",
+      `UPDATE jobs SET profile = 'custom', viewports = '["desktop","mobile"]'`,
+    ],
+    [
+      "a plan with a size that has a name",
+      `UPDATE jobs SET profile = 'custom', viewports = '["390x844","desktop"]'`,
+    ],
+    [
+      "a plan with a repeated viewport",
+      `UPDATE jobs SET profile = 'custom', viewports = '["mobile","mobile","desktop"]'`,
+    ],
+    [
+      "a plan with more than three viewports",
+      `UPDATE jobs SET profile = 'custom', viewports = '["mobile","tablet","1024x700","desktop"]'`,
+    ],
+    [
+      "a completed job without every viewport of its plan",
+      "UPDATE jobs SET state = 'completed', limitations = '[]'",
+    ],
+    [
+      "a capture outside the plan",
+      `UPDATE jobs SET profile = 'custom', viewports = '["mobile","tablet"]'`,
+    ],
     ["a time that is not ISO 8601", "UPDATE jobs SET created_at = 'yesterday'"],
     [
       "an impossible date",

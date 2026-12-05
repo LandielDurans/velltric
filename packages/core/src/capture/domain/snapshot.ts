@@ -71,8 +71,8 @@ export const viewportNames: readonly ViewportName[] = [
 
 /**
  * The size of each named viewport. Only the size is emulated: no mobile user
- * agent, touch or device pixel ratio, so a snapshot at another viewport than
- * `desktop` records `device_not_emulated`.
+ * agent, touch or device pixel ratio, so a snapshot narrower than `desktop`
+ * records `device_not_emulated`.
  */
 export const namedViewports: Readonly<Record<ViewportName, Viewport>> = {
   mobile: { width: 390, height: 844 },
@@ -90,6 +90,60 @@ export function viewportName(viewport: Viewport): ViewportName | undefined {
       namedViewports[name].width === viewport.width &&
       namedViewports[name].height === viewport.height,
   );
+}
+
+/** Bounds of a viewport given by its size, in whole CSS pixels. */
+export const customViewportBounds = {
+  minWidth: 320,
+  maxWidth: 3840,
+  minHeight: 320,
+  maxHeight: 2160,
+} as const;
+
+/**
+ * How a viewport is written: its name when its size has one, otherwise its
+ * size as `WIDTHxHEIGHT`, for example `1440x900`.
+ */
+export function viewportLabel(viewport: Viewport): string {
+  return (
+    viewportName(viewport) ??
+    `${String(viewport.width)}x${String(viewport.height)}`
+  );
+}
+
+// A size: whole numbers without a leading zero, a lowercase `x` between.
+const sizeLabel = /^([1-9][0-9]{2,3})x([1-9][0-9]{2,3})$/;
+
+/**
+ * The viewport a label names: a viewport name, or a size written
+ * `WIDTHxHEIGHT` within `customViewportBounds`; `undefined` for anything
+ * else. A size equal to a named viewport is that viewport.
+ */
+export function parseViewport(label: string): Viewport | undefined {
+  if ((viewportNames as readonly string[]).includes(label)) {
+    return namedViewports[label as ViewportName];
+  }
+  const match = sizeLabel.exec(label);
+  if (match === null) {
+    return undefined;
+  }
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  if (
+    width < customViewportBounds.minWidth ||
+    width > customViewportBounds.maxWidth ||
+    height < customViewportBounds.minHeight ||
+    height > customViewportBounds.maxHeight
+  ) {
+    return undefined;
+  }
+  const name = viewportName({ width, height });
+  return name === undefined ? { width, height } : namedViewports[name];
+}
+
+/** Whether a viewport is narrower than `desktop`: its device is not emulated. */
+export function isNarrowerThanDesktop(viewport: Viewport): boolean {
+  return viewport.width < desktopViewport.width;
 }
 
 /** One observation of a page. */

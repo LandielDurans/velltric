@@ -108,9 +108,13 @@ const serviceStatus = {
   status: "ok",
   instanceId: "i",
   version: "v",
-  schemaVersion: 6,
+  schemaVersion: 7,
   capabilities: {
-    scanProfiles: ["basic"],
+    scanProfiles: ["quick", "deep", "custom"],
+    profileViewports: {
+      quick: ["desktop"],
+      deep: ["mobile", "tablet", "desktop"],
+    },
     evidenceKinds: ["screenshot", "dom", "css"],
     blueprintSchemaVersions: [1],
     viewports: ["mobile", "tablet", "desktop"],
@@ -122,6 +126,13 @@ const serviceStatus = {
     runningJobs: 2,
     waitingJobs: 20,
     jobSeconds: 120,
+    viewportsPerScan: 3,
+    customViewport: {
+      minWidth: 320,
+      maxWidth: 3840,
+      minHeight: 320,
+      maxHeight: 2160,
+    },
     screenshotBytes: 1,
     domBytes: 1,
     cssBytes: 1,
@@ -277,6 +288,7 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
             "sessionId",
             "kind",
             "profile",
+            "viewports",
             "state",
             "stage",
             "targetUrl",
@@ -296,6 +308,7 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
             "sessionId",
             "kind",
             "profile",
+            "viewports",
             "state",
             "stage",
             "targetUrl",
@@ -315,6 +328,7 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
             "sessionId",
             "kind",
             "profile",
+            "viewports",
             "state",
             "stage",
             "targetUrl",
@@ -777,7 +791,8 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         projectId: project.id,
         sessionId: "01890000-0000-7000-9000-000000000001",
         kind: "scan",
-        profile: "basic",
+        profile: "custom",
+        viewports: ["mobile", "1440x900"],
         state: "queued",
         stage: null,
         targetUrl: "https://app.example/app",
@@ -816,7 +831,25 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           projectId: project.id,
           sessionId: job.sessionId,
           url: "https://app.example/app?x=1",
-          viewports: ["desktop", "mobile"],
+          viewports: ["1440x900", "mobile"],
+        },
+      });
+      const deep = await client.callTool({
+        name: "velltric_scan",
+        arguments: {
+          projectId: project.id,
+          sessionId: job.sessionId,
+          url: "https://app.example/app",
+          profile: "deep",
+        },
+      });
+      const retired = await client.callTool({
+        name: "velltric_scan",
+        arguments: {
+          projectId: project.id,
+          sessionId: job.sessionId,
+          url: "https://app.example/app",
+          profile: "basic",
         },
       });
       const unknownViewport = await client.callTool({
@@ -842,13 +875,21 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
       });
 
       expect(started.structuredContent).toStrictEqual(job);
+      expect(deep.isError).not.toBe(true);
+      expect(retired.isError).toBe(true);
       expect(unknownViewport.isError).toBe(true);
       expect(bodies).toStrictEqual([
         {
           projectId: project.id,
           sessionId: job.sessionId,
           url: "https://app.example/app?x=1",
-          viewports: ["desktop", "mobile"],
+          viewports: ["1440x900", "mobile"],
+        },
+        {
+          projectId: project.id,
+          sessionId: job.sessionId,
+          url: "https://app.example/app",
+          profile: "deep",
         },
       ]);
       expect(read.structuredContent).toStrictEqual(job);
@@ -856,6 +897,7 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
       expect(late.isError).toBe(true);
       expect(textOf(late)).toBe("The job has already finished. (job_finished)");
       expect(calls).toStrictEqual([
+        "POST http://127.0.0.1:43210/api/v1/scans",
         "POST http://127.0.0.1:43210/api/v1/scans",
         `GET http://127.0.0.1:43210/api/v1/jobs/${job.id}`,
         `POST http://127.0.0.1:43210/api/v1/jobs/${job.id}/cancel`,

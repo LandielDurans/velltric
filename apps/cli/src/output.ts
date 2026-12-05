@@ -95,7 +95,8 @@ export function serviceStatusLines(
   };
   return [
     statusLine(status, port),
-    `  database schema ${String(status.schemaVersion)}; scan profiles: ${capabilities.scanProfiles.join(", ")}; evidence: ${capabilities.evidenceKinds.join(", ")}; blueprint schema ${capabilities.blueprintSchemaVersions.join(", ")}; viewports: ${capabilities.viewports.join(", ")}; events: ${capabilities.events ? "yes" : "no"}`,
+    `  database schema ${String(status.schemaVersion)}; evidence: ${capabilities.evidenceKinds.join(", ")}; blueprint schema ${capabilities.blueprintSchemaVersions.join(", ")}; viewports: ${capabilities.viewports.join(", ")}; events: ${capabilities.events ? "yes" : "no"}`,
+    `  scan profiles: ${capabilities.scanProfiles.join(", ")}; quick: ${capabilities.profileViewports.quick.join(", ")}; deep: ${capabilities.profileViewports.deep.join(", ")}; custom: up to ${String(limits.viewportsPerScan)} viewports, named or sized ${String(limits.customViewport.minWidth)} to ${String(limits.customViewport.maxWidth)} wide and ${String(limits.customViewport.minHeight)} to ${String(limits.customViewport.maxHeight)} high`,
     `  limits: ${String(limits.openSessions)} sessions, idle ${String(limits.sessionIdleSeconds / 60)} min; ${String(limits.runningJobs)} running and ${String(limits.waitingJobs)} waiting jobs of ${String(limits.jobSeconds)} s at most per viewport; screenshot ${megabytes(limits.screenshotBytes)}, HTML ${megabytes(limits.domBytes)}, CSS ${megabytes(limits.cssBytes)}, blueprint ${String(limits.blueprintBytes / 1024)} KiB`,
     `  stored: ${String(usage.projects)} projects, ${String(usage.snapshots)} snapshots, ${String(usage.artifactFiles)} evidence files (${megabytes(usage.artifactBytes)}), database ${megabytes(usage.databaseBytes)}`,
   ];
@@ -171,7 +172,10 @@ export function jobLine(job: JobBody): string {
 
 /** A job and what it produced or why it failed. */
 export function jobLines(job: JobBody): string[] {
-  const lines = [jobLine(job)];
+  const lines = [
+    jobLine(job),
+    `  ${job.profile} profile: ${job.viewports.join(", ")}`,
+  ];
   // One block for each viewport that was captured.
   for (const capture of job.result?.captures ?? []) {
     const status =

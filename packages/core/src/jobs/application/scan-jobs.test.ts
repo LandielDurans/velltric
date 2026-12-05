@@ -13,7 +13,9 @@ import {
   SessionId,
   SessionNotFoundError,
   SnapshotId,
-  type ViewportName,
+  UnsupportedViewportError,
+  type Viewport,
+  viewportLabel,
   type ViewportScan,
 } from "../../capture/index.js";
 import {
@@ -33,11 +35,11 @@ import {
 import type { Job } from "../domain/job.js";
 import { JobId } from "../domain/job-id.js";
 import {
+  InvalidScanPlanError,
   JobFinishedError,
   JobNotFoundError,
   JobQueueFullError,
   UnsupportedProfileError,
-  UnsupportedViewportError,
 } from "./job-errors.js";
 import type { JobStore } from "./job-store.js";
 import { jobLimits, ScanJobs, type ScanSessions } from "./scan-jobs.js";
@@ -136,7 +138,8 @@ class Sessions implements ScanSessions {
       : [];
   }
 
-  readonly viewports: ViewportName[][] = [];
+  /** The viewports of each scan, as jobs write them. */
+  readonly viewports: string[][] = [];
 
   /**
    * As the session manager does: for each viewport, asks `steps`, then
@@ -146,10 +149,10 @@ class Sessions implements ScanSessions {
   async scan(
     sessionId: SessionId,
     url: string,
-    viewports: readonly ViewportName[],
+    viewports: readonly Viewport[],
     steps: ScanSteps,
   ): Promise<readonly ViewportScan[]> {
-    this.viewports.push([...viewports]);
+    this.viewports.push(viewports.map(viewportLabel));
     const scanned: ViewportScan[] = [];
     for (const viewport of viewports) {
       if (!steps.beforeViewport(viewport)) {
@@ -351,7 +354,10 @@ describe("ScanJobs viewports", () => {
     ["an unknown name", ["watch"]],
     ["an unknown name beside a known one", ["mobile", "watch"]],
     ["a repeated name", ["mobile", "mobile"]],
-    ["more than the names", ["mobile", "tablet", "desktop", "mobile"]],
+    ["a size repeating a name", ["mobile", "390x844"]],
+    ["a repeated size", ["1440x900", "1440x900"]],
+    ["a size out of bounds", ["mobile", "3841x900"]],
+    ["more than three", ["mobile", "tablet", "desktop", "1440x900"]],
   ])("refuses %s, queueing nothing", async (_description, viewports) => {
     const { submit, jobStore } = several(viewports);
 
@@ -544,7 +550,8 @@ describe("ScanJobs submission", () => {
     expect(job).toMatchObject({
       state: "queued",
       kind: "scan",
-      profile: "basic",
+      profile: "quick",
+      viewports: ["desktop"],
       stage: null,
       targetUrl: "https://app.example/app/home",
       startedAt: null,
@@ -577,7 +584,7 @@ describe("ScanJobs submission", () => {
         ],
       },
     });
-    // Without viewports, a scan observes the desktop one.
+    // Without a profile or viewports, a scan is quick: desktop only.
     expect(sessions.viewports).toStrictEqual([["desktop"]]);
     expect(jobs.get(job.id).startedAt).not.toBeNull();
     expect(jobs.get(job.id).finishedAt).not.toBeNull();
@@ -666,7 +673,7 @@ describe("ScanJobs submission", () => {
           projectId: projectA,
           sessionId: session(1),
           url,
-          profile: "deep",
+          profile: "basic",
         }),
       ),
       await failure(() =>
@@ -748,18 +755,88 @@ describe("ScanJobs submission", () => {
     });
     expect(sessions.captures).toHaveLength(0);
   });
+});
 
-  it("accepts the basic profile by name", async () => {
-    const { jobs } = setup();
+describe("ScanJobs profiles", () => {
+  const submitting = (profile?: string, viewports?: readonly string[]) => {
+    const context = setup();
+    const submit = () =>
+      context.jobs.submit({
+        projectId: projectA,
+        sessionId: session(1),
+        url: "https://app.example/app",
+        ...(profile === undefined ? {} : { profile }),
+        ...(viewports === undefined ? {} : { viewports }),
+      });
+    return { ...context, submit };
+  };
 
-    const job = await jobs.submit({
-      projectId: projectA,
-      sessionId: session(1),
-      url: "https://app.example/app",
-      profile: "basic",
-    });
+  it.each([
+    ["no profile", undefined, undefined, "quick", ["desktop"]],
+    ["quick", "quick", undefined, "quick", ["desktop"]],
+    ["deep", "deep", undefined, "deep", ["mobile", "tablet", "desktop"]],
+    [
+      "viewports without a profile",
+      undefined,
+      ["tablet"],
+      "custom",
+      ["tablet"],
+    ],
+    [
+      "custom sizes, named when a name fits, narrowest then shortest first",
+      "custom",
+      ["1440x1200", "390x844", "1440x900"],
+      "custom",
+      ["mobile", "1440x900", "1440x1200"],
+    ],
+  ])("plans %s", async (_description, profile, viewports, planned, labels) => {
+    const { submit, sessions, timers } = submitting(profile, viewports);
 
-    expect(job.profile).toBe("basic");
+    const job = await submit();
+    await settle();
+
+    expect(job).toMatchObject({ profile: planned, viewports: labels });
+    expect(sessions.viewports).toStrictEqual([labels]);
+    expect(timers.started.map((timer) => timer.milliseconds)).toStrictEqual([
+      labels.length * jobLimits.duration,
+    ]);
+  });
+
+  it.each([
+    ["a retired profile", "basic", undefined, UnsupportedProfileError],
+    ["an unknown profile", "Deep", undefined, UnsupportedProfileError],
+    ["quick with viewports", "quick", ["desktop"], InvalidScanPlanError],
+    ["deep with viewports", "deep", ["mobile"], InvalidScanPlanError],
+    ["custom without viewports", "custom", undefined, InvalidScanPlanError],
+    ["custom with a bad size", "custom", ["1440x90"], UnsupportedViewportError],
+  ])(
+    "refuses %s, queueing nothing",
+    async (_description, profile, viewports, refusal) => {
+      const { submit, jobStore, sessions } = submitting(profile, viewports);
+
+      expect(await failure(submit)).toBeInstanceOf(refusal);
+      expect(jobStore.saved).toStrictEqual([]);
+      expect(sessions.calls).toStrictEqual([]);
+    },
+  );
+
+  it("records each capture under its viewport, a size by its size", async () => {
+    const { submit, sessions, jobs } = submitting("custom", [
+      "1920x1080",
+      "mobile",
+    ]);
+    const job = await submit();
+    for (const number of [1, 2]) {
+      await settle();
+      sessions.navigations[number - 1]?.resolve(loaded);
+      await settle();
+      sessions.captures[number - 1]?.resolve(capturedAt(number));
+    }
+    await settle();
+
+    expect(
+      jobs.get(job.id).result?.captures.map((capture) => capture.viewport),
+    ).toStrictEqual(["mobile", "1920x1080"]);
   });
 });
 

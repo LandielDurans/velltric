@@ -3,9 +3,11 @@ import {
   createProject,
   grantScope,
   type HostResolver,
+  namedViewports,
   readEvidence,
   revokeScopeGrant,
   SessionManager,
+  viewportLabel,
 } from "@velltric/core";
 import { mkdtempSync, rmSync } from "node:fs";
 import { chromium } from "playwright-core";
@@ -316,18 +318,16 @@ describe("scans at responsive viewports", () => {
     const scanned = await manager.scan(
       session.id,
       `${origin}/app/responsive`,
-      ["mobile", "tablet", "desktop"],
+      [namedViewports.mobile, namedViewports.tablet, namedViewports.desktop],
       { beforeViewport: () => true, afterNavigation: () => true },
     );
     const captures = scanned.map((viewport) =>
       "capture" in viewport ? viewport.capture : undefined,
     );
 
-    expect(scanned.map((viewport) => viewport.viewport)).toStrictEqual([
-      "mobile",
-      "tablet",
-      "desktop",
-    ]);
+    expect(
+      scanned.map((viewport) => viewportLabel(viewport.viewport)),
+    ).toStrictEqual(["mobile", "tablet", "desktop"]);
     expect(captures.map((capture) => capture?.snapshot.viewport)).toStrictEqual(
       [
         { width: 390, height: 844 },
@@ -372,6 +372,46 @@ describe("scans at responsive viewports", () => {
   }, 60_000);
 });
 
+describe("scans at sizes without a name", () => {
+  it("captures at each size, the device not emulated only below desktop width", async () => {
+    const { manager, session, origin, bytesOf } = await setup();
+
+    const scanned = await manager.scan(
+      session.id,
+      `${origin}/app/responsive`,
+      [
+        { width: 480, height: 700 },
+        { width: 1920, height: 1080 },
+      ],
+      { beforeViewport: () => true, afterNavigation: () => true },
+    );
+    const captures = scanned.map((viewport) =>
+      "capture" in viewport ? viewport.capture : undefined,
+    );
+
+    expect(
+      captures.map((capture) => [
+        capture?.snapshot.viewport,
+        capture?.snapshot.limitations.includes("device_not_emulated"),
+        capture?.blueprint?.style.samples.find(
+          (sample) => sample.element === "h1",
+        )?.fontSize,
+      ]),
+    ).toStrictEqual([
+      [{ width: 480, height: 700 }, true, "20px"],
+      [{ width: 1920, height: 1080 }, false, "40px"],
+    ]);
+    const widths: number[] = [];
+    for (const capture of captures) {
+      const shot = capture?.evidence.find((item) => item.kind === "screenshot");
+      widths.push(
+        shot === undefined ? 0 : pngSize(await bytesOf(shot.id)).width,
+      );
+    }
+    expect(widths).toStrictEqual([480, 1920]);
+  }, 60_000);
+});
+
 describe("scans at responsive viewports, with hostile pages", () => {
   it("loads a URL with a fragment again at every viewport", async () => {
     const { manager, session, origin } = await setup();
@@ -379,7 +419,7 @@ describe("scans at responsive viewports, with hostile pages", () => {
     const scanned = await manager.scan(
       session.id,
       `${origin}/app/responsive#top`,
-      ["mobile", "desktop"],
+      [namedViewports.mobile, namedViewports.desktop],
       { beforeViewport: () => true, afterNavigation: () => true },
     );
 
@@ -402,15 +442,14 @@ describe("scans at responsive viewports, with hostile pages", () => {
     const scanned = await manager.scan(
       session.id,
       `${origin}/app/spin`,
-      ["mobile", "desktop"],
+      [namedViewports.mobile, namedViewports.desktop],
       // The spinning page is not captured: only leaving it is tested.
       { beforeViewport: () => true, afterNavigation: () => false },
     );
 
-    expect(scanned.map((viewport) => viewport.viewport)).toStrictEqual([
-      "mobile",
-      "desktop",
-    ]);
+    expect(
+      scanned.map((viewport) => viewportLabel(viewport.viewport)),
+    ).toStrictEqual(["mobile", "desktop"]);
     // Every step is bounded: clearing, resizing and navigating.
     expect(Date.now() - started).toBeLessThan(30_000);
   }, 60_000);

@@ -46,6 +46,10 @@ Decided for jobs (VLT-FND-014):
 
 - Schema version 6 adds a `STRICT` table `jobs`: identifier, project, session, kind (`scan`), profile, state, stage, target URL without query string or fragment, creation, start and finish times, result and limitations as JSON, and error code. A row is validated when read, including the agreement between state, times, result and error, and a stored job that fails is reported with `StoredJobIntegrityError`. Version 5 is upgraded only when it holds exactly the schema this code wrote. Jobs are deleted with their project.
 
+Decided for analysis profiles (VLT-ANL-002):
+
+- Schema version 7 adds the column `viewports` to `jobs`: the job's plan, a JSON list of viewport names or sizes. The upgrade gives a job stored before the viewports its result captured, in order, or `["desktop"]` when its result lists no captures; the viewports a job of VLT-ANL-001 failed at were never recorded, so its plan lacks them. Version 6 is upgraded only when it holds exactly the schema this code wrote. A row is validated against its profile: `quick` and `deep` have their own plans, `custom` one to three distinct viewports in order, each capture of its result is at a later viewport of the plan than the one before, and a `completed` job captured every viewport of its plan. A row with the retired `basic` profile reads as `quick` when its plan is `["desktop"]` and as `custom` otherwise; its profile is not rewritten.
+
 Decided for deletion and storage reclamation (VLT-FND-016):
 
 - Deleting a project removes it with its references, scope grants, snapshots, evidence records, blueprints and jobs in one transaction. It is refused while the project has an open session or an unfinished job.

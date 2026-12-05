@@ -31,10 +31,9 @@ import {
   type EvidenceKind,
   evidenceMediaTypes,
   evidenceSizeLimits,
-  namedViewports,
+  isNarrowerThanDesktop,
   type Snapshot,
-  viewportName,
-  type ViewportName,
+  type Viewport,
 } from "../domain/snapshot.js";
 import type { ArtifactStore } from "./artifact-store.js";
 import type {
@@ -105,13 +104,13 @@ export interface CaptureResult {
 /** What a scan observed at one viewport. */
 export type ViewportScan =
   | {
-      readonly viewport: ViewportName;
+      readonly viewport: Viewport;
       readonly navigation: NavigationResult;
       /** `undefined` when the caller chose not to capture. */
       readonly capture: CaptureResult | undefined;
     }
   | {
-      readonly viewport: ViewportName;
+      readonly viewport: Viewport;
       /** Why the viewport failed, as `navigate` or `capture` raised it. */
       readonly error: unknown;
     };
@@ -119,12 +118,9 @@ export type ViewportScan =
 /** What the caller of a scan decides between its steps. */
 export interface ScanSteps {
   /** Before a viewport; false stops the scan, and no other viewport runs. */
-  beforeViewport(viewport: ViewportName): boolean;
+  beforeViewport(viewport: Viewport): boolean;
   /** After its navigation; false leaves the viewport without a capture. */
-  afterNavigation(
-    viewport: ViewportName,
-    navigation: NavigationResult,
-  ): boolean;
+  afterNavigation(viewport: Viewport, navigation: NavigationResult): boolean;
 }
 
 /** An open session as callers see it. */
@@ -282,7 +278,7 @@ export class SessionManager {
   async scan(
     sessionId: SessionId,
     url: string,
-    viewports: readonly ViewportName[],
+    viewports: readonly Viewport[],
     steps: ScanSteps,
   ): Promise<readonly ViewportScan[]> {
     const entry = this.#entry(sessionId);
@@ -303,7 +299,7 @@ export class SessionManager {
           }
           try {
             await entry.browserSession.clear();
-            await entry.browserSession.resize(namedViewports[viewport]);
+            await entry.browserSession.resize(viewport);
             const navigation = await this.#navigateIn(entry, url);
             const capture = steps.afterNavigation(viewport, navigation)
               ? await this.#captureIn(entry)
@@ -405,8 +401,8 @@ export class SessionManager {
     }
 
     const limitations = new Set<CaptureLimitation>(raw.limitations);
-    // Only the size of a smaller viewport is emulated, not the device.
-    if (viewportName(raw.viewport) !== "desktop") {
+    // Only the size of a narrower viewport is emulated, not the device.
+    if (isNarrowerThanDesktop(raw.viewport)) {
       limitations.add("device_not_emulated");
     }
     // Raw content far beyond its limit is not even sanitized: a page must

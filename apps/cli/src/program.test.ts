@@ -685,7 +685,8 @@ describe("velltric scan and job", () => {
     projectId: project.id,
     sessionId: "01890000-0000-7000-9000-000000000001",
     kind: "scan",
-    profile: "basic",
+    profile: "quick",
+    viewports: ["desktop"],
     state: "queued",
     stage: null,
     targetUrl: "https://app.example/app",
@@ -702,8 +703,11 @@ describe("velltric scan and job", () => {
     stage: "capturing",
     startedAt: "2026-11-30T12:00:01.000Z",
   };
+  // A deep scan whose tablet viewport failed.
   const partial = {
     ...running,
+    profile: "deep",
+    viewports: ["mobile", "tablet", "desktop"],
     state: "partial",
     finishedAt: "2026-11-30T12:00:05.000Z",
     result: {
@@ -728,7 +732,7 @@ describe("velltric scan and job", () => {
         },
       ],
     },
-    limitations: ["blueprint_not_derived"],
+    limitations: ["blueprint_not_derived", "viewport_failed"],
   };
   const failed = {
     ...running,
@@ -812,48 +816,69 @@ describe("velltric scan and job", () => {
     expect(calls).toStrictEqual(["POST http://127.0.0.1:43210/api/v1/scans"]);
     expect(output.stdout).toStrictEqual([
       `${job.id}  queued  https://app.example/app`,
+      "  quick profile: desktop",
     ]);
   });
 
-  it("scans at the viewports given, and refuses an unknown one as a usage error", async () => {
+  it("scans with the profile and viewports given, and refuses others as a usage error", async () => {
     const output = recorder();
     const sent: Sent[] = [];
+    const scanWith = (...options: string[]) =>
+      runCli(
+        [
+          "scan",
+          ...options,
+          project.id,
+          job.sessionId,
+          "https://app.example/app",
+        ],
+        output,
+        recording(sent, "secret-token", 202, job),
+      );
 
-    const code = await runCli(
-      [
-        "scan",
-        "--viewports",
-        "desktop, mobile",
-        project.id,
-        job.sessionId,
-        "https://app.example/app",
-      ],
-      output,
-      recording(sent, "secret-token", 202, job),
-    );
-    const refused = await runCli(
-      [
-        "scan",
-        "--viewports",
-        "mobile,watch",
-        project.id,
-        job.sessionId,
-        "https://app.example/app",
-      ],
-      output,
-      recording(sent, "secret-token", 202, job),
-    );
+    const codes = [
+      await scanWith("--viewports", "desktop, 1440x900"),
+      await scanWith("--profile", "deep"),
+      await scanWith("--profile", "custom", "--viewports", "mobile"),
+      await scanWith("--viewports", "mobile,watch"),
+      await scanWith("--viewports", "1440X900"),
+      await scanWith("--profile", "basic"),
+    ];
 
-    expect([code, refused]).toStrictEqual([exitCodes.success, exitCodes.usage]);
+    expect(codes).toStrictEqual([
+      exitCodes.success,
+      exitCodes.success,
+      exitCodes.success,
+      exitCodes.usage,
+      exitCodes.usage,
+      exitCodes.usage,
+    ]);
     expect(sent.map((request) => request.body)).toStrictEqual([
       {
         projectId: project.id,
         sessionId: job.sessionId,
         url: "https://app.example/app",
-        viewports: ["desktop", "mobile"],
+        viewports: ["desktop", "1440x900"],
+      },
+      {
+        projectId: project.id,
+        sessionId: job.sessionId,
+        url: "https://app.example/app",
+        profile: "deep",
+      },
+      {
+        projectId: project.id,
+        sessionId: job.sessionId,
+        url: "https://app.example/app",
+        profile: "custom",
+        viewports: ["mobile"],
       },
     ]);
-    expect(output.stderr.join("\n")).toContain("mobile, tablet, desktop");
+    const errors = output.stderr.join("\n");
+    expect(errors).toContain(
+      "mobile, tablet, desktop or a size such as 1440x900",
+    );
+    expect(errors).toContain("quick, deep, custom");
   });
 
   it("waits for the job with --wait, reading it between pauses", async () => {
@@ -883,13 +908,14 @@ describe("velltric scan and job", () => {
     ]);
     expect(output.stdout).toStrictEqual([
       `${job.id}  partial (capturing)  https://app.example/app`,
+      "  deep profile: mobile, tablet, desktop",
       "  mobile: loaded https://app.example/app (status 200); 0 requests outside the scope blocked",
       "    snapshot 01890000-0000-7000-a000-000000000002",
       "    blueprint 01890000-0000-7000-a000-000000000009",
       "  desktop: loaded https://app.example/app (status 200); 1 requests outside the scope blocked; origins: https://fonts.example",
       "    snapshot 01890000-0000-7000-a000-000000000001",
       "    no blueprint derived",
-      "  limitations: blueprint_not_derived",
+      "  limitations: blueprint_not_derived, viewport_failed",
     ]);
   });
 
@@ -1107,6 +1133,7 @@ describe("velltric scan and job", () => {
     ]);
     expect(output.stdout).toStrictEqual([
       `${job.id}  failed (navigating)  https://app.example/app`,
+      "  quick profile: desktop",
       "  error: navigation_failed",
       `${job.id}  cancelling (capturing)  https://app.example/app`,
       `${job.id}  partial (capturing)  https://app.example/app`,
@@ -1535,9 +1562,13 @@ describe("velltric", () => {
           status: "ok",
           instanceId: "instance",
           version: "1.2.3",
-          schemaVersion: 6,
+          schemaVersion: 7,
           capabilities: {
-            scanProfiles: ["basic"],
+            scanProfiles: ["quick", "deep", "custom"],
+            profileViewports: {
+              quick: ["desktop"],
+              deep: ["mobile", "tablet", "desktop"],
+            },
             evidenceKinds: ["screenshot", "dom", "css"],
             blueprintSchemaVersions: [1],
             viewports: ["mobile", "tablet", "desktop"],
@@ -1549,6 +1580,13 @@ describe("velltric", () => {
             runningJobs: 2,
             waitingJobs: 20,
             jobSeconds: 120,
+            viewportsPerScan: 3,
+            customViewport: {
+              minWidth: 320,
+              maxWidth: 3840,
+              minHeight: 320,
+              maxHeight: 2160,
+            },
             screenshotBytes: 20 * 1024 * 1024,
             domBytes: 10 * 1024 * 1024,
             cssBytes: 10 * 1024 * 1024,
@@ -1571,7 +1609,8 @@ describe("velltric", () => {
     ]);
     expect(output.stdout).toStrictEqual([
       "Velltric daemon is running: version 1.2.3, instance instance, port 43210.",
-      "  database schema 6; scan profiles: basic; evidence: screenshot, dom, css; blueprint schema 1; viewports: mobile, tablet, desktop; events: no",
+      "  database schema 7; evidence: screenshot, dom, css; blueprint schema 1; viewports: mobile, tablet, desktop; events: no",
+      "  scan profiles: quick, deep, custom; quick: desktop; deep: mobile, tablet, desktop; custom: up to 3 viewports, named or sized 320 to 3840 wide and 320 to 2160 high",
       "  limits: 4 sessions, idle 15 min; 2 running and 20 waiting jobs of 120 s at most per viewport; screenshot 20 MB, HTML 10 MB, CSS 10 MB, blueprint 256 KiB",
       "  stored: 2 projects, 7 snapshots, 15 evidence files (3 MB), database 1 MB",
     ]);

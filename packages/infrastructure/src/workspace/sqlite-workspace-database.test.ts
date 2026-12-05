@@ -118,6 +118,28 @@ const version5Schema = [
   "CREATE INDEX blueprints_by_project ON blueprints (project_id)",
 ];
 
+const version6Schema = [
+  ...version5Schema,
+  `CREATE TABLE jobs (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects (id),
+    session_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('scan')),
+    profile TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'cancelling',
+      'completed', 'partial', 'failed', 'cancelled', 'interrupted')),
+    stage TEXT CHECK (stage IN ('navigating', 'capturing')),
+    target_url TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    result TEXT CHECK (json_valid(result)),
+    error TEXT,
+    limitations TEXT NOT NULL CHECK (json_valid(limitations))
+  ) STRICT`,
+  "CREATE INDEX jobs_by_project ON jobs (project_id, created_at)",
+];
+
 /** Handles opened by a test; every one is closed after the test. */
 const openHandles: { close(): unknown }[] = [];
 let directory: string | undefined;
@@ -255,13 +277,13 @@ describe("SqliteWorkspaceDatabase", () => {
     ).toBe("Checkout redesign");
   });
 
-  it("creates the whole schema at version 6 in an empty database", () => {
+  it("creates the whole schema at version 7 in an empty database", () => {
     const location = databasePath();
     openDatabase(location).close();
 
     const raw = openRaw(location);
 
-    expect(raw.pragma("user_version", { simple: true })).toBe(6);
+    expect(raw.pragma("user_version", { simple: true })).toBe(7);
     expect(
       raw
         .prepare(
@@ -280,7 +302,7 @@ describe("SqliteWorkspaceDatabase", () => {
     ]);
   });
 
-  it("upgrades a version 1 database to version 6 and keeps its projects", () => {
+  it("upgrades a version 1 database to version 7 and keeps its projects", () => {
     const location = databasePath();
     const raw = new Database(location);
     raw.exec(
@@ -305,10 +327,10 @@ describe("SqliteWorkspaceDatabase", () => {
     ).toStrictEqual([]);
     database.close();
     const check = openRaw(location);
-    expect(check.pragma("user_version", { simple: true })).toBe(6);
+    expect(check.pragma("user_version", { simple: true })).toBe(7);
   });
 
-  it("upgrades a version 2 database to version 6 and keeps its projects and references", () => {
+  it("upgrades a version 2 database to version 7 and keeps its projects and references", () => {
     const location = databasePath();
     writeRaw(location, version2Schema, 2);
     const raw = new Database(location);
@@ -333,10 +355,10 @@ describe("SqliteWorkspaceDatabase", () => {
       database.scopeGrants.listGrants(ProjectId.from(firstId)),
     ).toStrictEqual([]);
     database.close();
-    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(6);
+    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(7);
   });
 
-  it("upgrades a version 3 database to version 6 and keeps its scope grants", () => {
+  it("upgrades a version 3 database to version 7 and keeps its scope grants", () => {
     const location = databasePath();
     writeRaw(location, version3Schema, 3);
     const raw = new Database(location);
@@ -361,7 +383,7 @@ describe("SqliteWorkspaceDatabase", () => {
       database.snapshots.listSnapshots(ProjectId.from(firstId), 10),
     ).toStrictEqual([]);
     database.close();
-    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(6);
+    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(7);
   });
 
   it.each([
@@ -492,7 +514,7 @@ describe("SqliteWorkspaceDatabase", () => {
     },
   );
 
-  it("upgrades a version 4 database to version 6 and keeps its snapshots and evidence", () => {
+  it("upgrades a version 4 database to version 7 and keeps its snapshots and evidence", () => {
     const location = databasePath();
     writeRaw(location, version4Schema, 4);
     const raw = new Database(location);
@@ -526,7 +548,7 @@ describe("SqliteWorkspaceDatabase", () => {
       database.snapshots.findLatestBlueprint(ProjectId.from(firstId)),
     ).toBeUndefined();
     database.close();
-    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(6);
+    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(7);
   });
 
   it("refuses a version 4 database that lacks its evidence table", () => {
@@ -540,7 +562,7 @@ describe("SqliteWorkspaceDatabase", () => {
     expect(fileDigest(location)).toBe(before);
   });
 
-  it("upgrades a version 5 database to version 6 and keeps its projects", () => {
+  it("upgrades a version 5 database to version 7 and keeps its projects", () => {
     const location = databasePath();
     writeRaw(location, version5Schema, 5);
     const raw = new Database(location);
@@ -556,7 +578,94 @@ describe("SqliteWorkspaceDatabase", () => {
     ).toBe("Kept");
     expect(database.jobs.list(ProjectId.from(firstId), 10)).toStrictEqual([]);
     database.close();
-    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(6);
+    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(7);
+  });
+
+  it("upgrades a version 6 database to version 7, its jobs planned from what they captured", () => {
+    const location = databasePath();
+    writeRaw(location, version6Schema, 6);
+    const raw = new Database(location);
+    raw
+      .prepare("INSERT INTO projects (id, name) VALUES (?, ?)")
+      .run(firstId, "Kept");
+    const snapshotId = "01890000-0000-7000-a000-000000000500";
+    raw
+      .prepare(
+        "INSERT INTO jobs (id, project_id, session_id, kind, profile, state, stage, target_url, created_at, started_at, finished_at, result, error, limitations) VALUES (?, ?, ?, 'scan', 'basic', 'completed', 'capturing', ?, ?, ?, ?, ?, NULL, '[]')",
+      )
+      .run(
+        "01890000-0000-7000-a000-000000000001",
+        firstId,
+        "01890000-0000-7000-9000-000000000001",
+        "https://a.example/",
+        "2026-11-30T10:00:00.000Z",
+        "2026-11-30T10:00:01.000Z",
+        "2026-11-30T10:00:02.000Z",
+        JSON.stringify({
+          url: "https://a.example/",
+          status: 200,
+          blockedRequests: 0,
+          snapshotId,
+          blueprintId: null,
+        }),
+      );
+    // A basic scan of VLT-ANL-001 at two viewports.
+    const capture = (viewport: string) => ({
+      viewport,
+      url: "https://a.example/",
+      status: 200,
+      blockedRequests: 0,
+      blockedOrigins: [],
+      snapshotId,
+      blueprintId: null,
+    });
+    raw
+      .prepare(
+        "INSERT INTO jobs (id, project_id, session_id, kind, profile, state, stage, target_url, created_at, started_at, finished_at, result, error, limitations) VALUES (?, ?, ?, 'scan', 'basic', 'partial', 'capturing', ?, ?, ?, ?, ?, NULL, '[\"viewport_failed\"]')",
+      )
+      .run(
+        "01890000-0000-7000-a000-000000000002",
+        firstId,
+        "01890000-0000-7000-9000-000000000001",
+        "https://a.example/",
+        "2026-11-30T11:00:00.000Z",
+        "2026-11-30T11:00:01.000Z",
+        "2026-11-30T11:00:02.000Z",
+        JSON.stringify({ captures: [capture("mobile"), capture("desktop")] }),
+      );
+    raw.close();
+
+    const database = openDatabase(location);
+
+    expect(database.jobs.list(ProjectId.from(firstId), 10)).toMatchObject([
+      {
+        profile: "custom",
+        viewports: ["mobile", "desktop"],
+        state: "partial",
+        result: {
+          captures: [{ viewport: "mobile" }, { viewport: "desktop" }],
+        },
+      },
+      {
+        profile: "quick",
+        viewports: ["desktop"],
+        state: "completed",
+        result: { captures: [{ viewport: "desktop", snapshotId }] },
+      },
+    ]);
+    database.close();
+    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(7);
+  });
+
+  it("refuses a version 6 database that lacks its jobs index", () => {
+    const location = databasePath();
+    writeRaw(location, version6Schema.slice(0, -1), 6);
+    const before = fileDigest(location);
+
+    const error = thrownBy(() => openDatabase(location));
+
+    expect(error).toHaveProperty("reason", "not_a_project_database");
+    expect(fileDigest(location)).toBe(before);
   });
 
   it("refuses a version 5 database that lacks its blueprints index", () => {
@@ -570,7 +679,7 @@ describe("SqliteWorkspaceDatabase", () => {
     expect(fileDigest(location)).toBe(before);
   });
 
-  it("opens a version 6 database without modifying it", () => {
+  it("opens a version 7 database without modifying it", () => {
     const location = databasePath();
     openDatabase(location).close();
     const before = fileDigest(location);
@@ -584,7 +693,7 @@ describe("SqliteWorkspaceDatabase", () => {
     const location = databasePath();
     const raw = openRaw(location);
     raw.exec("CREATE TABLE projects (id TEXT, name TEXT, extra TEXT)");
-    raw.pragma("user_version = 7");
+    raw.pragma("user_version = 8");
     raw.close();
     const before = fileDigest(location);
 
@@ -981,7 +1090,8 @@ describe("SqliteWorkspaceDatabase.eraseProject", () => {
       projectId,
       sessionId: SessionId.from(id("9000")),
       kind: "scan",
-      profile: "basic",
+      profile: "quick",
+      viewports: ["desktop"],
       state: "queued",
       stage: null,
       targetUrl: "https://a.example/",
