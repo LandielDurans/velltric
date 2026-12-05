@@ -61,6 +61,11 @@ export interface RawCapture {
   /** The URL of the page that was captured. */
   readonly url: string;
   readonly viewport: Viewport;
+  /**
+   * The size of the page's scrollable area when its elements were read, in
+   * CSS pixels.
+   */
+  readonly pageSize: { readonly width: number; readonly height: number };
   /** The main document; shadow trees and other frames are left out. */
   readonly document: DomNode;
   /** The main frame's style sheets, in document order, without duplicates. */
@@ -69,8 +74,9 @@ export interface RawCapture {
     readonly text: string;
   }[];
   /**
-   * Computed styles (`computedStyleProperties`) of the main document's
-   * rendered elements with a non-empty box, in document order, bounded.
+   * Computed styles (`computedStyleProperties`), boxes and parents of the
+   * main document's rendered elements with a non-empty box, in document
+   * order, bounded.
    */
   readonly styles: readonly StyledElement[];
   /** The full page as PNG, clipped to a bounded height. */

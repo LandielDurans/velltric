@@ -421,15 +421,16 @@ export class SessionManager {
       (total, sheet) => total + sheet.text.length,
       0,
     );
-    const css =
+    const sheets =
       rawCss > rawSizeFactor * evidenceSizeLimits.css
         ? undefined
-        : raw.styleSheets
-            .map(
-              (sheet) =>
-                `/* source: ${sanitizeUrl(sheet.sourceUrl).replace(/\*\//g, "* /")} */\n${sanitizeCss(sheet.text)}\n`,
-            )
-            .join("\n");
+        : raw.styleSheets.map((sheet) => ({
+            source: sanitizeUrl(sheet.sourceUrl).replace(/\*\//g, "* /"),
+            text: sanitizeCss(sheet.text),
+          }));
+    const css = sheets
+      ?.map((sheet) => `/* source: ${sheet.source} */\n${sheet.text}\n`)
+      .join("\n");
 
     const contents: [EvidenceKind, Uint8Array | undefined][] = [
       ["screenshot", raw.screenshot],
@@ -470,6 +471,7 @@ export class SessionManager {
             url,
             capturedAt,
             raw,
+            css: sheets?.map((sheet) => sheet.text),
             limitations: [...limitations].toSorted(),
             snapshotId: snapshotId.value,
             evidence,
@@ -615,6 +617,8 @@ export class SessionManager {
     readonly url: string;
     readonly capturedAt: string;
     readonly raw: RawCapture;
+    /** The sanitized style sheets, or `undefined` when too large. */
+    readonly css: readonly string[] | undefined;
     readonly limitations: readonly CaptureLimitation[];
     readonly snapshotId: string;
     readonly evidence: readonly Evidence[];
@@ -628,9 +632,11 @@ export class SessionManager {
             referenceId: this.#referenceOf(input.projectId, input.url),
             url: input.url,
             viewport: input.raw.viewport,
+            pageSize: input.raw.pageSize,
             capturedAt: input.capturedAt,
             document: input.raw.document,
             styles: input.raw.styles,
+            css: input.css,
             limitations: input.limitations,
             snapshotId: input.snapshotId,
             evidence: input.evidence.map((entry) => ({

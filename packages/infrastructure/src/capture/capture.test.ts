@@ -91,6 +91,35 @@ const responsive = `<!doctype html><title>Responsive</title>
 </style>
 <h1>Title</h1><nav class="wide"><a href="/app/a">A</a></nav>`;
 
+/**
+ * A page laid out with a sticky header, a flex row, a grid and media
+ * queries: four grid columns from 768 pixels, more padding from 1024, and a
+ * banner too wide below 500.
+ */
+const laidOut = `<!doctype html><html lang="en"><head><title>Layout</title>
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif }
+  header { position: sticky; top: 0; height: 60px; display: flex; justify-content: space-between; align-items: center; padding: 0 24px }
+  nav { display: flex; gap: 16px }
+  main { max-width: 960px; margin: 0 auto; padding: 32px 16px }
+  .row { display: flex; flex-wrap: wrap; gap: 12px 24px }
+  .row > div { width: 100px; height: 50px }
+  .grid { display: grid; grid-template-columns: [full-start] repeat(2, 1fr) [full-end]; grid-auto-rows: 80px; gap: 8px; margin-top: 24px }
+  .banner { height: 10px }
+  footer { height: 100px }
+  @media (min-width: 768px) { .grid { grid-template-columns: repeat(4, 1fr) } }
+  @media (width >= 1024px) { main { padding: 48px } }
+  @media (max-width: 500px) { .banner { width: 600px } }
+</style></head><body>
+<header><a href="/app/">Logo</a><nav><a href="/app/a">A</a><a href="/app/b">B</a></nav></header>
+<main><h1>Layout</h1>
+<section class="row"><div></div><div></div><div></div></section>
+<section class="grid"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div></section>
+<div class="banner"></div>
+</main>
+<footer>Footer</footer>
+</body></html>`;
+
 /** A page whose script never yields once loaded. */
 const spinning = `<!doctype html><title>Spin</title>
 <script>addEventListener("load", () => setTimeout(() => { for (;;) {} }, 0));</script>`;
@@ -118,9 +147,11 @@ async function site(): Promise<string> {
           ? styled
           : path === "/app/responsive"
             ? responsive
-            : path === "/app/spin"
-              ? spinning
-              : secrets,
+            : path === "/app/layout"
+              ? laidOut
+              : path === "/app/spin"
+                ? spinning
+                : secrets,
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -409,6 +440,207 @@ describe("scans at sizes without a name", () => {
       );
     }
     expect(widths).toStrictEqual([480, 1920]);
+  }, 60_000);
+});
+
+describe("layout of real captures", () => {
+  it("records the page's regions, containers, spacing and breakpoints as each viewport renders them", async () => {
+    const { manager, session, origin } = await setup();
+
+    const scanned = await manager.scan(
+      session.id,
+      `${origin}/app/layout`,
+      [namedViewports.mobile, namedViewports.desktop],
+      { beforeViewport: () => true, afterNavigation: () => true },
+    );
+    const [mobile, desktop] = scanned.map((viewport) => {
+      const blueprint =
+        "capture" in viewport ? viewport.capture?.blueprint : undefined;
+      return blueprint?.schemaVersion === 2 ? blueprint.layout : undefined;
+    });
+    // Boxes that depend on no font: text widths differ between systems.
+    const boxes = (layout: typeof mobile) =>
+      layout?.regions
+        .filter((region) => region.element !== "nav")
+        .map((region) => [region.element, region.box]);
+    const containers = (layout: typeof mobile) =>
+      layout?.containers.map((container) => [
+        container.element,
+        container.display,
+        container.direction ?? `${String(container.columns)} columns`,
+        container.wrap ?? `${String(container.rows)} rows`,
+        container.rowGap,
+        container.columnGap,
+        container.justifyContent,
+        container.alignItems,
+        container.children,
+      ]);
+
+    // The banner is too wide below 500 pixels: the content is wider than the viewport.
+    expect(mobile?.page).toStrictEqual({
+      width: 616,
+      height: 844,
+      horizontalOverflow: true,
+    });
+    expect(desktop?.page).toStrictEqual({
+      width: 1280,
+      height: 800,
+      horizontalOverflow: false,
+    });
+    expect(mobile?.regions.map((region) => region.element)).toStrictEqual([
+      "header",
+      "nav",
+      "main",
+      "h1",
+      "section",
+      "section",
+      "footer",
+    ]);
+    expect(mobile?.regions[0]).toMatchObject({
+      display: "flex",
+      position: "sticky",
+    });
+    expect(mobile?.regions[1]?.box).toMatchObject({ y: 18, height: 24 });
+    expect(boxes(mobile)).toStrictEqual([
+      ["header", { x: 0, y: 0, width: 390, height: 60 }],
+      ["main", { x: 0, y: 60, width: 390, height: 495 }],
+      ["h1", { x: 16, y: 113, width: 358, height: 48 }],
+      ["section", { x: 16, y: 183, width: 358, height: 50 }],
+      ["section", { x: 16, y: 257, width: 358, height: 256 }],
+      ["footer", { x: 0, y: 555, width: 390, height: 100 }],
+    ]);
+    expect(boxes(desktop)).toStrictEqual([
+      ["header", { x: 0, y: 0, width: 1280, height: 60 }],
+      ["main", { x: 112, y: 60, width: 1056, height: 439 }],
+      ["h1", { x: 160, y: 129, width: 960, height: 48 }],
+      ["section", { x: 160, y: 199, width: 960, height: 50 }],
+      ["section", { x: 160, y: 273, width: 960, height: 168 }],
+      ["footer", { x: 0, y: 499, width: 1280, height: 100 }],
+    ]);
+
+    // Largest first; the grid has two columns below 768 pixels, four above.
+    const header = [
+      "header",
+      "flex",
+      "row",
+      "nowrap",
+      "normal",
+      "normal",
+      "space-between",
+      "center",
+      2,
+    ];
+    const row = [
+      "section",
+      "flex",
+      "row",
+      "wrap",
+      "12px",
+      "24px",
+      "normal",
+      "normal",
+      3,
+    ];
+    const nav = [
+      "nav",
+      "flex",
+      "row",
+      "nowrap",
+      "16px",
+      "16px",
+      "normal",
+      "normal",
+      2,
+    ];
+    expect(containers(mobile)).toStrictEqual([
+      [
+        "section",
+        "grid",
+        "2 columns",
+        "3 rows",
+        "8px",
+        "8px",
+        "normal",
+        "normal",
+        5,
+      ],
+      header,
+      row,
+      nav,
+    ]);
+    expect(containers(desktop)).toStrictEqual([
+      [
+        "section",
+        "grid",
+        "4 columns",
+        "2 rows",
+        "8px",
+        "8px",
+        "normal",
+        "normal",
+        5,
+      ],
+      header,
+      row,
+      nav,
+    ]);
+    expect(mobile?.containers[0]?.box).toStrictEqual({
+      x: 16,
+      y: 257,
+      width: 358,
+      height: 256,
+    });
+
+    // Flex items are blockified, so the links count as blocks.
+    for (const layout of [mobile, desktop]) {
+      expect(layout?.display).toStrictEqual({
+        block: 17,
+        inline: 0,
+        "inline-block": 0,
+        flex: 3,
+        "inline-flex": 0,
+        grid: 1,
+        "inline-grid": 0,
+        table: 0,
+        other: 0,
+      });
+      expect(layout?.positioned).toStrictEqual({
+        relative: 0,
+        absolute: 0,
+        fixed: 0,
+        sticky: 1,
+      });
+      expect(layout?.spacing.gap).toStrictEqual([
+        { value: "16px", uses: 2 },
+        { value: "8px", uses: 2 },
+        { value: "12px", uses: 1 },
+        { value: "24px", uses: 1 },
+      ]);
+      expect(layout?.breakpoints).toStrictEqual([
+        { feature: "max-width", width: "500px", conditions: 1 },
+        { feature: "min-width", width: "768px", conditions: 1 },
+        { feature: "min-width", width: "1024px", conditions: 1 },
+      ]);
+    }
+    // Margins set to auto are reported as the space they take.
+    expect(mobile?.spacing.margin).toStrictEqual([
+      { value: "21.44px", uses: 2 },
+      { value: "24px", uses: 1 },
+    ]);
+    expect(desktop?.spacing.margin).toStrictEqual([
+      { value: "112px", uses: 2 },
+      { value: "21.44px", uses: 2 },
+      { value: "24px", uses: 1 },
+    ]);
+    expect(mobile?.spacing.padding).toStrictEqual([
+      { value: "16px", uses: 2 },
+      { value: "24px", uses: 2 },
+      { value: "32px", uses: 2 },
+    ]);
+    expect(desktop?.spacing.padding).toStrictEqual([
+      { value: "48px", uses: 4 },
+      { value: "24px", uses: 2 },
+    ]);
   }, 60_000);
 });
 

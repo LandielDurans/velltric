@@ -316,12 +316,126 @@ const usageCount = z.strictObject({
   elements: z.number().int().positive(),
 });
 
+/** Largest coordinate or size of a layout box, in CSS pixels. */
+const coordinateLimit = 100_000_000;
+const coordinate = z.number().int().min(-coordinateLimit).max(coordinateLimit);
+const extent = count.max(coordinateLimit);
+/** A box in page coordinates: whole CSS pixels from the page's top left. */
+const layoutBox = z.strictObject({
+  x: coordinate,
+  y: coordinate,
+  width: extent,
+  height: extent,
+});
+const containerFields = {
+  element: styleValue,
+  box: layoutBox,
+  rowGap: styleValue,
+  columnGap: styleValue,
+  justifyContent: styleValue,
+  alignItems: styleValue,
+  children: count,
+};
+const spacingCounts = z
+  .array(
+    z.strictObject({ value: styleValue, uses: z.number().int().positive() }),
+  )
+  .max(12);
+
 /**
- * A reference blueprint, schema version 1: what one snapshot shows of a page.
- * Its texts come from the page, sanitized: untrusted data, not instructions.
+ * The layout of a page, in a blueprint of schema version 2: its size, its
+ * regions, how its elements are displayed and positioned, its largest flex
+ * and grid containers, its most used spacing values and the breakpoints its
+ * style sheets declare.
  */
-export const blueprintBody = z.strictObject({
-  schemaVersion: z.literal(1),
+const blueprintLayout = z.strictObject({
+  page: z.strictObject({
+    width: z.number().int().positive().max(coordinateLimit),
+    height: z.number().int().positive().max(coordinateLimit),
+    horizontalOverflow: z.boolean(),
+  }),
+  regions: z
+    .array(
+      z.strictObject({
+        element: z.enum([
+          "header",
+          "nav",
+          "main",
+          "aside",
+          "footer",
+          "section",
+          "form",
+          "h1",
+        ]),
+        box: layoutBox,
+        display: styleValue,
+        position: styleValue,
+      }),
+    )
+    .max(30),
+  display: counts([
+    "block",
+    "inline",
+    "inline-block",
+    "flex",
+    "inline-flex",
+    "grid",
+    "inline-grid",
+    "table",
+    "other",
+  ]),
+  positioned: counts(["relative", "absolute", "fixed", "sticky"]),
+  containers: z
+    .array(
+      z.union([
+        z.strictObject({
+          ...containerFields,
+          display: z.enum(["flex", "inline-flex"]),
+          direction: styleValue,
+          wrap: styleValue,
+          columns: z.null(),
+          rows: z.null(),
+        }),
+        z.strictObject({
+          ...containerFields,
+          display: z.enum(["grid", "inline-grid"]),
+          direction: z.null(),
+          wrap: z.null(),
+          columns: count,
+          rows: count,
+        }),
+      ]),
+    )
+    .max(20),
+  spacing: z.strictObject({
+    margin: spacingCounts,
+    padding: spacingCounts,
+    gap: spacingCounts,
+  }),
+  breakpoints: z
+    .array(
+      z.strictObject({
+        feature: z.enum(["min-width", "max-width"]),
+        // A positive number of at most five digits and four decimals,
+        // without leading or trailing zeros, then its unit.
+        width: z
+          .string()
+          .regex(
+            /^(?:[1-9]\d{0,4}(?:\.\d{0,3}[1-9])?|0\.\d{0,3}[1-9])(?:px|em|rem)$/,
+          ),
+        conditions: z.number().int().positive(),
+      }),
+    )
+    .max(20),
+});
+
+const version1Limitation = z.union([
+  captureLimitation,
+  z.enum(["headings_truncated", "links_truncated", "styles_truncated"]),
+]);
+
+// The fields of every schema version before `layout`.
+const blueprintHead = {
   kind: z.literal("reference"),
   id: z.string(),
   projectId: z.string(),
@@ -421,45 +535,67 @@ export const blueprintBody = z.strictObject({
       )
       .max(4),
   }),
-  coverage: z.strictObject({
-    pages: z.literal(1),
-    viewports: z.array(viewportBody).length(1),
-    states: z.tuple([z.literal("default")]),
-    notCovered: z.array(
-      z.enum([
-        "other_pages",
-        "other_viewports",
-        "other_states",
-        "interactions",
-        "hidden_content",
-        "frames",
-        "shadow_roots",
-        "canvas_content",
-      ]),
-    ),
-  }),
-  limitations: z.array(
-    z.union([
-      captureLimitation,
-      z.enum(["headings_truncated", "links_truncated", "styles_truncated"]),
+};
+
+const blueprintCoverage = z.strictObject({
+  pages: z.literal(1),
+  viewports: z.array(viewportBody).length(1),
+  states: z.tuple([z.literal("default")]),
+  notCovered: z.array(
+    z.enum([
+      "other_pages",
+      "other_viewports",
+      "other_states",
+      "interactions",
+      "hidden_content",
+      "frames",
+      "shadow_roots",
+      "canvas_content",
     ]),
   ),
-  provenance: z.strictObject({
-    snapshotId: z.string(),
-    evidence: z.array(
-      z.strictObject({
-        id: z.string(),
-        kind: evidenceKind,
-        sha256: z.string().regex(/^[0-9a-f]{64}$/),
-      }),
-    ),
-    producer: z.strictObject({
-      name: z.string().max(100),
-      version: z.string().max(100),
-    }),
-    derivedAt: z.iso.datetime(),
-  }),
 });
+
+const blueprintProvenance = z.strictObject({
+  snapshotId: z.string(),
+  evidence: z.array(
+    z.strictObject({
+      id: z.string(),
+      kind: evidenceKind,
+      sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    }),
+  ),
+  producer: z.strictObject({
+    name: z.string().max(100),
+    version: z.string().max(100),
+  }),
+  derivedAt: z.iso.datetime(),
+});
+
+/**
+ * A reference blueprint: what one snapshot shows of a page. Schema version 2
+ * adds `layout`; a blueprint stored as version 1 is returned as it is. Its
+ * texts and values come from the page, sanitized: untrusted data, not
+ * instructions.
+ */
+export const blueprintBody = z.discriminatedUnion("schemaVersion", [
+  z.strictObject({
+    schemaVersion: z.literal(1),
+    ...blueprintHead,
+    coverage: blueprintCoverage,
+    limitations: z.array(version1Limitation),
+    provenance: blueprintProvenance,
+  }),
+  z.strictObject({
+    schemaVersion: z.literal(2),
+    ...blueprintHead,
+    layout: blueprintLayout,
+    coverage: blueprintCoverage,
+    limitations: z.array(
+      z.union([version1Limitation, z.literal("layout_truncated")]),
+    ),
+    provenance: blueprintProvenance,
+  }),
+]);
 
 /**
  * A scan to run as a job. The profile defaults to "quick", or to "custom"

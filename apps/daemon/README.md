@@ -117,7 +117,7 @@ Base URL: `http://127.0.0.1:<port>/api/v1` (or `localhost:<port>`).
 
 Request bodies must be JSON objects with exactly the listed fields, at most 16 KiB.
 
-A capture stores the page loaded in a session as a snapshot with sanitized evidence (see `@velltric/core` for the sanitization rules and ADR-012). The page must still be in scope. Evidence content is untrusted page data: it is served only as a download, never echoed elsewhere. Each capture also derives a reference blueprint (schema version 1, see `@velltric/core`); its titles, headings, paths and style values are sanitized page data too.
+A capture stores the page loaded in a session as a snapshot with sanitized evidence (see `@velltric/core` for the sanitization rules and ADR-012). The page must still be in scope. Evidence content is untrusted page data: it is served only as a download, never echoed elsewhere. Each capture also derives a reference blueprint (schema version 2, with the page's layout; see `@velltric/core`), and a blueprint stored as schema version 1, before layout, is answered as it was stored; its titles, headings, paths, style and layout values are sanitized page data too.
 
 Deleting is the person's act, like granting scope: only the admin token deletes. After a deletion, the evidence content nothing else refers to is removed, except content published in the last ten minutes, which waits for the next start; at start, before serving, the daemon removes every content no record refers to. The service status reports how much is stored.
 

@@ -1,7 +1,7 @@
 import {
-  type Blueprint,
   BlueprintId,
   blueprintLimits,
+  type BlueprintV2,
   deriveBlueprint,
   type Evidence,
   EvidenceId,
@@ -83,7 +83,7 @@ function evidence(
 }
 
 /** A blueprint of `of`, with identifier number `number`. */
-function blueprint(of: Snapshot, number: number): Blueprint {
+function blueprint(of: Snapshot, number: number): BlueprintV2 {
   return deriveBlueprint(
     {
       id: id(2000 + number),
@@ -91,6 +91,7 @@ function blueprint(of: Snapshot, number: number): Blueprint {
       referenceId: null,
       url: of.url,
       viewport: of.viewport,
+      pageSize: of.viewport,
       capturedAt: of.capturedAt,
       document: {
         kind: "element",
@@ -99,6 +100,7 @@ function blueprint(of: Snapshot, number: number): Blueprint {
         children: [{ kind: "text", value: "Title" }],
       },
       styles: [],
+      css: ["@media (min-width: 768px) { h1 { color: red } }"],
       limitations: of.limitations,
       snapshotId: of.id.value,
       evidence: [],
@@ -448,6 +450,22 @@ describe("SqliteSnapshotStore on a file, with raw writes", () => {
     expect(() => raw.exec(statement)).toThrow();
   });
 
+  it("reads a blueprint stored with schema version 1 as it was stored", () => {
+    const { raw, reopen } = prepared();
+    raw.exec(
+      "UPDATE blueprints SET schema_version = 1, content = json_set(json_remove(content, '$.layout'), '$.schemaVersion', 1)",
+    );
+    const store = reopen();
+
+    const stored = store.findBlueprintOfSnapshot(SnapshotId.from(id(2)));
+    const { layout, ...fields } = blueprint(snapshot(2), 2);
+    expect(layout.breakpoints).toHaveLength(1);
+    expect(stored).toStrictEqual({ ...fields, schemaVersion: 1 });
+    expect(store.findLatestBlueprint(ProjectId.from(projectA))).toStrictEqual(
+      stored,
+    );
+  });
+
   it("refuses in the database a blueprint naming another project", () => {
     const { raw } = prepared();
 
@@ -475,7 +493,15 @@ describe("SqliteSnapshotStore on a file, with raw writes", () => {
     ],
     [
       "a schema version that differs from its content",
-      "UPDATE blueprints SET schema_version = 2",
+      "UPDATE blueprints SET schema_version = 1",
+    ],
+    [
+      "content of schema version 1 holding a layout",
+      "UPDATE blueprints SET schema_version = 1, content = json_set(content, '$.schemaVersion', 1)",
+    ],
+    [
+      "a layout out of its bounds",
+      "UPDATE blueprints SET content = json_set(content, '$.layout.page.width', 0)",
     ],
     [
       "a kind that differs from its content",
