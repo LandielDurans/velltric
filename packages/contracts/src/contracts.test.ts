@@ -566,11 +566,85 @@ describe("blueprint contract", () => {
     ...version2,
     layout: { ...layout, ...change },
   });
+  const textStyle = {
+    fontFamily: "Inter, sans-serif",
+    fontSize: "16px",
+    fontWeight: "400",
+    lineHeight: "24px",
+    letterSpacing: "normal",
+    elements: 9,
+    usedBy: ["body", "p"],
+  };
+  const tokens = {
+    colors: {
+      text: [{ value: "#111827", elements: 9 }],
+      background: [{ value: "oklch(0.5 0.1 200)", elements: 1 }],
+      border: [],
+    },
+    typography: [textStyle],
+    spacing: [
+      { value: "8px", uses: 2 },
+      { value: "16px", uses: 8 },
+    ],
+    radii: [{ value: "8px 8px 0px 0px", elements: 1 }],
+    borderWidths: [{ value: "1px", uses: 4 }],
+    shadows: [{ value: "rgba(0, 0, 0, 0.05) 0px 1px 2px 0px", elements: 1 }],
+    customProperties: [{ name: "--color-brand", value: "#2563eb" }],
+  };
+  const version3 = {
+    ...version2,
+    schemaVersion: 3,
+    tokens,
+    limitations: ["layout_truncated", "tokens_truncated"],
+  };
+  const tokenized = (change: Record<string, unknown>) => ({
+    ...version3,
+    tokens: { ...tokens, ...change },
+  });
+  const many = (length: number, item: (index: number) => unknown) =>
+    Array.from({ length }, (_, index) => item(index));
 
   it("accepts the documented shapes", () => {
     expect(blueprintBody.safeParse(blueprint).success).toBe(true);
     expect(blueprintBody.safeParse(version2).success).toBe(true);
     expect(blueprintBody.parse(version2)).toStrictEqual(version2);
+    expect(blueprintBody.parse(version3)).toStrictEqual(version3);
+    expect(
+      blueprintBody.safeParse(
+        tokenized({
+          colors: {
+            text: many(16, () => tokens.colors.text[0]),
+            background: many(16, () => tokens.colors.text[0]),
+            border: many(16, () => tokens.colors.text[0]),
+          },
+          typography: many(12, () => ({
+            ...textStyle,
+            usedBy: [
+              "body",
+              "h1",
+              "h2",
+              "h3",
+              "h4",
+              "h5",
+              "h6",
+              "p",
+              "a",
+              "button",
+              "li",
+              "label",
+            ],
+          })),
+          spacing: many(16, () => tokens.spacing[0]),
+          radii: many(12, () => tokens.radii[0]),
+          borderWidths: many(8, () => tokens.borderWidths[0]),
+          shadows: many(8, () => tokens.shadows[0]),
+          customProperties: many(100, (index) => ({
+            name: `--p${String(index)}`,
+            value: "x".repeat(200),
+          })),
+        }),
+      ).success,
+    ).toBe(true);
     expect(
       blueprintBody.safeParse(
         laidOut({
@@ -622,8 +696,92 @@ describe("blueprint contract", () => {
   });
 
   it.each<[string, unknown]>([
-    ["a newer schema version", { ...version2, schemaVersion: 3 }],
+    ["a newer schema version", { ...version3, schemaVersion: 4 }],
     ["version 2 without a layout", { ...blueprint, schemaVersion: 2 }],
+    ["version 2 with tokens", { ...version3, schemaVersion: 2 }],
+    ["version 3 without tokens", { ...version2, schemaVersion: 3 }],
+    [
+      "version 2 with truncated tokens",
+      { ...version2, limitations: ["tokens_truncated"] },
+    ],
+    ["an extra token list", tokenized({ fonts: [] })],
+    [
+      "an unknown palette role",
+      tokenized({ colors: { ...tokens.colors, accent: [] } }),
+    ],
+    [
+      "more than 16 colors of a role",
+      tokenized({
+        colors: {
+          ...tokens.colors,
+          border: many(17, () => tokens.colors.text[0]),
+        },
+      }),
+    ],
+    [
+      "a text style used by an unknown element",
+      tokenized({ typography: [{ ...textStyle, usedBy: ["div"] }] }),
+    ],
+    [
+      "a text style without letter spacing",
+      tokenized({
+        typography: [
+          {
+            fontFamily: "a",
+            fontSize: "b",
+            fontWeight: "c",
+            lineHeight: "d",
+            elements: 1,
+            usedBy: [],
+          },
+        ],
+      }),
+    ],
+    [
+      "more than 12 text styles",
+      tokenized({ typography: many(13, () => textStyle) }),
+    ],
+    [
+      "more than 16 spacing steps",
+      tokenized({ spacing: many(17, () => tokens.spacing[0]) }),
+    ],
+    [
+      "more than 12 radii",
+      tokenized({ radii: many(13, () => tokens.radii[0]) }),
+    ],
+    [
+      "more than 8 border widths",
+      tokenized({ borderWidths: many(9, () => tokens.borderWidths[0]) }),
+    ],
+    [
+      "more than 8 shadows",
+      tokenized({ shadows: many(9, () => tokens.shadows[0]) }),
+    ],
+    [
+      "a shadow used by no element",
+      tokenized({ shadows: [{ value: "none", elements: 0 }] }),
+    ],
+    [
+      "more than 100 custom properties",
+      tokenized({
+        customProperties: many(101, (index) => ({
+          name: `--p${String(index)}`,
+          value: "1",
+        })),
+      }),
+    ],
+    ...["brand", "--", "--a b", "--é", `--${"x".repeat(99)}`].map(
+      (name): [string, unknown] => [
+        `the custom property name ${name}`,
+        tokenized({ customProperties: [{ name, value: "1" }] }),
+      ],
+    ),
+    [
+      "a custom property value beyond 200 characters",
+      tokenized({
+        customProperties: [{ name: "--a", value: "x".repeat(201) }],
+      }),
+    ],
     ["version 1 with a layout", { ...version2, schemaVersion: 1 }],
     [
       "version 1 with a truncated layout",

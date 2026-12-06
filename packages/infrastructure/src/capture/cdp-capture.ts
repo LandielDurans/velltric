@@ -42,6 +42,14 @@ export interface DomSnapshot {
   readonly strings: readonly string[];
 }
 
+/** An element of the main document, outside shadow trees. */
+export interface LightElement {
+  /** Its index in the snapshot, which lists nodes in document order. */
+  readonly position: number;
+  /** Its `media` attribute, as written, if it has one. */
+  readonly media: string | undefined;
+}
+
 type Built =
   | { kind: "document"; children: Built[] }
   | { kind: "doctype" }
@@ -64,8 +72,11 @@ type Built =
 export function domTreeOf(snapshot: DomSnapshot): {
   document: DomNode;
   shadowRootsSkipped: boolean;
-  /** Backend node identifiers of the elements kept, outside shadow trees. */
-  lightElements: ReadonlySet<number>;
+  /**
+   * The elements kept, outside shadow trees, by backend node identifier:
+   * their position in document order and their `media` attribute, if any.
+   */
+  lightElements: ReadonlyMap<number, LightElement>;
   /** Snapshot indices of the elements kept, outside shadow trees. */
   elementIndices: ReadonlySet<number>;
 } {
@@ -74,7 +85,7 @@ export function domTreeOf(snapshot: DomSnapshot): {
     index === undefined || index < 0 ? "" : (snapshot.strings[index] ?? "");
   const root: Built = { kind: "document", children: [] };
 
-  const lightElements = new Set<number>();
+  const lightElements = new Map<number, LightElement>();
   const elementIndices = new Set<number>();
 
   if (nodes === undefined) {
@@ -115,6 +126,7 @@ export function domTreeOf(snapshot: DomSnapshot): {
     }
 
     let node: Built | undefined;
+    let media: string | undefined;
     switch (type) {
       case 1: {
         const pairs = nodes.attributes?.[index] ?? [];
@@ -122,6 +134,7 @@ export function domTreeOf(snapshot: DomSnapshot): {
         for (let at = 0; at + 1 < pairs.length; at += 2) {
           attributes.push([string(pairs[at]), string(pairs[at + 1])]);
         }
+        media = attributes.find(([name]) => name === "media")?.[1];
         node = {
           kind: "element",
           name: string(nodes.nodeName?.[index]),
@@ -151,7 +164,7 @@ export function domTreeOf(snapshot: DomSnapshot): {
       if (node.kind === "element") {
         elementIndices.add(index);
         if (backendNodeId !== undefined) {
-          lightElements.add(backendNodeId);
+          lightElements.set(backendNodeId, { position: index, media });
         }
       }
     }
@@ -259,17 +272,69 @@ export function styledElementsOf(
       paddingRight: value("padding-right"),
       paddingBottom: value("padding-bottom"),
       paddingLeft: value("padding-left"),
+      letterSpacing: value("letter-spacing"),
+      borderTopWidth: value("border-top-width"),
+      borderRightWidth: value("border-right-width"),
+      borderBottomWidth: value("border-bottom-width"),
+      borderLeftWidth: value("border-left-width"),
+      borderTopLeftRadius: value("border-top-left-radius"),
+      borderTopRightRadius: value("border-top-right-radius"),
+      borderBottomRightRadius: value("border-bottom-right-radius"),
+      borderBottomLeftRadius: value("border-bottom-left-radius"),
+      boxShadow: value("box-shadow"),
     };
   });
 }
 
-interface StyleSheetHeader {
+/** The part of a `CSS.styleSheetAdded` header this adapter reads. */
+export interface StyleSheetHeader {
   readonly styleSheetId: string;
   readonly frameId: string;
   readonly sourceURL: string;
   readonly origin: string;
   /** The element that owns the sheet; absent for constructed sheets. */
   readonly ownerNode?: number;
+  readonly disabled: boolean;
+}
+
+/**
+ * The main document's style sheets among those the browser announced, in
+ * document order, each once, with the media it applies to. Only sheets
+ * owned by an element of the main document that was kept: not those of
+ * shadow trees, frames, the browser or constructed ones. The browser
+ * announces sheets as they load, so they are sorted by their owners,
+ * keeping the order of a single owner's sheets. The media is the owner's
+ * `media` attribute, or `not all` for a disabled sheet.
+ */
+export function documentSheets(
+  headers: readonly StyleSheetHeader[],
+  lightElements: ReadonlyMap<number, LightElement>,
+  mainFrame: string,
+): { header: StyleSheetHeader; media: string | undefined }[] {
+  const seen = new Set<string>();
+  const owned: { header: StyleSheetHeader; owner: LightElement }[] = [];
+  for (const header of headers) {
+    const owner =
+      header.ownerNode === undefined
+        ? undefined
+        : lightElements.get(header.ownerNode);
+    if (
+      header.origin !== "regular" ||
+      header.frameId !== mainFrame ||
+      owner === undefined ||
+      seen.has(header.styleSheetId)
+    ) {
+      continue;
+    }
+    seen.add(header.styleSheetId);
+    owned.push({ header, owner });
+  }
+  return owned
+    .toSorted((a, b) => a.owner.position - b.owner.position)
+    .map(({ header, owner }) => ({
+      header,
+      media: header.disabled ? "not all" : owner.media,
+    }));
 }
 
 /**
@@ -330,28 +395,23 @@ async function collect(
     headers.push(event.header);
   };
   session.on("CSS.styleSheetAdded", onSheet);
-  const styleSheets: { sourceUrl: string; text: string }[] = [];
+  const styleSheets: RawCapture["styleSheets"][number][] = [];
   try {
     await session.send("DOM.enable");
     await session.send("CSS.enable");
-    const seen = new Set<string>();
-    for (const header of headers) {
-      // Only sheets owned by an element of the main document that was kept:
-      // not those of shadow trees, the browser's own, or constructed ones.
-      if (
-        header.origin !== "regular" ||
-        header.frameId !== mainFrame ||
-        header.ownerNode === undefined ||
-        !lightElements.has(header.ownerNode) ||
-        seen.has(header.styleSheetId)
-      ) {
-        continue;
-      }
-      seen.add(header.styleSheetId);
+    for (const { header, media } of documentSheets(
+      headers,
+      lightElements,
+      mainFrame,
+    )) {
       const { text } = await session.send("CSS.getStyleSheetText", {
         styleSheetId: header.styleSheetId,
       });
-      styleSheets.push({ sourceUrl: header.sourceURL, text });
+      styleSheets.push({
+        sourceUrl: header.sourceURL,
+        text,
+        ...(media === undefined ? {} : { media }),
+      });
     }
   } finally {
     session.off("CSS.styleSheetAdded", onSheet);

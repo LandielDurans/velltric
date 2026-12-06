@@ -9,13 +9,13 @@ import {
 } from "./snapshot.js";
 
 /** The blueprint schema version this code writes. */
-export const blueprintSchemaVersion = 2;
+export const blueprintSchemaVersion = 3;
 
 /**
  * The blueprint schema versions this code reads. A stored blueprint keeps the
- * version it was derived with: version 1 has no layout.
+ * version it was derived with: version 1 has no layout, version 2 no tokens.
  */
-export const blueprintSchemaVersions = [1, 2] as const;
+export const blueprintSchemaVersions = [1, 2, 3] as const;
 
 /** Bounds on what a blueprint holds. */
 export const blueprintLimits = {
@@ -51,6 +51,22 @@ export const blueprintLimits = {
   spacingValues: 12,
   /** Breakpoints listed, smallest first. */
   breakpoints: 20,
+  /** Most used colors of each role in the palette. */
+  paletteColors: 16,
+  /** Most used text styles listed. */
+  textStyles: 12,
+  /** Values of the spacing scale. */
+  spacingScale: 16,
+  /** Most used corner radii listed. */
+  radii: 12,
+  /** Most used border widths listed. */
+  borderWidths: 8,
+  /** Most used box shadows listed. */
+  shadows: 8,
+  /** Custom properties listed, in declaration order. */
+  customProperties: 100,
+  /** Characters of one custom property name, its `--` included. */
+  customPropertyNameLength: 100,
   /** Largest coordinate or size of a layout box, in CSS pixels. */
   coordinate: 100_000_000,
   /** Largest stored blueprint, in bytes of JSON. */
@@ -108,13 +124,31 @@ export const formFieldKinds = [
 ] as const;
 export type FormFieldKind = (typeof formFieldKinds)[number];
 
+/** Elements whose text styles are named in the tokens. */
+export const textStyleElements = [
+  "body",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "p",
+  "a",
+  "button",
+  "li",
+  "label",
+] as const;
+export type TextStyleElement = (typeof textStyleElements)[number];
+
 /** Elements whose computed styles are recorded in full. */
 export const styleSampleElements = ["body", "h1", "a", "button"] as const;
 export type StyleSampleElement = (typeof styleSampleElements)[number];
 
 /**
  * The computed properties a capture collects, in this order: those of the
- * style summary (`StyleValues`), then those of the layout (`LayoutValues`).
+ * style summary (`StyleValues`), those of the layout (`LayoutValues`), then
+ * those only the tokens read (`TokenValues`).
  */
 export const computedStyleProperties = [
   "color",
@@ -142,6 +176,16 @@ export const computedStyleProperties = [
   "padding-right",
   "padding-bottom",
   "padding-left",
+  "letter-spacing",
+  "border-top-width",
+  "border-right-width",
+  "border-bottom-width",
+  "border-left-width",
+  "border-top-left-radius",
+  "border-top-right-radius",
+  "border-bottom-right-radius",
+  "border-bottom-left-radius",
+  "box-shadow",
 ] as const;
 
 /** Computed values of one element, keyed like `computedStyleProperties`. */
@@ -175,6 +219,23 @@ export interface LayoutValues {
   readonly paddingRight: string;
   readonly paddingBottom: string;
   readonly paddingLeft: string;
+}
+
+/**
+ * Computed values of one element that only the tokens read, keyed like
+ * `computedStyleProperties`.
+ */
+export interface TokenValues {
+  readonly letterSpacing: string;
+  readonly borderTopWidth: string;
+  readonly borderRightWidth: string;
+  readonly borderBottomWidth: string;
+  readonly borderLeftWidth: string;
+  readonly borderTopLeftRadius: string;
+  readonly borderTopRightRadius: string;
+  readonly borderBottomRightRadius: string;
+  readonly borderBottomLeftRadius: string;
+  readonly boxShadow: string;
 }
 
 /** Elements whose boxes are listed as layout regions; of `h1`, the first. */
@@ -226,7 +287,8 @@ export type BlueprintLimitation =
   | "headings_truncated"
   | "links_truncated"
   | "styles_truncated"
-  | "layout_truncated";
+  | "layout_truncated"
+  | "tokens_truncated";
 
 export const blueprintLimitations: readonly BlueprintLimitation[] = [
   ...captureLimitations,
@@ -234,13 +296,18 @@ export const blueprintLimitations: readonly BlueprintLimitation[] = [
   "links_truncated",
   "styles_truncated",
   "layout_truncated",
+  "tokens_truncated",
 ];
+
+/** The limitations a blueprint of schema version 2 can hold. */
+const version2Limitations: readonly BlueprintLimitation[] =
+  blueprintLimitations.filter(
+    (limitation) => limitation !== "tokens_truncated",
+  );
 
 /** The limitations a blueprint of schema version 1 can hold. */
 const version1Limitations: readonly BlueprintLimitation[] =
-  blueprintLimitations.filter(
-    (limitation) => limitation !== "layout_truncated",
-  );
+  version2Limitations.filter((limitation) => limitation !== "layout_truncated");
 
 /** What no Foundation blueprint covers; stated in every one. */
 export const notCovered = [
@@ -360,6 +427,46 @@ export interface BlueprintLayout {
   readonly breakpoints: readonly Breakpoint[];
 }
 
+/** A combination of text values and the elements that use it. */
+export interface TextStyle {
+  readonly fontFamily: string;
+  readonly fontSize: string;
+  readonly fontWeight: string;
+  readonly lineHeight: string;
+  readonly letterSpacing: string;
+  /** How many rendered elements use it. */
+  readonly elements: number;
+  /** Which of `textStyleElements` use it, in that order. */
+  readonly usedBy: readonly TextStyleElement[];
+}
+
+/** A custom property the style sheets declare on the root. */
+export interface CustomProperty {
+  readonly name: string;
+  readonly value: string;
+}
+
+/**
+ * The design tokens of a page: the values its rendered elements use,
+ * counted and grouped by what they style, and the custom properties its
+ * style sheets declare on the root. Observed, never named or inferred.
+ */
+export interface BlueprintTokens {
+  readonly colors: {
+    readonly text: readonly UsageCount[];
+    readonly background: readonly UsageCount[];
+    readonly border: readonly UsageCount[];
+  };
+  readonly typography: readonly TextStyle[];
+  /** Positive pixel values of margins, paddings and gaps, smallest first. */
+  readonly spacing: readonly SpacingCount[];
+  readonly radii: readonly UsageCount[];
+  /** Each side counted. */
+  readonly borderWidths: readonly SpacingCount[];
+  readonly shadows: readonly UsageCount[];
+  readonly customProperties: readonly CustomProperty[];
+}
+
 /** What a blueprint holds whatever its schema version. */
 export interface BlueprintFields {
   readonly kind: "reference";
@@ -436,19 +543,26 @@ export interface BlueprintV1 extends BlueprintFields {
   readonly schemaVersion: 1;
 }
 
-/** A blueprint with its layout, as this code derives it. */
+/** A blueprint derived before tokens were: it has a layout only. */
 export interface BlueprintV2 extends BlueprintFields {
   readonly schemaVersion: 2;
   readonly layout: BlueprintLayout;
 }
 
+/** A blueprint with its layout and tokens, as this code derives it. */
+export interface BlueprintV3 extends BlueprintFields {
+  readonly schemaVersion: 3;
+  readonly layout: BlueprintLayout;
+  readonly tokens: BlueprintTokens;
+}
+
 /**
  * A reference blueprint: what one snapshot shows of a page, derived once and
- * never rewritten, of schema version 1 or 2. Plain data, as it is stored and
- * returned. Every text in it comes from the page, sanitized: it is untrusted
- * data, not instructions.
+ * never rewritten, of schema version 1, 2 or 3. Plain data, as it is stored
+ * and returned. Every text in it comes from the page, sanitized: it is
+ * untrusted data, not instructions.
  */
-export type Blueprint = BlueprintV1 | BlueprintV2;
+export type Blueprint = BlueprintV1 | BlueprintV2 | BlueprintV3;
 
 // ---------------------------------------------------------------------------
 // Validation of stored or received blueprints. Written by hand: the core has
@@ -550,10 +664,10 @@ const gridContainer = exactly({
   columns: count,
   rows: count,
 });
-const spacing = list(
-  exactly({ value: styleValue, uses: positive }),
-  blueprintLimits.spacingValues,
-);
+/** Values and how many times they are used, at most `maximum`. */
+const scale = (maximum: number) =>
+  list(exactly({ value: styleValue, uses: positive }), maximum);
+const spacing = scale(blueprintLimits.spacingValues);
 // A positive number of at most five digits and four decimals, written
 // without leading or trailing zeros, then its unit.
 const breakpointWidth: Check = (value) =>
@@ -594,8 +708,46 @@ const layout = exactly({
   ),
 });
 
-// The fields of every schema version but `schemaVersion`, `layout` and
-// `limitations`.
+const palette = list(usage, blueprintLimits.paletteColors);
+
+/** A custom property name: `--`, then ASCII letters, digits, `-` or `_`. */
+export const customPropertyName = /^--[A-Za-z0-9_-]+$/;
+
+const tokens = exactly({
+  colors: exactly({ text: palette, background: palette, border: palette }),
+  typography: list(
+    exactly({
+      fontFamily: styleValue,
+      fontSize: styleValue,
+      fontWeight: styleValue,
+      lineHeight: styleValue,
+      letterSpacing: styleValue,
+      elements: positive,
+      usedBy: list(oneOf(textStyleElements), textStyleElements.length, true),
+    }),
+    blueprintLimits.textStyles,
+  ),
+  spacing: scale(blueprintLimits.spacingScale),
+  radii: list(usage, blueprintLimits.radii),
+  borderWidths: scale(blueprintLimits.borderWidths),
+  shadows: list(usage, blueprintLimits.shadows),
+  customProperties: (value) =>
+    list(
+      exactly({
+        name: (name) =>
+          typeof name === "string" &&
+          name.length <= blueprintLimits.customPropertyNameLength &&
+          customPropertyName.test(name),
+        value: styleValue,
+      }),
+      blueprintLimits.customProperties,
+    )(value) &&
+    new Set((value as { name: string }[]).map((entry) => entry.name)).size ===
+      (value as unknown[]).length,
+});
+
+// The fields of every schema version but `schemaVersion`, `layout`,
+// `tokens` and `limitations`.
 const fields: Readonly<Record<string, Check>> = {
   kind: literal("reference"),
   id: uuid,
@@ -697,6 +849,18 @@ const isVersion2 = exactly({
   ...fields,
   layout,
   limitations: list(
+    oneOf(version2Limitations),
+    version2Limitations.length,
+    true,
+  ),
+});
+
+const isVersion3 = exactly({
+  schemaVersion: literal(3),
+  ...fields,
+  layout,
+  tokens,
+  limitations: list(
     oneOf(blueprintLimitations),
     blueprintLimitations.length,
     true,
@@ -705,15 +869,15 @@ const isVersion2 = exactly({
 
 /**
  * Checks that `value` is a blueprint this code can read: exactly the fields
- * of schema version 1 or 2, within their bounds. Raises
+ * of schema version 1, 2 or 3, within their bounds. Raises
  * `CaptureValidationError` with the code `invalid_blueprint` otherwise; an
  * unsupported schema version is rejected, never guessed.
  */
 export function parseBlueprint(value: unknown): Blueprint {
-  if (!isVersion1(value) && !isVersion2(value)) {
+  if (!isVersion1(value) && !isVersion2(value) && !isVersion3(value)) {
     throw new CaptureValidationError(
       "invalid_blueprint",
-      "A blueprint must hold exactly the fields of schema version 1 or 2, within their bounds.",
+      "A blueprint must hold exactly the fields of schema version 1, 2 or 3, within their bounds.",
     );
   }
 

@@ -336,11 +336,11 @@ const containerFields = {
   alignItems: styleValue,
   children: count,
 };
-const spacingCounts = z
-  .array(
-    z.strictObject({ value: styleValue, uses: z.number().int().positive() }),
-  )
-  .max(12);
+const useCount = z.strictObject({
+  value: styleValue,
+  uses: z.number().int().positive(),
+});
+const spacingCounts = z.array(useCount).max(12);
 
 /**
  * The layout of a page, in a blueprint of schema version 2: its size, its
@@ -427,6 +427,64 @@ const blueprintLayout = z.strictObject({
       }),
     )
     .max(20),
+});
+
+/**
+ * The design tokens of a page, in a blueprint of schema version 3: the
+ * palette by role, the text styles, the spacing scale, radii, border widths,
+ * shadows and the custom properties declared on the root.
+ */
+const blueprintTokens = z.strictObject({
+  colors: z.strictObject({
+    text: z.array(usageCount).max(16),
+    background: z.array(usageCount).max(16),
+    border: z.array(usageCount).max(16),
+  }),
+  typography: z
+    .array(
+      z.strictObject({
+        fontFamily: styleValue,
+        fontSize: styleValue,
+        fontWeight: styleValue,
+        lineHeight: styleValue,
+        letterSpacing: styleValue,
+        elements: z.number().int().positive(),
+        usedBy: z
+          .array(
+            z.enum([
+              "body",
+              "h1",
+              "h2",
+              "h3",
+              "h4",
+              "h5",
+              "h6",
+              "p",
+              "a",
+              "button",
+              "li",
+              "label",
+            ]),
+          )
+          .max(12),
+      }),
+    )
+    .max(12),
+  spacing: z.array(useCount).max(16),
+  radii: z.array(usageCount).max(12),
+  borderWidths: z.array(useCount).max(8),
+  shadows: z.array(usageCount).max(8),
+  customProperties: z
+    .array(
+      z.strictObject({
+        name: z
+          .string()
+          .max(100)
+          .regex(/^--[A-Za-z0-9_-]+$/),
+        value: styleValue,
+      }),
+    )
+    .max(100),
 });
 
 const version1Limitation = z.union([
@@ -573,7 +631,8 @@ const blueprintProvenance = z.strictObject({
 
 /**
  * A reference blueprint: what one snapshot shows of a page. Schema version 2
- * adds `layout`; a blueprint stored as version 1 is returned as it is. Its
+ * adds `layout` and version 3 `tokens`; a blueprint stored as version 1 or 2
+ * is returned as it is. Its
  * texts and values come from the page, sanitized: untrusted data, not
  * instructions.
  */
@@ -592,6 +651,20 @@ export const blueprintBody = z.discriminatedUnion("schemaVersion", [
     coverage: blueprintCoverage,
     limitations: z.array(
       z.union([version1Limitation, z.literal("layout_truncated")]),
+    ),
+    provenance: blueprintProvenance,
+  }),
+  z.strictObject({
+    schemaVersion: z.literal(3),
+    ...blueprintHead,
+    layout: blueprintLayout,
+    tokens: blueprintTokens,
+    coverage: blueprintCoverage,
+    limitations: z.array(
+      z.union([
+        version1Limitation,
+        z.enum(["layout_truncated", "tokens_truncated"]),
+      ]),
     ),
     provenance: blueprintProvenance,
   }),

@@ -118,6 +118,16 @@ const blockLayout = {
   paddingRight: "0px",
   paddingBottom: "0px",
   paddingLeft: "0px",
+  letterSpacing: "normal",
+  borderTopWidth: "0px",
+  borderRightWidth: "0px",
+  borderBottomWidth: "0px",
+  borderLeftWidth: "0px",
+  borderTopLeftRadius: "0px",
+  borderTopRightRadius: "0px",
+  borderBottomRightRadius: "0px",
+  borderBottomLeftRadius: "0px",
+  boxShadow: "none",
 };
 
 /**
@@ -790,9 +800,14 @@ describe("deriveBlueprint styles", () => {
     expect(truncated.style.fontSizes[0]?.elements).toBe(
       blueprintLimits.styledElements,
     );
-    // The layout is derived from the same elements, so it is cut too.
+    // The layout and tokens are derived from the same elements, so they are
+    // cut too.
     expect(truncated.limitations).toContain("styles_truncated");
     expect(truncated.limitations).toContain("layout_truncated");
+    expect(truncated.limitations).toContain("tokens_truncated");
+    expect(truncated.tokens.typography[0]?.elements).toBe(
+      blueprintLimits.styledElements,
+    );
     expect(truncated.layout.display.block).toBe(blueprintLimits.styledElements);
   });
 });
@@ -820,7 +835,7 @@ describe("deriveBlueprint layout", () => {
           marginTop: "16px",
         }),
       ],
-      css: ["@media (max-width: 767px) { header { padding: 8px } }"],
+      css: [{ text: "@media (max-width: 767px) { header { padding: 8px } }" }],
     });
 
     expect(blueprint.layout).toStrictEqual({
@@ -923,6 +938,182 @@ describe("deriveBlueprint layout", () => {
   });
 });
 
+describe("deriveBlueprint tokens", () => {
+  it("derives the tokens of the rendered elements and the style sheets", () => {
+    const blueprint = derive(page(), {
+      styles: [
+        styled("BODY", { backgroundColor: "rgb(255, 255, 255)" }),
+        styled("H1", {
+          fontSize: "32px",
+          fontWeight: "700",
+          letterSpacing: "-0.5px",
+          marginBottom: "24px",
+        }),
+        styled("BUTTON", {
+          color: "rgb(255, 255, 255)",
+          backgroundColor: "rgb(37, 99, 235)",
+          borderColor: "rgb(29, 78, 216)",
+          borderTopWidth: "1px",
+          borderRightWidth: "1px",
+          borderBottomWidth: "1px",
+          borderLeftWidth: "1px",
+          borderTopLeftRadius: "6px",
+          borderTopRightRadius: "6px",
+          borderBottomRightRadius: "6px",
+          borderBottomLeftRadius: "6px",
+          boxShadow: "rgba(0, 0, 0, 0.1) 0px 1px 2px 0px",
+          paddingLeft: "12px",
+          paddingRight: "12px",
+        }),
+      ],
+      css: [
+        { text: ":root { --color-brand: #2563eb; --radius: 6px }" },
+        {
+          text: "@media (prefers-color-scheme: dark) { :root { --color-brand: #60a5fa } }",
+        },
+      ],
+    });
+
+    expect(blueprint.tokens).toStrictEqual({
+      colors: {
+        text: [
+          { value: "#000000", elements: 2 },
+          { value: "#ffffff", elements: 1 },
+        ],
+        background: [
+          { value: "#2563eb", elements: 1 },
+          { value: "#ffffff", elements: 1 },
+        ],
+        border: [{ value: "#1d4ed8", elements: 1 }],
+      },
+      typography: [
+        {
+          fontFamily: "Inter, sans-serif",
+          fontSize: "16px",
+          fontWeight: "400",
+          lineHeight: "normal",
+          letterSpacing: "normal",
+          elements: 2,
+          usedBy: ["body", "button"],
+        },
+        {
+          fontFamily: "Inter, sans-serif",
+          fontSize: "32px",
+          fontWeight: "700",
+          lineHeight: "normal",
+          letterSpacing: "-0.5px",
+          elements: 1,
+          usedBy: ["h1"],
+        },
+      ],
+      spacing: [
+        { value: "12px", uses: 2 },
+        { value: "24px", uses: 1 },
+      ],
+      radii: [{ value: "6px", elements: 1 }],
+      borderWidths: [{ value: "1px", uses: 4 }],
+      shadows: [{ value: "rgba(0, 0, 0, 0.1) 0px 1px 2px 0px", elements: 1 }],
+      customProperties: [
+        { name: "--color-brand", value: "#2563eb" },
+        { name: "--radius", value: "6px" },
+      ],
+    });
+    expect(blueprint.limitations).toStrictEqual([]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("sanitizes and bounds the values and names it takes from the page", () => {
+    const blueprint = derive(page(), {
+      styles: [
+        styled("DIV", {
+          boxShadow: `${fakeJwt} 0px 1px`,
+          letterSpacing: `  ${"x ".repeat(300)}`,
+          borderTopLeftRadius: "x".repeat(150),
+          borderTopRightRadius: "y".repeat(150),
+        }),
+      ],
+      css: [
+        {
+          text: `:root { --token: ${fakeJwt}; --k-0123456789ABCDEF0123456789ABCDEF: 1; --long: ${"z".repeat(500)} }`,
+        },
+      ],
+    });
+    const { tokens } = blueprint;
+
+    expect(tokens.shadows[0]?.value).toBe("[redacted] 0px 1px");
+    expect(tokens.typography[0]?.letterSpacing.length).toBeLessThanOrEqual(
+      blueprintLimits.styleValueLength,
+    );
+    expect(tokens.radii[0]?.value).toHaveLength(
+      blueprintLimits.styleValueLength,
+    );
+    expect(tokens.customProperties).toStrictEqual([
+      { name: "--token", value: "[redacted]" },
+      { name: "--long", value: "z".repeat(blueprintLimits.styleValueLength) },
+    ]);
+    expect(JSON.stringify(blueprint).toLowerCase()).not.toContain("eyj");
+    expect(JSON.stringify(blueprint)).not.toContain("0123456789ABCDEF");
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("reads custom properties only from sheets that apply on screen whatever the page's state, and breakpoints from every sheet", () => {
+    const sheet = (name: string, media?: string) => ({
+      text: `:root { --${name}: 1 } @media (min-width: 600px) { a { b: c } }`,
+      ...(media === undefined ? {} : { media }),
+    });
+    const blueprint = derive(page(), {
+      css: [
+        sheet("none"),
+        sheet("empty", ""),
+        sheet("all", " ALL "),
+        sheet("screen", "screen"),
+        sheet("list", "print, screen"),
+        sheet("print", "print"),
+        sheet("dark", "(prefers-color-scheme: dark)"),
+        sheet("wide", "screen and (min-width: 1px)"),
+        sheet("disabled", "not all"),
+        sheet("comma", ","),
+        sheet("listed", "print,, all"),
+        sheet("only", " ONLY  screen"),
+        sheet("onlyPrint", "only print"),
+      ],
+    });
+
+    expect(
+      blueprint.tokens.customProperties.map((property) => property.name),
+    ).toStrictEqual([
+      "--none",
+      "--empty",
+      "--all",
+      "--screen",
+      "--list",
+      "--listed",
+      "--only",
+    ]);
+    expect(blueprint.layout.breakpoints).toStrictEqual([
+      { feature: "min-width", width: "600px", conditions: 13 },
+    ]);
+  });
+
+  it("records tokens_truncated when a list of the tokens is cut or the style sheets are unread", () => {
+    const shadows = Array.from(
+      { length: blueprintLimits.shadows + 1 },
+      (_, index) => styled("DIV", { boxShadow: `${String(index)}px 0px red` }),
+    );
+
+    expect(derive(page(), { styles: shadows }).limitations).toStrictEqual([
+      "tokens_truncated",
+    ]);
+    expect(
+      derive(page(), { styles: shadows.slice(1) }).limitations,
+    ).toStrictEqual([]);
+    expect(derive(page(), { css: undefined }).limitations).toStrictEqual([
+      "layout_truncated",
+      "tokens_truncated",
+    ]);
+  });
+});
+
 describe("deriveBlueprint identity, coverage and provenance", () => {
   it("states what it covers, what it does not, and where it comes from", () => {
     const blueprint = derive(page(), {
@@ -930,7 +1121,7 @@ describe("deriveBlueprint identity, coverage and provenance", () => {
     });
 
     expect(blueprint).toMatchObject({
-      schemaVersion: 2,
+      schemaVersion: 3,
       kind: "reference",
       id: ids.blueprint,
       projectId: ids.project,

@@ -14,7 +14,10 @@ import {
   blueprintLimits,
   parseBlueprint,
 } from "../domain/blueprint.js";
-import { deriveBlueprint } from "../domain/derive-blueprint.js";
+import {
+  type BlueprintSource,
+  deriveBlueprint,
+} from "../domain/derive-blueprint.js";
 import {
   documentSize,
   encodeUtf8,
@@ -427,6 +430,7 @@ export class SessionManager {
         : raw.styleSheets.map((sheet) => ({
             source: sanitizeUrl(sheet.sourceUrl).replace(/\*\//g, "* /"),
             text: sanitizeCss(sheet.text),
+            media: sheet.media,
           }));
     const css = sheets
       ?.map((sheet) => `/* source: ${sheet.source} */\n${sheet.text}\n`)
@@ -471,7 +475,9 @@ export class SessionManager {
             url,
             capturedAt,
             raw,
-            css: sheets?.map((sheet) => sheet.text),
+            css: sheets?.map(({ text, media }) =>
+              media === undefined ? { text } : { text, media },
+            ),
             limitations: [...limitations].toSorted(),
             snapshotId: snapshotId.value,
             evidence,
@@ -618,7 +624,7 @@ export class SessionManager {
     readonly capturedAt: string;
     readonly raw: RawCapture;
     /** The sanitized style sheets, or `undefined` when too large. */
-    readonly css: readonly string[] | undefined;
+    readonly css: BlueprintSource["css"];
     readonly limitations: readonly CaptureLimitation[];
     readonly snapshotId: string;
     readonly evidence: readonly Evidence[];

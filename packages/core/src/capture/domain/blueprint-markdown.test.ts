@@ -31,6 +31,16 @@ const blockLayout = {
   paddingRight: "0px",
   paddingBottom: "0px",
   paddingLeft: "0px",
+  letterSpacing: "normal",
+  borderTopWidth: "0px",
+  borderRightWidth: "0px",
+  borderBottomWidth: "0px",
+  borderLeftWidth: "0px",
+  borderTopLeftRadius: "0px",
+  borderTopRightRadius: "0px",
+  borderBottomRightRadius: "0px",
+  borderBottomLeftRadius: "0px",
+  boxShadow: "none",
 };
 
 const parser: UrlParser = {
@@ -187,6 +197,8 @@ describe("blueprintMarkdown", () => {
       "### Links",
       "### Images and forms",
       "## Style",
+      "## Layout",
+      "## Design tokens",
       "## Provenance",
     ]) {
       expect(lines).toContain(section);
@@ -383,7 +395,7 @@ describe("blueprintMarkdown layout", () => {
         "- max-width 767px, in 1 condition",
         "- min-width 48em, in 3 conditions",
         "",
-        "## Provenance",
+        "## Design tokens",
       ].join("\n"),
     );
   });
@@ -458,14 +470,160 @@ describe("blueprintMarkdown layout", () => {
     expect(single).toContain("- min-width 48em, in 1 condition\n");
   });
 
-  it("says that a blueprint of schema version 1 has no layout", () => {
-    const { layout, ...fields } = blueprint;
+  it("says that a blueprint of schema version 1 has no layout and no tokens", () => {
+    const { layout, tokens, ...fields } = blueprint;
     const markdown = blueprintMarkdown({ ...fields, schemaVersion: 1 });
 
     expect(layout.page.width).toBe(1280);
+    expect(tokens.colors.text).toHaveLength(1);
     expect(markdown).toContain(
-      "## Layout\n\nNot recorded: a blueprint of schema version 1 has no layout.\n\n## Provenance",
+      "## Layout\n\nNot recorded: a blueprint of schema version 1 has no layout.\n\n## Design tokens\n\nNot recorded: a blueprint of schema version 1 has no tokens.\n\n## Provenance",
     );
     expect(markdown).toContain(", schema version 1, revision 1");
+  });
+});
+
+describe("blueprintMarkdown tokens", () => {
+  const withTokens = blueprintMarkdown({
+    ...blueprint,
+    tokens: {
+      colors: {
+        text: [
+          { value: "#111111", elements: 12 },
+          { value: "oklch(0.5 0.1 200)", elements: 1 },
+        ],
+        background: [{ value: "#ffffff", elements: 3 }],
+        border: [],
+      },
+      typography: [
+        {
+          fontFamily: "Inter, sans-serif",
+          fontSize: "16px",
+          fontWeight: "400",
+          lineHeight: "24px",
+          letterSpacing: "normal",
+          elements: 9,
+          usedBy: ["body", "p"],
+        },
+        {
+          fontFamily: "[click](https://evil.example/x)",
+          fontSize: "12px",
+          fontWeight: "700",
+          lineHeight: "normal",
+          letterSpacing: "0.5px",
+          elements: 1,
+          usedBy: [],
+        },
+      ],
+      spacing: [
+        { value: "4px", uses: 1 },
+        { value: "16px", uses: 7 },
+      ],
+      radii: [{ value: "8px 8px 0px 0px", elements: 2 }],
+      borderWidths: [{ value: "1px", uses: 4 }],
+      shadows: [],
+      customProperties: [
+        { name: "--brand", value: "#2563eb" },
+        { name: "--evil", value: "<img src=x onerror=alert(1)> `x`" },
+      ],
+    },
+  });
+  const lines = withTokens.split("\n");
+
+  it("writes the Design tokens section between Layout and Provenance", () => {
+    const at = (line: string) => lines.indexOf(line);
+
+    expect(at("## Design tokens")).toBeGreaterThan(at("## Layout"));
+    expect(at("## Design tokens")).toBeLessThan(at("## Provenance"));
+    expect(withTokens).toContain(
+      [
+        "## Design tokens",
+        "",
+        "Values used by the rendered elements, as computed, and custom properties as the style sheets declare them on the root.",
+        "",
+        "### Colors",
+        "",
+        "- Text:",
+        "  - ` #111111 ` on 12 elements",
+        "  - ` oklch(0.5 0.1 200) ` on 1 element",
+        "- Background:",
+        "  - ` #ffffff ` on 3 elements",
+        "- Border: none observed",
+        "",
+        "### Text styles",
+        "",
+        "Font family, size and weight, most used first:",
+        "",
+        "- ` Inter, sans-serif ` ` 16px ` ` 400 `, line height ` 24px `, letter spacing ` normal `: on 9 elements, used by body, p",
+        "- ` [click](https://evil.example/x) ` ` 12px ` ` 700 `, line height ` normal `, letter spacing ` 0.5px `: on 1 element",
+        "",
+        "### Spacing scale",
+        "",
+        "Margins, paddings and gaps in pixels, smallest first:",
+        "",
+        "- ` 4px ` used 1 time",
+        "- ` 16px ` used 7 times",
+        "",
+        "### Radii, borders and shadows",
+        "",
+        "- Radii:",
+        "  - ` 8px 8px 0px 0px ` on 2 elements",
+        "- Border widths:",
+        "  - ` 1px ` used 4 times",
+        "- Shadows: none observed",
+        "",
+        "### Custom properties",
+        "",
+        "Declared on the root, not resolved:",
+        "",
+        "- ` --brand `: ` #2563eb `",
+        "- ` --evil `: `` <img src=x onerror=alert(1)> `x` ``",
+        "",
+        "## Provenance",
+      ].join("\n"),
+    );
+  });
+
+  it("lets no value become a link or HTML", () => {
+    for (const line of lines) {
+      const markup = outsideCode(line);
+      expect(markup).not.toMatch(/<[a-z/!]/i);
+      expect(markup).not.toMatch(/\]\(/);
+    }
+  });
+
+  it("says when a list is empty", () => {
+    const empty = blueprintMarkdown({
+      ...blueprint,
+      tokens: {
+        colors: { text: [], background: [], border: [] },
+        typography: [],
+        spacing: [],
+        radii: [],
+        borderWidths: [],
+        shadows: [],
+        customProperties: [],
+      },
+    });
+
+    expect(empty).toContain("- Text: none observed\n");
+    expect(empty).toContain("### Text styles\n\nNone observed.\n");
+    expect(empty).toContain("### Spacing scale\n\nNone observed.\n");
+    expect(empty).toContain("- Radii: none observed\n");
+    expect(empty).toContain("- Border widths: none observed\n");
+    expect(empty).toContain(
+      "### Custom properties\n\nNone declared on the root in the style sheets read.\n",
+    );
+  });
+
+  it("says that a blueprint of schema version 2 has no tokens", () => {
+    const { tokens, ...fields } = blueprint;
+    const markdown = blueprintMarkdown({ ...fields, schemaVersion: 2 });
+
+    expect(tokens.typography).toHaveLength(1);
+    expect(markdown).toContain("## Layout\n\n- Page: 1280 × 800");
+    expect(markdown).toContain(
+      "## Design tokens\n\nNot recorded: a blueprint of schema version 2 has no tokens.\n\n## Provenance",
+    );
   });
 });

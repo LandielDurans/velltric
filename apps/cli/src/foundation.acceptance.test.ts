@@ -218,7 +218,7 @@ async function site(): Promise<string> {
   const server: Server = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html" });
     response.end(
-      '<!doctype html><html lang="en"><head><title>Shop</title><style>body{color:rgb(20,20,20);margin:0}header{display:flex;position:sticky;top:0;height:60px}@media (min-width: 768px){main{padding:0 48px}}</style></head><body><header><nav><a href="/app/cart">Cart</a></nav></header><main><h1>Welcome to the shop</h1><p>Mail owner@example.com</p></main></body></html>',
+      '<!doctype html><html lang="en"><head><title>Shop</title><style>:root{--brand:#2563eb}body{color:rgb(20,20,20);margin:0}header{display:flex;position:sticky;top:0;height:60px}@media (min-width: 768px){main{padding:0 48px}}</style></head><body><header><nav><a href="/app/cart">Cart</a></nav></header><main><h1>Welcome to the shop</h1><p>Mail owner@example.com</p></main></body></html>',
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -242,7 +242,7 @@ describe("the Foundation's first vertical slice", () => {
       capabilities: {
         scanProfiles: ["quick", "deep", "custom"],
         profileViewports: { deep: ["mobile", "tablet", "desktop"] },
-        blueprintSchemaVersions: [1, 2],
+        blueprintSchemaVersions: [1, 2, 3],
         events: true,
       },
     });
@@ -329,6 +329,10 @@ describe("the Foundation's first vertical slice", () => {
             positioned: { sticky: number };
             breakpoints: unknown[];
           };
+          tokens: {
+            colors: { text: { value: string }[] };
+            customProperties: { name: string; value: string }[];
+          };
           provenance: {
             snapshotId: string;
             evidence: { id: string; kind: string }[];
@@ -347,8 +351,8 @@ describe("the Foundation's first vertical slice", () => {
       "/app/cart",
     ]);
     expect(blueprint.provenance.snapshotId).toBe(result.snapshotId);
-    // Schema version 2: the layout of the page at that viewport.
-    expect(blueprint.schemaVersion).toBe(2);
+    // Schema version 3: the layout and tokens of the page at that viewport.
+    expect(blueprint.schemaVersion).toBe(3);
     expect(blueprint.layout.page).toMatchObject({
       width: 1280,
       horizontalOverflow: false,
@@ -369,6 +373,10 @@ describe("the Foundation's first vertical slice", () => {
     expect(blueprint.layout.breakpoints).toStrictEqual([
       { feature: "min-width", width: "768px", conditions: 1 },
     ]);
+    expect(blueprint.tokens.colors.text[0]?.value).toBe("#141414");
+    expect(blueprint.tokens.customProperties).toStrictEqual([
+      { name: "--brand", value: "#2563eb" },
+    ]);
     const summary = await mcp.tool("velltric_blueprint_get", {
       projectId,
       format: "markdown",
@@ -383,6 +391,7 @@ describe("the Foundation's first vertical slice", () => {
       "- header at (0, 0), 1280 × 60; display ` flex `, position ` sticky `",
     );
     expect(markdown).toContain("- min-width 768px, in 1 condition");
+    expect(markdown).toContain("- ` --brand `: ` #2563eb `");
     expect(markdown).toContain(`- Blueprint ${blueprint.id},`);
     const dom = blueprint.provenance.evidence.find(
       (item) => item.kind === "dom",
