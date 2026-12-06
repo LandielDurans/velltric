@@ -1227,7 +1227,7 @@ describe("velltric capture, snapshot and evidence", () => {
       Object.fromEntries(keys.map((key) => [key, 0]));
     // C1 CSI, a bidirectional override and DEL in page text.
     const title = `Shop\u009b31m \u202eevil\u007f`;
-    const blueprint = {
+    const version1 = {
       schemaVersion: 1,
       kind: "reference",
       id: "01890000-0000-7000-a000-000000000009",
@@ -1322,6 +1322,41 @@ describe("velltric capture, snapshot and evidence", () => {
         derivedAt: "2026-11-30T12:00:01.000Z",
       },
     };
+    // Schema version 2 adds the layout, whose values also come from the page.
+    const blueprint = {
+      ...version1,
+      schemaVersion: 2,
+      layout: {
+        page: { width: 1280, height: 2400, horizontalOverflow: false },
+        regions: [
+          {
+            element: "header",
+            box: { x: 0, y: 0, width: 1280, height: 60 },
+            display: "flex",
+            position: "sticky",
+          },
+        ],
+        display: zero([
+          "block",
+          "inline",
+          "inline-block",
+          "flex",
+          "inline-flex",
+          "grid",
+          "inline-grid",
+          "table",
+          "other",
+        ]),
+        positioned: zero(["relative", "absolute", "fixed", "sticky"]),
+        containers: [],
+        spacing: {
+          margin: [],
+          padding: [{ value: "16px\u202e", uses: 2 }],
+          gap: [],
+        },
+        breakpoints: [{ feature: "min-width", width: "48em", conditions: 1 }],
+      },
+    };
 
     it("prints the newest blueprint, or one snapshot's, as JSON with page text escaped", async () => {
       const output = recorder();
@@ -1347,13 +1382,27 @@ describe("velltric capture, snapshot and evidence", () => {
       ]);
       const [pretty = "", compact = ""] = output.stdout;
       expect(JSON.parse(pretty)).toStrictEqual(blueprint);
-      expect(pretty).toContain('\n  "schemaVersion": 1,');
+      expect(pretty).toContain('\n  "schemaVersion": 2,');
       expect(JSON.parse(compact)).toStrictEqual(blueprint);
       expect(compact).not.toContain("\n");
       for (const printed of [pretty, compact]) {
         expect(printed).not.toMatch(/[\u007f-\u009f\u202e]/);
         expect(printed).toContain("Shop\\u009b31m \\u202eevil\\u007f");
+        expect(printed).toContain("16px\\u202e");
       }
+    });
+
+    it("prints a blueprint stored as schema version 1, which has no layout", async () => {
+      const output = recorder();
+
+      const code = await runCli(
+        ["--json", "blueprint", "get", project.id],
+        output,
+        recording([], "secret-token", 200, version1),
+      );
+
+      expect(code).toBe(exitCodes.success);
+      expect(JSON.parse(output.stdout.join(""))).toStrictEqual(version1);
     });
 
     it("prints it as Markdown with --markdown, with control and direction characters escaped", async () => {
@@ -1570,7 +1619,7 @@ describe("velltric", () => {
               deep: ["mobile", "tablet", "desktop"],
             },
             evidenceKinds: ["screenshot", "dom", "css"],
-            blueprintSchemaVersions: [1],
+            blueprintSchemaVersions: [1, 2],
             viewports: ["mobile", "tablet", "desktop"],
             events: false,
           },
@@ -1609,7 +1658,7 @@ describe("velltric", () => {
     ]);
     expect(output.stdout).toStrictEqual([
       "Velltric daemon is running: version 1.2.3, instance instance, port 43210.",
-      "  database schema 7; evidence: screenshot, dom, css; blueprint schema 1; viewports: mobile, tablet, desktop; events: no",
+      "  database schema 7; evidence: screenshot, dom, css; blueprint schema 1, 2; viewports: mobile, tablet, desktop; events: no",
       "  scan profiles: quick, deep, custom; quick: desktop; deep: mobile, tablet, desktop; custom: up to 3 viewports, named or sized 320 to 3840 wide and 320 to 2160 high",
       "  limits: 4 sessions, idle 15 min; 2 running and 20 waiting jobs of 120 s at most per viewport; screenshot 20 MB, HTML 10 MB, CSS 10 MB, blueprint 256 KiB",
       "  stored: 2 projects, 7 snapshots, 15 evidence files (3 MB), database 1 MB",

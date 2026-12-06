@@ -501,9 +501,89 @@ describe("blueprint contract", () => {
       derivedAt: "2026-11-30T12:00:01.000Z",
     },
   };
+  const box = { x: 0, y: -40, width: 1280, height: 60 };
+  const flex = {
+    element: "header",
+    box,
+    display: "flex",
+    direction: "row",
+    wrap: "nowrap",
+    columns: null,
+    rows: null,
+    rowGap: "normal",
+    columnGap: "16px",
+    justifyContent: "space-between",
+    alignItems: "center",
+    children: 2,
+  };
+  const grid = {
+    ...flex,
+    element: "section",
+    display: "grid",
+    direction: null,
+    wrap: null,
+    columns: 4,
+    rows: 2,
+  };
+  const layout = {
+    page: { width: 1280, height: 2400, horizontalOverflow: false },
+    regions: [
+      { element: "header", box, display: "flex", position: "sticky" },
+      { element: "h1", box, display: "block", position: "static" },
+    ],
+    display: {
+      ...zero([
+        "inline",
+        "inline-block",
+        "inline-flex",
+        "grid",
+        "inline-grid",
+        "table",
+        "other",
+      ]),
+      block: 10,
+      flex: 1,
+    },
+    positioned: { ...zero(["relative", "absolute", "fixed"]), sticky: 1 },
+    containers: [grid, flex],
+    spacing: {
+      margin: [{ value: "24px", uses: 2 }],
+      padding: [{ value: "16px", uses: 4 }],
+      gap: [{ value: "16px", uses: 1 }],
+    },
+    breakpoints: [
+      { feature: "max-width", width: "47.99em", conditions: 1 },
+      { feature: "min-width", width: "768px", conditions: 2 },
+    ],
+  };
+  const version2 = {
+    ...blueprint,
+    schemaVersion: 2,
+    layout,
+    limitations: ["links_truncated", "layout_truncated"],
+  };
+  const laidOut = (change: Record<string, unknown>) => ({
+    ...version2,
+    layout: { ...layout, ...change },
+  });
 
   it("accepts the documented shapes", () => {
     expect(blueprintBody.safeParse(blueprint).success).toBe(true);
+    expect(blueprintBody.safeParse(version2).success).toBe(true);
+    expect(blueprintBody.parse(version2)).toStrictEqual(version2);
+    expect(
+      blueprintBody.safeParse(
+        laidOut({
+          page: { width: 1, height: 100_000_000, horizontalOverflow: true },
+          regions: Array.from({ length: 30 }, () => layout.regions[0]),
+          containers: Array.from({ length: 20 }, () => flex),
+          breakpoints: [
+            { feature: "min-width", width: "0.0001px", conditions: 1 },
+            { feature: "max-width", width: "99999.9999rem", conditions: 1 },
+          ],
+        }),
+      ).success,
+    ).toBe(true);
     expect(blueprintQuery.safeParse({}).success).toBe(true);
     expect(blueprintQuery.safeParse({ snapshotId: "s" }).success).toBe(true);
     expect(blueprintQuery.safeParse({ viewport: "tablet" }).success).toBe(true);
@@ -541,9 +621,123 @@ describe("blueprint contract", () => {
     ).toBe(false);
   });
 
-  it.each([
-    ["a newer schema version", { ...blueprint, schemaVersion: 2 }],
+  it.each<[string, unknown]>([
+    ["a newer schema version", { ...version2, schemaVersion: 3 }],
+    ["version 2 without a layout", { ...blueprint, schemaVersion: 2 }],
+    ["version 1 with a layout", { ...version2, schemaVersion: 1 }],
+    [
+      "version 1 with a truncated layout",
+      { ...blueprint, limitations: ["layout_truncated"] },
+    ],
     ["an extra field", { ...blueprint, extra: true }],
+    ["an extra layout field", laidOut({ grid: [] })],
+    ["a page of no width", laidOut({ page: { ...layout.page, width: 0 } })],
+    [
+      "a page beyond the coordinate bound",
+      laidOut({ page: { ...layout.page, height: 100_000_001 } }),
+    ],
+    [
+      "a region that is not a landmark",
+      laidOut({
+        regions: [{ ...layout.regions[0], element: "article" }],
+      }),
+    ],
+    [
+      "more than 30 regions",
+      laidOut({
+        regions: Array.from({ length: 31 }, () => layout.regions[0]),
+      }),
+    ],
+    [
+      "a fractional coordinate",
+      laidOut({
+        regions: [{ ...layout.regions[0], box: { ...box, x: 0.5 } }],
+      }),
+    ],
+    [
+      "a coordinate beyond the bound",
+      laidOut({
+        regions: [{ ...layout.regions[0], box: { ...box, y: -100_000_001 } }],
+      }),
+    ],
+    [
+      "a negative size",
+      laidOut({
+        regions: [{ ...layout.regions[0], box: { ...box, width: -1 } }],
+      }),
+    ],
+    [
+      "an unknown display count",
+      laidOut({ display: { ...layout.display, contents: 1 } }),
+    ],
+    [
+      "a missing position count",
+      laidOut({ positioned: { relative: 0, absolute: 0, fixed: 0 } }),
+    ],
+    [
+      "a container that is neither flex nor grid",
+      laidOut({ containers: [{ ...flex, display: "block" }] }),
+    ],
+    [
+      "a flex container with grid tracks",
+      laidOut({ containers: [{ ...flex, columns: 2 }] }),
+    ],
+    [
+      "a grid container with a flex direction",
+      laidOut({ containers: [{ ...grid, direction: "row" }] }),
+    ],
+    [
+      "more than 20 containers",
+      laidOut({ containers: Array.from({ length: 21 }, () => grid) }),
+    ],
+    [
+      "more than 12 spacing values",
+      laidOut({
+        spacing: {
+          ...layout.spacing,
+          gap: Array.from({ length: 13 }, (_, index) => ({
+            value: `${String(index + 1)}px`,
+            uses: 1,
+          })),
+        },
+      }),
+    ],
+    [
+      "a spacing value never used",
+      laidOut({
+        spacing: { ...layout.spacing, margin: [{ value: "8px", uses: 0 }] },
+      }),
+    ],
+    [
+      "a breakpoint of another feature",
+      laidOut({
+        breakpoints: [{ feature: "min-height", width: "600px", conditions: 1 }],
+      }),
+    ],
+    ...[
+      "0px",
+      "0768px",
+      "768.10px",
+      "768.12345px",
+      "100000px",
+      "768",
+      "50vw",
+    ].map((width): [string, unknown] => [
+      `the breakpoint width ${width}`,
+      laidOut({
+        breakpoints: [{ feature: "min-width", width, conditions: 1 }],
+      }),
+    ]),
+    [
+      "more than 20 breakpoints",
+      laidOut({
+        breakpoints: Array.from({ length: 21 }, (_, index) => ({
+          feature: "min-width",
+          width: `${String(index + 1)}px`,
+          conditions: 1,
+        })),
+      }),
+    ],
     [
       "a heading level of 7",
       {
@@ -772,7 +966,7 @@ describe("service status contract", () => {
         deep: ["mobile", "tablet", "desktop"],
       },
       evidenceKinds: ["screenshot", "dom", "css"],
-      blueprintSchemaVersions: [1],
+      blueprintSchemaVersions: [1, 2],
       viewports: ["mobile", "tablet", "desktop"],
       events: false,
     },

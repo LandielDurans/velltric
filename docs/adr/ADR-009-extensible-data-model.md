@@ -32,7 +32,7 @@ Decided for snapshots and evidence (VLT-FND-012):
 Decided for blueprints (VLT-FND-013):
 
 - A blueprint identifier follows the project identifier rules, supplied through a port.
-- A reference blueprint (`kind: "reference"`, `schemaVersion: 1`, `revision: 1`) is derived once from one snapshot, in the same capture call, and never rewritten; a snapshot has at most one. It is plain JSON with exactly the fields of its schema version, validated when written and when read; a consumer rejects any other version rather than guessing.
+- A reference blueprint (`kind: "reference"`, `schemaVersion: 1`, `revision: 1`; schema version 2 since VLT-ANL-003) is derived once from one snapshot, in the same capture call, and never rewritten; a snapshot has at most one. It is plain JSON with exactly the fields of its schema version, validated when written and when read; a consumer rejects any other version rather than guessing.
 - It holds the target (page URL, title, language, viewport, capture time, default state); the structure of the main document (headings, landmark elements and roles, links by origin with at most 100 same-origin paths, images and those without `alt`, forms by field type and buttons, never field names or values); the most used computed colors, font families, sizes and weights of rendered elements, with the computed values of `body` and the first `h1`, link and button; its coverage (one page, one desktop viewport, the default state) and what it does not cover; limitations; and provenance (the snapshot, every evidence identifier with its SHA-256, the producer's name and version, the derivation time). Every list is bounded.
 - Its reference is the project's registered reference on the page's origin whose path is the longest prefix of the page's path at a segment boundary, or none.
 - Snapshots captured before this decision have no blueprint, and blueprints are not re-derived.
@@ -47,6 +47,13 @@ Decided for analysis profiles (VLT-ANL-002):
 - A viewport is written as its name, or as its size `WIDTHxHEIGHT` when it has no name, in a job's plan, a capture's `viewport` and a blueprint query. A blueprint at a size keeps describing one page at one viewport; the Markdown title gives its size without a name.
 - `device_not_emulated` is recorded for every snapshot narrower than the desktop width, 1280 pixels, named or not.
 - A job records its plan: the viewports to observe, in order. A capture's viewport belongs to the plan, so a `partial` job shows which viewports have no capture.
+
+Decided for layout and geometry (VLT-ANL-003):
+
+- Blueprints derived from now on are of schema version 2, which adds `layout` and the limitation `layout_truncated`; nothing else changes shape. A blueprint stored as version 1 is read and returned as it is, never re-derived, and consumers accept both versions, told apart by `schemaVersion`.
+- The layout holds bounded summaries a coding agent can rebuild a page from, not a page dump: the page's size and whether it overflows sideways; the landmark regions (`header`, `nav`, `main`, `aside`, `footer`, `section`, `form`) and the first `h1`, at most 30, each with its box in whole CSS pixels in page coordinates, its `display` and its `position`; how many rendered elements each `display` and `position` has; the 20 largest flex and grid containers by area, with their direction, wrap, track counts, gaps, alignment and number of children; the 12 most used margin, padding and gap values; and the 20 most declared `min-width` and `max-width` breakpoints of the captured style sheets, which are declared, not observed.
+- It holds no class names, identifiers or selectors, no boxes of other elements, no stacking order, transforms or overlap. A list cut at its bound records `layout_truncated`.
+- It is derived from the same browser snapshot as the rest of the blueprint, in every profile; it costs no other browser call.
 
 ## Consequences
 

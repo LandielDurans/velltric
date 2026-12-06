@@ -492,13 +492,43 @@ describe("VelltricClient", () => {
     await byId.client.getBlueprint("b/1");
     expect(byId.requests[0]?.url).toBe("/api/v1/blueprints/b%2F1");
 
-    const newer = await serve(
-      200,
-      JSON.stringify({ ...blueprint, schemaVersion: 2 }),
-    );
-    expect(await failureOf(newer.client.getBlueprint("b"))).toBeInstanceOf(
-      InvalidResponseError,
-    );
+    // Schema version 2 adds the layout; version 1, stored before, has none.
+    const laidOut = {
+      ...blueprint,
+      schemaVersion: 2,
+      layout: {
+        page: { width: 1280, height: 800, horizontalOverflow: false },
+        regions: [],
+        display: zero([
+          "block",
+          "inline",
+          "inline-block",
+          "flex",
+          "inline-flex",
+          "grid",
+          "inline-grid",
+          "table",
+          "other",
+        ]),
+        positioned: zero(["relative", "absolute", "fixed", "sticky"]),
+        containers: [],
+        spacing: { margin: [], padding: [], gap: [] },
+        breakpoints: [{ feature: "min-width", width: "48em", conditions: 1 }],
+      },
+    };
+    const version2 = await serve(200, JSON.stringify(laidOut));
+    expect(await version2.client.getBlueprint("b")).toStrictEqual(laidOut);
+
+    for (const invalid of [
+      { ...blueprint, schemaVersion: 2 },
+      { ...laidOut, schemaVersion: 1 },
+      { ...laidOut, schemaVersion: 3 },
+    ]) {
+      const answered = await serve(200, JSON.stringify(invalid));
+      expect(await failureOf(answered.client.getBlueprint("b"))).toBeInstanceOf(
+        InvalidResponseError,
+      );
+    }
   });
 
   it("reads blueprints as Markdown, asking for it and checking what comes back", async () => {
@@ -673,7 +703,7 @@ describe("VelltricClient", () => {
           deep: ["mobile", "tablet", "desktop"],
         },
         evidenceKinds: ["screenshot", "dom", "css"],
-        blueprintSchemaVersions: [1],
+        blueprintSchemaVersions: [1, 2],
         viewports: ["mobile", "tablet", "desktop"],
         events: false,
       },

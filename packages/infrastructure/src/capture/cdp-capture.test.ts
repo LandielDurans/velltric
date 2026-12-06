@@ -103,7 +103,8 @@ describe("domTreeOf", () => {
 });
 
 describe("styledElementsOf", () => {
-  // Strings: 0 BODY, 1 DIV, 2 SPAN, 3-9 the computed values, 10 ::before.
+  // Strings: 0 BODY, 1 DIV, 2 SPAN, 10 ::before, the others computed
+  // values.
   const strings = [
     "BODY",
     "DIV",
@@ -116,8 +117,36 @@ describe("styledElementsOf", () => {
     "normal",
     "rgb(1, 2, 3)",
     "::before",
+    "flex",
+    "sticky",
+    "column",
+    "wrap",
+    "none",
+    "100px 200px",
+    "8px",
+    "center",
+    "0px",
+    "rgb(4, 5, 6)",
+    "50px 60px",
+    "4px",
+    "stretch",
+    "1px",
+    "2px",
+    "3px",
+    "5px",
+    "6px",
+    "7px",
+    "9px",
+    "10px",
+    "1.5",
   ];
-  const values = [3, 4, 3, 5, 6, 7, 8];
+  // The style summary's values, then the layout's, in the order of
+  // `computedStyleProperties`: a value of its own for each, so that reading
+  // the wrong column shows.
+  const values = [
+    3, 4, 20, 5, 6, 7, 32, 11, 12, 13, 14, 21, 16, 17, 22, 18, 23, 24, 25, 26,
+    27, 28, 29, 30, 31,
+  ];
 
   function snapshot(
     nodeIndex: number[],
@@ -164,13 +193,83 @@ describe("styledElementsOf", () => {
       name: "BODY",
       color: "rgb(0, 0, 0)",
       backgroundColor: "rgb(255, 255, 255)",
-      borderColor: "rgb(0, 0, 0)",
+      borderColor: "rgb(4, 5, 6)",
       fontFamily: "Inter",
       fontSize: "16px",
       fontWeight: "400",
-      lineHeight: "normal",
+      lineHeight: "1.5",
+      box: { x: 0, y: 0, width: 1280, height: 800 },
+      parent: -1,
+      display: "flex",
+      position: "sticky",
+      flexDirection: "column",
+      flexWrap: "wrap",
+      gridTemplateColumns: "50px 60px",
+      gridTemplateRows: "100px 200px",
+      rowGap: "8px",
+      columnGap: "4px",
+      justifyContent: "center",
+      alignItems: "stretch",
+      marginTop: "1px",
+      marginRight: "2px",
+      marginBottom: "3px",
+      marginLeft: "5px",
+      paddingTop: "6px",
+      paddingRight: "7px",
+      paddingBottom: "9px",
+      paddingLeft: "10px",
     });
+    expect(new Set(values).size).toBe(values.length);
     expect(result[1]?.color).toBe("rgb(1, 2, 3)");
+  });
+
+  it("gives each element its box and the position of its nearest listed ancestor", () => {
+    // 0 document, 1 HTML, 2 BODY, 3 DIV without a box (display: contents),
+    // 4 SPAN in it, 5 P with an empty box, 6 SPAN in it, 7 DIV, 8 DIV whose
+    // parent index, a listed SPAN, does not come first, 9 SPAN of a shadow
+    // tree, 10 SPAN in 7.
+    const nodes = {
+      parentIndex: [-1, 0, 1, 2, 3, 2, 5, 2, 10, 7, 7],
+      nodeName: [1, 0, 0, 1, 2, 1, 2, 1, 1, 2, 2],
+    };
+    const result = styledElementsOf(
+      {
+        strings,
+        documents: [
+          {
+            nodes,
+            layout: {
+              nodeIndex: [1, 2, 4, 5, 6, 7, 8, 9, 10],
+              styles: Array.from({ length: 9 }, () => values),
+              bounds: [
+                [0, 0, 1280, 900],
+                [0, 0, 1280, 900],
+                [8.5, -4.25, 100.75, 20],
+                [0, 40, 1280, 0],
+                [0, 40, 50, 20],
+                [-50, 60, 30, 30],
+                [0, 90, 10, 10],
+                [0, 90, 10, 10],
+                [0, 100, 10, 10],
+              ],
+            },
+          },
+        ],
+      },
+      new Set([1, 2, 3, 4, 5, 6, 7, 8, 10]),
+    );
+
+    expect(
+      result.map((element) => [element.name, element.parent, element.box]),
+    ).toStrictEqual([
+      ["BODY", -1, { x: 0, y: 0, width: 1280, height: 900 }],
+      ["BODY", 0, { x: 0, y: 0, width: 1280, height: 900 }],
+      ["SPAN", 1, { x: 8.5, y: -4.25, width: 100.75, height: 20 }],
+      ["SPAN", 1, { x: 0, y: 40, width: 50, height: 20 }],
+      ["DIV", 1, { x: -50, y: 60, width: 30, height: 30 }],
+      ["DIV", -1, { x: 0, y: 90, width: 10, height: 10 }],
+      ["SPAN", 4, { x: 0, y: 100, width: 10, height: 10 }],
+    ]);
   });
 
   it("returns one more element than the limit at most, and nothing without a layout", () => {

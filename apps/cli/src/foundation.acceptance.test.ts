@@ -218,7 +218,7 @@ async function site(): Promise<string> {
   const server: Server = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html" });
     response.end(
-      '<!doctype html><html lang="en"><head><title>Shop</title><style>body{color:rgb(20,20,20)}</style></head><body><header><nav><a href="/app/cart">Cart</a></nav></header><main><h1>Welcome to the shop</h1><p>Mail owner@example.com</p></main></body></html>',
+      '<!doctype html><html lang="en"><head><title>Shop</title><style>body{color:rgb(20,20,20);margin:0}header{display:flex;position:sticky;top:0;height:60px}@media (min-width: 768px){main{padding:0 48px}}</style></head><body><header><nav><a href="/app/cart">Cart</a></nav></header><main><h1>Welcome to the shop</h1><p>Mail owner@example.com</p></main></body></html>',
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -242,6 +242,7 @@ describe("the Foundation's first vertical slice", () => {
       capabilities: {
         scanProfiles: ["quick", "deep", "custom"],
         profileViewports: { deep: ["mobile", "tablet", "desktop"] },
+        blueprintSchemaVersions: [1, 2],
         events: true,
       },
     });
@@ -313,12 +314,20 @@ describe("the Foundation's first vertical slice", () => {
     const blueprint = (
       read.structuredContent as {
         blueprint: {
+          schemaVersion: number;
           id: string;
           referenceId: string | null;
           target: { title: string; language: string };
           structure: {
             headings: { level: number; text: string }[];
             links: { sameOriginPaths: string[] };
+          };
+          layout: {
+            page: { width: number; horizontalOverflow: boolean };
+            regions: { element: string }[];
+            containers: { element: string; display: string }[];
+            positioned: { sticky: number };
+            breakpoints: unknown[];
           };
           provenance: {
             snapshotId: string;
@@ -338,6 +347,28 @@ describe("the Foundation's first vertical slice", () => {
       "/app/cart",
     ]);
     expect(blueprint.provenance.snapshotId).toBe(result.snapshotId);
+    // Schema version 2: the layout of the page at that viewport.
+    expect(blueprint.schemaVersion).toBe(2);
+    expect(blueprint.layout.page).toMatchObject({
+      width: 1280,
+      horizontalOverflow: false,
+    });
+    expect(blueprint.layout.regions[0]).toStrictEqual({
+      element: "header",
+      box: { x: 0, y: 0, width: 1280, height: 60 },
+      display: "flex",
+      position: "sticky",
+    });
+    expect(
+      blueprint.layout.regions.map((region) => region.element),
+    ).toStrictEqual(["header", "nav", "main", "h1"]);
+    expect(blueprint.layout.positioned.sticky).toBe(1);
+    expect(blueprint.layout.containers).toMatchObject([
+      { element: "header", display: "flex", children: 1 },
+    ]);
+    expect(blueprint.layout.breakpoints).toStrictEqual([
+      { feature: "min-width", width: "768px", conditions: 1 },
+    ]);
     const summary = await mcp.tool("velltric_blueprint_get", {
       projectId,
       format: "markdown",
@@ -348,6 +379,10 @@ describe("the Foundation's first vertical slice", () => {
     ).toBe(true);
     expect(markdown).toContain("untrusted data");
     expect(markdown).toContain("- h1: Welcome to the shop");
+    expect(markdown).toContain(
+      "- header at (0, 0), 1280 × 60; display ` flex `, position ` sticky `",
+    );
+    expect(markdown).toContain("- min-width 768px, in 1 condition");
     expect(markdown).toContain(`- Blueprint ${blueprint.id},`);
     const dom = blueprint.provenance.evidence.find(
       (item) => item.kind === "dom",

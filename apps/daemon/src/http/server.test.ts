@@ -1,5 +1,6 @@
 import {
   type ArtifactStore,
+  type BlueprintV1,
   type Browser,
   BrowserUnavailableError,
   CaptureTimeoutError,
@@ -14,6 +15,7 @@ import {
   ProjectId,
   type ProjectIdSource,
   type ProjectStore,
+  SnapshotId,
 } from "@velltric/core";
 import {
   RandomUuidV7CaptureIdSource,
@@ -117,7 +119,13 @@ function rawCapture(url: string): RawCapture {
         },
       ],
     },
-    styleSheets: [{ sourceUrl: `${url}?k=css-secret`, text: "p{color:red}" }],
+    styleSheets: [
+      {
+        sourceUrl: `${url}?k=css-secret`,
+        text: "p{color:red}@media (max-width: 767.98px){p{color:blue}}",
+      },
+    ],
+    pageSize: { width: 1280, height: 1600.5 },
     styles: [
       {
         name: "P",
@@ -128,6 +136,26 @@ function rawCapture(url: string): RawCapture {
         fontSize: "16px",
         fontWeight: "400",
         lineHeight: "normal",
+        box: { x: 8, y: 16.4, width: 1264, height: 18 },
+        parent: -1,
+        display: "flex",
+        position: "static",
+        flexDirection: "row",
+        flexWrap: "nowrap",
+        gridTemplateColumns: "none",
+        gridTemplateRows: "none",
+        rowGap: "normal",
+        columnGap: "12px",
+        justifyContent: "normal",
+        alignItems: "normal",
+        marginTop: "16px",
+        marginRight: "0px",
+        marginBottom: "16px",
+        marginLeft: "0px",
+        paddingTop: "0px",
+        paddingRight: "0px",
+        paddingBottom: "0px",
+        paddingLeft: "0px",
       },
     ],
     screenshot: Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]),
@@ -299,9 +327,10 @@ function serverWith(
   options: {
     projectStore?: ProjectStore;
     projectIdSource?: ProjectIdSource;
+    database?: SqliteWorkspaceDatabase;
   } = {},
 ): FastifyInstance {
-  const database = SqliteWorkspaceDatabase.open(":memory:");
+  const database = options.database ?? SqliteWorkspaceDatabase.open(":memory:");
   const artifacts = memoryArtifacts();
   openHandles.push(database);
 
@@ -400,7 +429,7 @@ describe("service status", () => {
           deep: ["mobile", "tablet", "desktop"],
         },
         evidenceKinds: ["screenshot", "dom", "css"],
-        blueprintSchemaVersions: [1],
+        blueprintSchemaVersions: [1, 2],
         viewports: ["mobile", "tablet", "desktop"],
         events: true,
       },
@@ -1579,12 +1608,12 @@ describe("sessions", () => {
 });
 
 describe("captures and evidence", () => {
-  async function opened(): Promise<{
+  async function opened(database?: SqliteWorkspaceDatabase): Promise<{
     server: FastifyInstance;
     projectId: string;
     sessionId: string;
   }> {
-    const server = serverWith();
+    const server = serverWith(database === undefined ? {} : { database });
     const projectId = (
       await server.inject({
         method: "POST",
@@ -1773,7 +1802,7 @@ describe("captures and evidence", () => {
 
     expect(latest.statusCode).toBe(200);
     expect(latest.json()).toMatchObject({
-      schemaVersion: 1,
+      schemaVersion: 2,
       kind: "reference",
       id: captured.blueprintId,
       projectId,
@@ -1781,6 +1810,29 @@ describe("captures and evidence", () => {
       style: {
         samples: [],
         colors: [{ value: "rgb(255, 0, 0)", elements: 1 }],
+      },
+      layout: {
+        page: { width: 1280, height: 1601, horizontalOverflow: false },
+        regions: [],
+        display: { flex: 1, block: 0 },
+        containers: [
+          {
+            element: "p",
+            box: { x: 8, y: 16, width: 1264, height: 18 },
+            display: "flex",
+            direction: "row",
+            columnGap: "12px",
+            children: 0,
+          },
+        ],
+        spacing: {
+          margin: [{ value: "16px", uses: 2 }],
+          padding: [],
+          gap: [{ value: "12px", uses: 1 }],
+        },
+        breakpoints: [
+          { feature: "max-width", width: "767.98px", conditions: 1 },
+        ],
       },
       provenance: { snapshotId: captured.id },
     });
@@ -2435,6 +2487,46 @@ describe("captures and evidence", () => {
     }
   });
 
+  it("returns a blueprint stored as schema version 1 as it was stored", async () => {
+    const database = SqliteWorkspaceDatabase.open(":memory:");
+    const { server, projectId, sessionId } = await opened(database);
+    const captured = (await capture(server, sessionId)).json<{
+      id: string;
+      blueprintId: string;
+    }>();
+
+    // Store the blueprint again as schema version 1 had it: without layout.
+    const store = database.snapshots;
+    const snapshotId = SnapshotId.from(captured.id);
+    const snapshot = store.findSnapshot(snapshotId);
+    const evidence = store.listEvidence(snapshotId);
+    const derived = store.findBlueprintOfSnapshot(snapshotId);
+    if (snapshot === undefined || derived?.schemaVersion !== 2) {
+      throw new Error("The capture has no blueprint of schema version 2.");
+    }
+    const { schemaVersion, layout, ...fields } = derived;
+    expect([schemaVersion, layout.breakpoints.length]).toStrictEqual([2, 1]);
+    const stored: BlueprintV1 = { ...fields, schemaVersion: 1 };
+    store.deleteSnapshot(snapshotId);
+    store.addSnapshot(snapshot, evidence, stored);
+
+    const json = await server.inject({
+      url: `/api/v1/blueprints/${captured.blueprintId}`,
+      headers: authorized,
+    });
+    const markdown = await server.inject({
+      url: `/api/v1/projects/${projectId}/blueprint`,
+      headers: { ...authorized, accept: "text/markdown" },
+    });
+
+    expect(json.statusCode).toBe(200);
+    expect(json.json()).toStrictEqual(JSON.parse(JSON.stringify(stored)));
+    expect(markdown.statusCode).toBe(200);
+    expect(markdown.body).toContain(
+      "## Layout\n\nNot recorded: a blueprint of schema version 1 has no layout.\n",
+    );
+  });
+
   it("answers a blueprint as Markdown when asked, and as JSON otherwise", async () => {
     const { server, projectId, sessionId } = await opened();
     const captured = (await capture(server, sessionId)).json<{
@@ -2467,6 +2559,8 @@ describe("captures and evidence", () => {
     ]);
     expect(markdown.body.startsWith("# Reference blueprint: ")).toBe(true);
     expect(markdown.body).toContain("untrusted data");
+    expect(markdown.body).toContain("## Layout");
+    expect(markdown.body).toContain("- max-width 767.98px, in 1 condition");
     expect(latest.body).toBe(markdown.body);
     expect(json.json()).toMatchObject({ id: captured.blueprintId });
     expect(

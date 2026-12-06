@@ -145,6 +145,30 @@ class Grants implements ScopeGrantStore {
 }
 
 /** A scripted browser that records what the manager asks of it. */
+/** The layout of a block box at the page's top left, inside no other. */
+const blockLayout = {
+  box: { x: 0, y: 0, width: 1280, height: 800 },
+  parent: -1,
+  display: "block",
+  position: "static",
+  flexDirection: "row",
+  flexWrap: "nowrap",
+  gridTemplateColumns: "none",
+  gridTemplateRows: "none",
+  rowGap: "normal",
+  columnGap: "normal",
+  justifyContent: "normal",
+  alignItems: "normal",
+  marginTop: "0px",
+  marginRight: "0px",
+  marginBottom: "0px",
+  marginLeft: "0px",
+  paddingTop: "0px",
+  paddingRight: "0px",
+  paddingBottom: "0px",
+  paddingLeft: "0px",
+};
+
 class FakeBrowser implements Browser {
   readonly gates: ScopeGate[] = [];
   readonly calls: string[] = [];
@@ -165,6 +189,7 @@ class FakeBrowser implements Browser {
   raw: (url: string) => RawCapture = (url) => ({
     url,
     viewport: { ...this.size },
+    pageSize: { ...this.size },
     document: {
       kind: "document",
       children: [
@@ -189,6 +214,7 @@ class FakeBrowser implements Browser {
         fontSize: "16px",
         fontWeight: "400",
         lineHeight: "normal",
+        ...blockLayout,
       },
     ],
     screenshot: Uint8Array.from([137, 80, 78, 71]),
@@ -1169,6 +1195,87 @@ describe("SessionManager capture blueprints", () => {
     expect(blueprint?.referenceId).toBeNull();
   });
 
+  it("derives the layout from the page's size and its sanitized style sheets", async () => {
+    const { manager, session, browser } = await loaded("https://app.example/");
+    const raw = browser.raw;
+    browser.raw = (url) => ({
+      ...raw(url),
+      pageSize: { width: 1500.2, height: 3000 },
+      styleSheets: [
+        {
+          // The source is written in a comment, where no rule is read.
+          sourceUrl: "https://app.example/@media(min-width:1px)?v=1",
+          // It ends mid-statement; the next sheet starts afresh.
+          text: "@media (min-width: 768px) { a { color: red } } /* @media (min-width: 2px) {} */ @import 'x.css'",
+        },
+        {
+          sourceUrl: "https://app.example/b.css",
+          text: "@media (max-width: 47.99em) { a { background: url(/x.png?token=y) } }",
+        },
+      ],
+    });
+
+    const { blueprint } = await manager.capture(session.id);
+
+    const layout =
+      blueprint?.schemaVersion === 2 ? blueprint.layout : undefined;
+    expect(layout?.page).toStrictEqual({
+      width: 1501,
+      height: 3000,
+      horizontalOverflow: true,
+    });
+    expect(layout?.breakpoints).toStrictEqual([
+      { feature: "max-width", width: "47.99em", conditions: 1 },
+      { feature: "min-width", width: "768px", conditions: 1 },
+    ]);
+    expect(layout?.regions).toStrictEqual([]);
+  });
+
+  it("reads breakpoints from style sheets sanitized but too large to store, and none from those too large to sanitize", async () => {
+    const { manager, session, browser } = await loaded("https://app.example/");
+    const raw = browser.raw;
+    browser.raw = (url) => ({
+      ...raw(url),
+      styleSheets: [
+        {
+          sourceUrl: "/s.css",
+          text: `@media (min-width: 768px) {} ${"p{} ".repeat(3 * 1024 * 1024)}`,
+        },
+      ],
+    });
+    const stored = await manager.capture(session.id);
+
+    browser.raw = (url) => ({
+      ...raw(url),
+      styleSheets: [
+        {
+          sourceUrl: "/s.css",
+          text: `@media (min-width: 768px) {} /*${"x".repeat(4 * 10 * 1024 * 1024)}*/`,
+        },
+      ],
+    });
+    const unread = await manager.capture(session.id);
+
+    expect(stored.snapshot.limitations).toStrictEqual(["css_too_large"]);
+    expect(
+      stored.blueprint?.schemaVersion === 2
+        ? stored.blueprint.layout.breakpoints
+        : undefined,
+    ).toStrictEqual([{ feature: "min-width", width: "768px", conditions: 1 }]);
+    expect(stored.blueprint?.limitations).toStrictEqual(["css_too_large"]);
+    expect(unread.snapshot.limitations).toStrictEqual(["css_too_large"]);
+    expect(
+      unread.blueprint?.schemaVersion === 2
+        ? unread.blueprint.layout.breakpoints
+        : undefined,
+    ).toStrictEqual([]);
+    // Unread, the breakpoints are unknown, not absent.
+    expect(unread.blueprint?.limitations).toStrictEqual([
+      "css_too_large",
+      "layout_truncated",
+    ]);
+  });
+
   it("stores the snapshot without a blueprint when deriving one fails", async () => {
     const { manager, session, browser, snapshotStore } = await loaded(
       "https://app.example/",
@@ -1233,6 +1340,7 @@ describe("SessionManager capture blueprints", () => {
     browser.raw = (url) => ({
       url,
       viewport: { width: 1280, height: 800 },
+      pageSize: { width: 1280, height: 800 },
       document: { kind: "document", children },
       styleSheets: [],
       styles: [],
