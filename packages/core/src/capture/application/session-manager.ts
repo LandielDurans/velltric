@@ -19,17 +19,21 @@ import {
   documentSize,
   encodeUtf8,
   sanitizeCss,
+  reportedOrigins,
   sanitizeDocument,
   sanitizeUrl,
 } from "../domain/sanitize.js";
 import type { SessionId } from "../domain/session-id.js";
 import {
   type CaptureLimitation,
+  desktopViewport,
   type Evidence,
   type EvidenceKind,
   evidenceMediaTypes,
   evidenceSizeLimits,
+  isNarrowerThanDesktop,
   type Snapshot,
+  type Viewport,
 } from "../domain/snapshot.js";
 import type { ArtifactStore } from "./artifact-store.js";
 import type {
@@ -40,6 +44,7 @@ import type {
 } from "./browser.js";
 import type { CaptureIdSource } from "./capture-id-source.js";
 import {
+  BrowserUnavailableError,
   CaptureNotInScopeError,
   NavigationBlockedError,
   NavigationFailedError,
@@ -96,6 +101,28 @@ export interface CaptureResult {
   readonly blueprint: Blueprint | undefined;
 }
 
+/** What a scan observed at one viewport. */
+export type ViewportScan =
+  | {
+      readonly viewport: Viewport;
+      readonly navigation: NavigationResult;
+      /** `undefined` when the caller chose not to capture. */
+      readonly capture: CaptureResult | undefined;
+    }
+  | {
+      readonly viewport: Viewport;
+      /** Why the viewport failed, as `navigate` or `capture` raised it. */
+      readonly error: unknown;
+    };
+
+/** What the caller of a scan decides between its steps. */
+export interface ScanSteps {
+  /** Before a viewport; false stops the scan, and no other viewport runs. */
+  beforeViewport(viewport: Viewport): boolean;
+  /** After its navigation; false leaves the viewport without a capture. */
+  afterNavigation(viewport: Viewport, navigation: NavigationResult): boolean;
+}
+
 /** An open session as callers see it. */
 export interface SessionView {
   readonly id: SessionId;
@@ -111,6 +138,11 @@ export interface NavigationResult {
   readonly redirected: boolean;
   /** Requests the browser made and the scope refused. */
   readonly blockedRequests: number;
+  /**
+   * The distinct origins of the refused requests that went through the
+   * request check, at most `blockedOriginLimit`; never a path or query.
+   */
+  readonly blockedOrigins: readonly string[];
 }
 
 interface Entry extends SessionView {
@@ -231,26 +263,67 @@ export class SessionManager {
   }
 
   /**
-   * Navigates, then captures, in one turn of the session's call queue, so
-   * that no other call on the session runs between the two steps. After the
-   * navigation, `proceed` decides whether to capture; when it answers false,
-   * nothing is captured. Fails as `navigate` and `capture` do.
+   * Observes `url` at each viewport, in order, in one turn of the session's
+   * call queue, so that no other call on the session runs between the
+   * steps. For each viewport the page is cleared, resized, navigated to
+   * (and checked against the scope) and captured, as `steps` decide; the
+   * page is cleared first so that no page left by the one before can block
+   * the resize, and the URL is loaded again even with a fragment. A
+   * viewport whose navigation or capture fails is reported with its error,
+   * and the next one runs; a session that closed or is gone, or a browser
+   * that is unavailable, is reported for the viewport it happened at and
+   * stops the scan. Afterwards the page is cleared and the session renders
+   * at `desktop` again.
    */
   async scan(
     sessionId: SessionId,
     url: string,
-    proceed: (navigation: NavigationResult) => boolean,
-  ): Promise<{
-    readonly navigation: NavigationResult;
-    readonly capture: CaptureResult | undefined;
-  }> {
+    viewports: readonly Viewport[],
+    steps: ScanSteps,
+  ): Promise<readonly ViewportScan[]> {
     const entry = this.#entry(sessionId);
 
     return this.#serialized(entry, async () => {
-      const navigation = await this.#navigateIn(entry, url);
-      return proceed(navigation)
-        ? { navigation, capture: await this.#captureIn(entry) }
-        : { navigation, capture: undefined };
+      const scanned: ViewportScan[] = [];
+      try {
+        for (const viewport of viewports) {
+          if (!steps.beforeViewport(viewport)) {
+            break;
+          }
+          if (entry.closed) {
+            scanned.push({
+              viewport,
+              error: new SessionNotFoundError(sessionId),
+            });
+            break;
+          }
+          try {
+            await entry.browserSession.clear();
+            await entry.browserSession.resize(viewport);
+            const navigation = await this.#navigateIn(entry, url);
+            const capture = steps.afterNavigation(viewport, navigation)
+              ? await this.#captureIn(entry)
+              : undefined;
+            scanned.push({ viewport, navigation, capture });
+          } catch (error) {
+            scanned.push({ viewport, error });
+            if (
+              error instanceof SessionNotFoundError ||
+              error instanceof BrowserUnavailableError
+            ) {
+              break;
+            }
+          }
+        }
+      } finally {
+        // Synchronous navigations and captures keep rendering at desktop;
+        // both steps are bounded in time and never fail the scan.
+        await entry.browserSession.clear().catch(() => undefined);
+        await entry.browserSession
+          .resize(desktopViewport)
+          .catch(() => undefined);
+      }
+      return scanned;
     });
   }
 
@@ -293,6 +366,7 @@ export class SessionManager {
       status: outcome.status,
       redirected: outcome.redirects.length > 0,
       blockedRequests: outcome.blockedRequests,
+      blockedOrigins: reportedOrigins(outcome.blockedOrigins),
     };
   }
 
@@ -327,6 +401,10 @@ export class SessionManager {
     }
 
     const limitations = new Set<CaptureLimitation>(raw.limitations);
+    // Only the size of a narrower viewport is emulated, not the device.
+    if (isNarrowerThanDesktop(raw.viewport)) {
+      limitations.add("device_not_emulated");
+    }
     // Raw content far beyond its limit is not even sanitized: a page must
     // not be able to exhaust the daemon's memory or time.
     const document =
@@ -343,15 +421,16 @@ export class SessionManager {
       (total, sheet) => total + sheet.text.length,
       0,
     );
-    const css =
+    const sheets =
       rawCss > rawSizeFactor * evidenceSizeLimits.css
         ? undefined
-        : raw.styleSheets
-            .map(
-              (sheet) =>
-                `/* source: ${sanitizeUrl(sheet.sourceUrl).replace(/\*\//g, "* /")} */\n${sanitizeCss(sheet.text)}\n`,
-            )
-            .join("\n");
+        : raw.styleSheets.map((sheet) => ({
+            source: sanitizeUrl(sheet.sourceUrl).replace(/\*\//g, "* /"),
+            text: sanitizeCss(sheet.text),
+          }));
+    const css = sheets
+      ?.map((sheet) => `/* source: ${sheet.source} */\n${sheet.text}\n`)
+      .join("\n");
 
     const contents: [EvidenceKind, Uint8Array | undefined][] = [
       ["screenshot", raw.screenshot],
@@ -392,6 +471,7 @@ export class SessionManager {
             url,
             capturedAt,
             raw,
+            css: sheets?.map((sheet) => sheet.text),
             limitations: [...limitations].toSorted(),
             snapshotId: snapshotId.value,
             evidence,
@@ -537,6 +617,8 @@ export class SessionManager {
     readonly url: string;
     readonly capturedAt: string;
     readonly raw: RawCapture;
+    /** The sanitized style sheets, or `undefined` when too large. */
+    readonly css: readonly string[] | undefined;
     readonly limitations: readonly CaptureLimitation[];
     readonly snapshotId: string;
     readonly evidence: readonly Evidence[];
@@ -550,9 +632,11 @@ export class SessionManager {
             referenceId: this.#referenceOf(input.projectId, input.url),
             url: input.url,
             viewport: input.raw.viewport,
+            pageSize: input.raw.pageSize,
             capturedAt: input.capturedAt,
             document: input.raw.document,
             styles: input.raw.styles,
+            css: input.css,
             limitations: input.limitations,
             snapshotId: input.snapshotId,
             evidence: input.evidence.map((entry) => ({

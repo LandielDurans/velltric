@@ -9,11 +9,22 @@ import {
   DaemonNotRunningError,
   type LocalDaemonConnection,
 } from "@velltric/client/node";
-import type { JobBody } from "@velltric/contracts";
+import {
+  type JobBody,
+  scanProfile,
+  type ScanProfileBody,
+  viewportLabel,
+  type ViewportLabelBody,
+} from "@velltric/contracts";
 import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
-import { Command, CommanderError } from "commander";
+import {
+  Command,
+  CommanderError,
+  InvalidArgumentError,
+  Option,
+} from "commander";
 
 import { exitCodes } from "./exit-codes.js";
 import { JobWatch } from "./job-watch.js";
@@ -46,6 +57,8 @@ export interface PersonalAccess {
   readonly terminal?: Terminal;
   /** Waits between two readings of a job. */
   readonly pause?: (milliseconds: number) => Promise<void>;
+  /** How long `scan --wait` waits for an event before reading the job. */
+  readonly quiet?: number;
 }
 
 /**
@@ -71,6 +84,7 @@ async function waitForJob(
   submitted: JobBody,
   watch: JobWatch | undefined,
   pause: (milliseconds: number) => Promise<void>,
+  quiet: number,
 ): Promise<JobBody> {
   let job = submitted;
   const started = Date.now();
@@ -83,7 +97,7 @@ async function waitForJob(
         job = seen;
         continue;
       }
-      if (!(await watch.changed(version, Math.min(jobPolling.quiet, left())))) {
+      if (!(await watch.changed(version, Math.min(quiet, left())))) {
         job = await client.getJob(job.id);
       }
     } else {
@@ -92,6 +106,25 @@ async function waitForJob(
     }
   }
   return job;
+}
+
+/**
+ * One viewport, a name or a size, as an option gives it; a usage error when
+ * it is neither. Which sizes exist, the daemon decides.
+ */
+function parseViewport(value: string): ViewportLabelBody {
+  const parsed = viewportLabel.safeParse(value.trim());
+  if (!parsed.success) {
+    throw new InvalidArgumentError(
+      "Use mobile, tablet, desktop or a size such as 1440x900.",
+    );
+  }
+  return parsed.data;
+}
+
+/** A comma-separated list of viewports. */
+function parseViewports(value: string): ViewportLabelBody[] {
+  return value.split(",").map(parseViewport);
 }
 
 /** A job that `scan --wait` followed ended without its result. */
@@ -669,6 +702,18 @@ export async function runCli(
       "--wait",
       "wait until the job ends, and exit with 5 unless it succeeded",
     )
+    .addOption(
+      new Option(
+        "--profile <name>",
+        "what to observe: quick (desktop), deep (mobile, tablet and desktop) or custom (the --viewports given); default quick, or custom with --viewports",
+      ).choices(scanProfile.options),
+    )
+    .addOption(
+      new Option(
+        "--viewports <list>",
+        "comma-separated viewports for the custom profile, 1 to 3, each with its own snapshot and blueprint: mobile, tablet, desktop or a size such as 1440x900",
+      ).argParser(parseViewports),
+    )
     .description(
       "scan a page as a job: navigate the session to the URL, then capture it",
     );
@@ -680,7 +725,16 @@ export async function runCli(
         options,
         [projectId = "", sessionId = "", url = ""],
       ) => {
-        const wait = scan.opts<{ wait?: boolean }>().wait === true;
+        const {
+          wait: waitOption,
+          profile,
+          viewports,
+        } = scan.opts<{
+          wait?: boolean;
+          profile?: ScanProfileBody;
+          viewports?: ViewportLabelBody[];
+        }>();
+        const wait = waitOption === true;
         const unfinished = () => unfinishedStates.includes(job.state);
         // The stream opens before the scan starts, so no change is missed.
         const stream = new AbortController();
@@ -689,9 +743,21 @@ export async function runCli(
           const watch = wait
             ? await JobWatch.open(client, projectId, stream.signal)
             : undefined;
-          job = await client.scan({ projectId, sessionId, url });
+          job = await client.scan({
+            projectId,
+            sessionId,
+            url,
+            ...(profile === undefined ? {} : { profile }),
+            ...(viewports === undefined ? {} : { viewports }),
+          });
           if (wait) {
-            job = await waitForJob(client, job, watch, pause);
+            job = await waitForJob(
+              client,
+              job,
+              watch,
+              pause,
+              personal.quiet ?? jobPolling.quiet,
+            );
           }
         } finally {
           stream.abort();
@@ -775,6 +841,12 @@ export async function runCli(
       "--snapshot <snapshotId>",
       "read the blueprint of this snapshot instead of the newest one",
     )
+    .addOption(
+      new Option(
+        "--viewport <viewport>",
+        "read the newest blueprint taken at this viewport: mobile, tablet, desktop or a size such as 1440x900",
+      ).argParser(parseViewport),
+    )
     .option(
       "--markdown",
       "print it as Markdown, a readable summary, instead of JSON",
@@ -785,8 +857,9 @@ export async function runCli(
 
   blueprintGet.action(
     withDaemon(async ({ client }, options, [projectId = ""]) => {
-      const { snapshot, markdown } = blueprintGet.opts<{
+      const { snapshot, viewport, markdown } = blueprintGet.opts<{
         snapshot?: string;
+        viewport?: ViewportLabelBody;
         markdown?: boolean;
       }>();
       if (markdown === true) {
@@ -797,12 +870,20 @@ export async function runCli(
         // terminal still gets control and direction characters escaped.
         output.out(
           terminalText(
-            await client.getProjectBlueprintMarkdown(projectId, snapshot),
+            await client.getProjectBlueprintMarkdown(
+              projectId,
+              snapshot,
+              viewport,
+            ),
           ).trimEnd(),
         );
         return;
       }
-      const blueprint = await client.getProjectBlueprint(projectId, snapshot);
+      const blueprint = await client.getProjectBlueprint(
+        projectId,
+        snapshot,
+        viewport,
+      );
       // JSON either way: the texts it holds are page data, escaped so the
       // terminal shows them as text.
       output.out(

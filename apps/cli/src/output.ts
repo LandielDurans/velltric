@@ -95,8 +95,9 @@ export function serviceStatusLines(
   };
   return [
     statusLine(status, port),
-    `  database schema ${String(status.schemaVersion)}; scan profiles: ${capabilities.scanProfiles.join(", ")}; evidence: ${capabilities.evidenceKinds.join(", ")}; blueprint schema ${capabilities.blueprintSchemaVersions.join(", ")}; events: ${capabilities.events ? "yes" : "no"}`,
-    `  limits: ${String(limits.openSessions)} sessions, idle ${String(limits.sessionIdleSeconds / 60)} min; ${String(limits.runningJobs)} running and ${String(limits.waitingJobs)} waiting jobs of ${String(limits.jobSeconds)} s at most; screenshot ${megabytes(limits.screenshotBytes)}, HTML ${megabytes(limits.domBytes)}, CSS ${megabytes(limits.cssBytes)}, blueprint ${String(limits.blueprintBytes / 1024)} KiB`,
+    `  database schema ${String(status.schemaVersion)}; evidence: ${capabilities.evidenceKinds.join(", ")}; blueprint schema ${capabilities.blueprintSchemaVersions.join(", ")}; viewports: ${capabilities.viewports.join(", ")}; events: ${capabilities.events ? "yes" : "no"}`,
+    `  scan profiles: ${capabilities.scanProfiles.join(", ")}; quick: ${capabilities.profileViewports.quick.join(", ")}; deep: ${capabilities.profileViewports.deep.join(", ")}; custom: up to ${String(limits.viewportsPerScan)} viewports, named or sized ${String(limits.customViewport.minWidth)} to ${String(limits.customViewport.maxWidth)} wide and ${String(limits.customViewport.minHeight)} to ${String(limits.customViewport.maxHeight)} high`,
+    `  limits: ${String(limits.openSessions)} sessions, idle ${String(limits.sessionIdleSeconds / 60)} min; ${String(limits.runningJobs)} running and ${String(limits.waitingJobs)} waiting jobs of ${String(limits.jobSeconds)} s at most per viewport; screenshot ${megabytes(limits.screenshotBytes)}, HTML ${megabytes(limits.domBytes)}, CSS ${megabytes(limits.cssBytes)}, blueprint ${String(limits.blueprintBytes / 1024)} KiB`,
     `  stored: ${String(usage.projects)} projects, ${String(usage.snapshots)} snapshots, ${String(usage.artifactFiles)} evidence files (${megabytes(usage.artifactBytes)}), database ${megabytes(usage.databaseBytes)}`,
   ];
 }
@@ -133,8 +134,16 @@ export function navigationLine(navigation: NavigationBody): string {
   const blocked =
     navigation.blockedRequests === 0
       ? "no request blocked"
-      : `${String(navigation.blockedRequests)} ${navigation.blockedRequests === 1 ? "request" : "requests"} outside the scope blocked`;
+      : `${String(navigation.blockedRequests)} ${navigation.blockedRequests === 1 ? "request" : "requests"} outside the scope blocked${blockedFrom(navigation.blockedOrigins)}`;
   return `Loaded ${navigation.url} (${status}${redirected}); ${blocked}.`;
+}
+
+/**
+ * The origins of blocked requests, after their count; requests without an
+ * origin, such as WebSockets, are counted only.
+ */
+function blockedFrom(origins: readonly string[]): string {
+  return origins.length === 0 ? "" : `; origins: ${origins.join(", ")}`;
 }
 
 /** A snapshot on one line: identifier, time, URL and completeness. */
@@ -163,18 +172,22 @@ export function jobLine(job: JobBody): string {
 
 /** A job and what it produced or why it failed. */
 export function jobLines(job: JobBody): string[] {
-  const lines = [jobLine(job)];
-  if (job.result !== null) {
+  const lines = [
+    jobLine(job),
+    `  ${job.profile} profile: ${job.viewports.join(", ")}`,
+  ];
+  // One block for each viewport that was captured.
+  for (const capture of job.result?.captures ?? []) {
     const status =
-      job.result.status === null
+      capture.status === null
         ? "no response"
-        : `status ${String(job.result.status)}`;
+        : `status ${String(capture.status)}`;
     lines.push(
-      `  loaded ${job.result.url} (${status}); ${String(job.result.blockedRequests)} requests outside the scope blocked`,
-      `  snapshot ${job.result.snapshotId}`,
-      job.result.blueprintId === null
-        ? "  no blueprint derived"
-        : `  blueprint ${job.result.blueprintId}`,
+      `  ${capture.viewport}: loaded ${capture.url} (${status}); ${String(capture.blockedRequests)} requests outside the scope blocked${blockedFrom(capture.blockedOrigins)}`,
+      `    snapshot ${capture.snapshotId}`,
+      capture.blueprintId === null
+        ? "    no blueprint derived"
+        : `    blueprint ${capture.blueprintId}`,
     );
   }
   if (job.error !== null) {

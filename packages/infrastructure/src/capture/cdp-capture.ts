@@ -7,6 +7,7 @@ import {
   type DomNode,
   type RawCapture,
   type StyledElement,
+  type Viewport,
 } from "@velltric/core";
 import type { CDPSession } from "playwright-core";
 
@@ -34,6 +35,9 @@ export interface DomSnapshot {
       readonly styles?: readonly (readonly number[])[];
       readonly bounds?: readonly (readonly number[])[];
     };
+    /** The size of the document's scrollable area, in CSS pixels. */
+    readonly contentWidth?: number;
+    readonly contentHeight?: number;
   }[];
   readonly strings: readonly string[];
 }
@@ -156,10 +160,17 @@ export function domTreeOf(snapshot: DomSnapshot): {
   return { document: root, shadowRootsSkipped, lightElements, elementIndices };
 }
 
+const propertyColumns: ReadonlyMap<string, number> = new Map(
+  computedStyleProperties.map((property, column) => [property, column]),
+);
+
 /**
- * The computed styles of the main document's kept elements, pseudo-elements
- * excepted, that are rendered with a non-empty box, in document order, at most one more than
+ * The computed styles, boxes and parents of the main document's kept
+ * elements, pseudo-elements excepted, that are rendered with a non-empty
+ * box, in document order, at most one more than
  * `blueprintLimits.styledElements` so that a longer list can be reported.
+ * A box is the border box in page coordinates, as the browser reports it; a
+ * parent is the position in the list of the nearest ancestor listed, or -1.
  */
 export function styledElementsOf(
   snapshot: DomSnapshot,
@@ -169,7 +180,11 @@ export function styledElementsOf(
   const layout = main?.layout;
   const string = (index: number | undefined) =>
     index === undefined || index < 0 ? "" : (snapshot.strings[index] ?? "");
-  const rendered: { index: number; values: readonly number[] }[] = [];
+  const rendered: {
+    index: number;
+    values: readonly number[];
+    box: readonly number[];
+  }[] = [];
   const seen = new Set<number>();
 
   (layout?.nodeIndex ?? []).forEach((index, position) => {
@@ -186,26 +201,66 @@ export function styledElementsOf(
       return;
     }
     seen.add(index);
-    rendered.push({ index, values });
+    rendered.push({ index, values, box });
   });
 
-  return rendered
+  const kept = rendered
     .toSorted((a, b) => a.index - b.index)
-    .slice(0, blueprintLimits.styledElements + 1)
-    .map(({ index, values }) => {
-      const value = (property: (typeof computedStyleProperties)[number]) =>
-        string(values[computedStyleProperties.indexOf(property)]);
-      return {
-        name: string(main?.nodes.nodeName?.[index]),
-        color: value("color"),
-        backgroundColor: value("background-color"),
-        borderColor: value("border-color"),
-        fontFamily: value("font-family"),
-        fontSize: value("font-size"),
-        fontWeight: value("font-weight"),
-        lineHeight: value("line-height"),
-      };
-    });
+    .slice(0, blueprintLimits.styledElements + 1);
+  const positions = new Map(
+    kept.map((element, position) => [element.index, position]),
+  );
+  // The nearest listed ancestor of every node up to the last listed one.
+  // Nodes come in document order, so a parent's is known before its
+  // children's; an index that does not come first is ignored.
+  const parents = main?.nodes.parentIndex ?? [];
+  const nearest = new Int32Array((kept.at(-1)?.index ?? -1) + 1).fill(-1);
+  for (let index = 0; index < nearest.length; index += 1) {
+    const parent = parents[index] ?? -1;
+    if (parent >= 0 && parent < index) {
+      nearest[index] = positions.get(parent) ?? nearest[parent] ?? -1;
+    }
+  }
+
+  return kept.map(({ index, values, box }) => {
+    const value = (property: (typeof computedStyleProperties)[number]) =>
+      string(values[propertyColumns.get(property) ?? -1]);
+    return {
+      name: string(main?.nodes.nodeName?.[index]),
+      color: value("color"),
+      backgroundColor: value("background-color"),
+      borderColor: value("border-color"),
+      fontFamily: value("font-family"),
+      fontSize: value("font-size"),
+      fontWeight: value("font-weight"),
+      lineHeight: value("line-height"),
+      box: {
+        x: box[0] ?? 0,
+        y: box[1] ?? 0,
+        width: box[2] ?? 0,
+        height: box[3] ?? 0,
+      },
+      parent: nearest[index] ?? -1,
+      display: value("display"),
+      position: value("position"),
+      flexDirection: value("flex-direction"),
+      flexWrap: value("flex-wrap"),
+      gridTemplateColumns: value("grid-template-columns"),
+      gridTemplateRows: value("grid-template-rows"),
+      rowGap: value("row-gap"),
+      columnGap: value("column-gap"),
+      justifyContent: value("justify-content"),
+      alignItems: value("align-items"),
+      marginTop: value("margin-top"),
+      marginRight: value("margin-right"),
+      marginBottom: value("margin-bottom"),
+      marginLeft: value("margin-left"),
+      paddingTop: value("padding-top"),
+      paddingRight: value("padding-right"),
+      paddingBottom: value("padding-bottom"),
+      paddingLeft: value("padding-left"),
+    };
+  });
 }
 
 interface StyleSheetHeader {
@@ -219,14 +274,16 @@ interface StyleSheetHeader {
 
 /**
  * Collects the page through the Chrome DevTools Protocol, never by running
- * code in it: the main document's DOM snapshot with the computed styles of
- * its rendered elements, the main frame's style sheets, and a full-page PNG
- * clipped to `screenshotLimit`. Fails with
- * `CaptureTimeoutError` after `captureTimeout`.
+ * code in it: the main document's DOM snapshot with the computed styles,
+ * boxes and parents of its rendered elements and the size of the page, the
+ * main frame's style sheets, and a full-page PNG clipped to
+ * `screenshotLimit`. Fails with `CaptureTimeoutError` after
+ * `captureTimeout`.
  */
 export async function collectPage(
   session: CDPSession,
   url: string,
+  viewport: Viewport = desktopViewport,
   timeout: number = captureTimeout,
 ): Promise<RawCapture> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -237,13 +294,17 @@ export async function collectPage(
   });
 
   try {
-    return await Promise.race([collect(session, url), expired]);
+    return await Promise.race([collect(session, url, viewport), expired]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function collect(session: CDPSession, url: string): Promise<RawCapture> {
+async function collect(
+  session: CDPSession,
+  url: string,
+  viewport: Viewport,
+): Promise<RawCapture> {
   const limitations: CaptureLimitation[] = [];
   const tree = await session.send("Page.getFrameTree");
   const mainFrame = tree.frameTree.frame.id;
@@ -254,6 +315,12 @@ async function collect(session: CDPSession, url: string): Promise<RawCapture> {
   const { document, shadowRootsSkipped, lightElements, elementIndices } =
     domTreeOf(snapshot);
   const styles = styledElementsOf(snapshot, elementIndices);
+  // Read with the boxes, so both describe the same layout.
+  const main = snapshot.documents[0];
+  const pageSize = {
+    width: main?.contentWidth ?? viewport.width,
+    height: main?.contentHeight ?? viewport.height,
+  };
   if (shadowRootsSkipped) {
     limitations.push("shadow_roots_not_captured");
   }
@@ -312,7 +379,8 @@ async function collect(session: CDPSession, url: string): Promise<RawCapture> {
 
   return {
     url,
-    viewport: desktopViewport,
+    viewport,
+    pageSize,
     document,
     styleSheets,
     styles,

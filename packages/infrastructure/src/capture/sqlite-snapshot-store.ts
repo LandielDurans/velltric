@@ -19,6 +19,7 @@ import {
   type Snapshot,
   SnapshotId,
   type SnapshotStore,
+  type Viewport,
   WorkspaceValidationError,
 } from "@velltric/core";
 
@@ -56,6 +57,7 @@ export class SqliteSnapshotStore implements SnapshotStore {
   readonly #findBlueprint: Database.Statement<[string]>;
   readonly #findBlueprintOfSnapshot: Database.Statement<[string]>;
   readonly #findLatestBlueprint: Database.Statement<[string]>;
+  readonly #findLatestBlueprintAt: Database.Statement<[string, number, number]>;
   readonly #snapshotDigests: Database.Statement<[string]>;
   readonly #deleteBlueprintOf: Database.Statement<[string]>;
   readonly #deleteEvidenceOf: Database.Statement<[string]>;
@@ -117,6 +119,14 @@ export class SqliteSnapshotStore implements SnapshotStore {
         .join(
           ", ",
         )} FROM blueprints b JOIN snapshots s ON s.id = b.snapshot_id WHERE b.project_id = ? ORDER BY s.captured_at DESC, s.id DESC LIMIT 1`,
+    );
+    this.#findLatestBlueprintAt = database.prepare(
+      `SELECT ${blueprintColumns
+        .split(", ")
+        .map((column) => `b.${column}`)
+        .join(
+          ", ",
+        )} FROM blueprints b JOIN snapshots s ON s.id = b.snapshot_id WHERE b.project_id = ? AND s.viewport_width = ? AND s.viewport_height = ? ORDER BY s.captured_at DESC, s.id DESC LIMIT 1`,
     );
   }
 
@@ -231,8 +241,18 @@ export class SqliteSnapshotStore implements SnapshotStore {
     return row === undefined ? undefined : blueprintFromRow(row);
   }
 
-  findLatestBlueprint(projectId: ProjectId): Blueprint | undefined {
-    const row: unknown = this.#findLatestBlueprint.get(projectId.value);
+  findLatestBlueprint(
+    projectId: ProjectId,
+    viewport?: Viewport,
+  ): Blueprint | undefined {
+    const row: unknown =
+      viewport === undefined
+        ? this.#findLatestBlueprint.get(projectId.value)
+        : this.#findLatestBlueprintAt.get(
+            projectId.value,
+            viewport.width,
+            viewport.height,
+          );
     return row === undefined ? undefined : blueprintFromRow(row);
   }
 

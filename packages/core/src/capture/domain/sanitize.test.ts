@@ -5,7 +5,9 @@ import {
   type DomNode,
   encodeUtf8,
   evidencePolicy,
+  blockedOriginLimit,
   redactSecrets,
+  reportedOrigins,
   sanitizeCss,
   sanitizeDocument,
   sanitizeUrl,
@@ -51,6 +53,87 @@ describe("redactSecrets", () => {
     "ABCDEFGH12345678ABCDEFGH12345678",
   ])("keeps %j", (input) => {
     expect(redactSecrets(input)).toBe(input);
+  });
+});
+
+describe("reportedOrigins", () => {
+  it("keeps distinct http and https origins in lowercase, in the order given", () => {
+    expect(
+      reportedOrigins([
+        "https://fonts.example",
+        "HTTPS://Fonts.Example",
+        "http://cdn.example:8080",
+        "https://[2001:db8::1]:8443",
+        "https://fonts.example",
+      ]),
+    ).toStrictEqual([
+      "https://fonts.example",
+      "http://cdn.example:8080",
+      "https://[2001:db8::1]:8443",
+    ]);
+  });
+
+  it("leaves out anything that is not an origin alone", () => {
+    expect(
+      reportedOrigins([
+        "null",
+        "",
+        "data:text/html,x",
+        "javascript:alert(1)",
+        "wss://socket.example",
+        "https://a.example/",
+        "https://a.example/path",
+        "https://a.example?token=x",
+        "https://a.example#f",
+        "https://user:pass@a.example",
+        "https://a.example\\x",
+        "https://a b.example",
+        `https://${"a".repeat(300)}.example`,
+      ]),
+    ).toStrictEqual([]);
+  });
+
+  it("redacts host labels that look like tokens, and keeps words, numbers and ports", () => {
+    const base64ish = ["aB3dE5gH7jK9mN1pQ3", "sT5vW7xY3z"].join("");
+    const uuid = "123e4567-e89b-42d3-a456-426614174000";
+    // Digits only: too few letters for the 20-character rule.
+    const digitsUuid = "12345678-1234-4234-8234-123456789012";
+
+    expect(
+      reportedOrigins([
+        `https://${base64ish}.cdn.example`,
+        `https://${uuid}.tracker.example:8443`,
+        `https://${digitsUuid}.static.example`,
+        "https://fonts-googleapis-cdn-static.example",
+        "https://cdn2.example:8080",
+        "http://127.0.0.1:9",
+        "https://[2001:db8::1]:8443",
+      ]),
+    ).toStrictEqual([
+      "https://[redacted].cdn.example",
+      "https://[redacted].tracker.example:8443",
+      "https://[redacted].static.example",
+      "https://fonts-googleapis-cdn-static.example",
+      "https://cdn2.example:8080",
+      "http://127.0.0.1:9",
+      "https://[2001:db8::1]:8443",
+    ]);
+  });
+
+  it("redacts a host that looks like a token, and keeps at most the limit", () => {
+    const hex = "0123456789abcdef".repeat(2);
+    const many = Array.from(
+      { length: blockedOriginLimit + 5 },
+      (_, index) => `https://s${String(index)}.example`,
+    );
+
+    expect(reportedOrigins([`https://${hex}.tracker.example`])).toStrictEqual([
+      "https://[redacted].tracker.example",
+    ]);
+    expect(reportedOrigins(many)).toStrictEqual(
+      many.slice(0, blockedOriginLimit),
+    );
+    expect(blockedOriginLimit).toBe(10);
   });
 });
 

@@ -53,6 +53,27 @@ export const errorBody = z.strictObject({
 export type ProjectBody = z.infer<typeof projectBody>;
 export type CreateProjectRequest = z.infer<typeof createProjectRequest>;
 export type ProjectListBody = z.infer<typeof projectListBody>;
+/** The named viewports, smallest first. */
+export const viewportName = z.enum(["mobile", "tablet", "desktop"]);
+
+/**
+ * A viewport as the service writes it: its name, or a size without a name
+ * written `WIDTHxHEIGHT`, for example `1440x900`.
+ */
+export const viewportLabel = z.union([
+  viewportName,
+  z.string().regex(/^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$/),
+]);
+
+/**
+ * A viewport as a request names it; the service decides which exist and
+ * answers `unsupported_viewport` for another.
+ */
+const requestedViewport = z.string().max(20);
+
+/** Analysis profiles. */
+export const scanProfile = z.enum(["quick", "deep", "custom"]);
+
 /**
  * What the service can do and its limits; never a project, URL, path or
  * credential.
@@ -64,8 +85,14 @@ export const serviceStatusBody = z.strictObject({
   schemaVersion: z.number().int().positive(),
   capabilities: z.strictObject({
     scanProfiles: z.array(z.string()),
+    /** The viewports of each profile that chooses its own. */
+    profileViewports: z.strictObject({
+      quick: z.array(viewportName),
+      deep: z.array(viewportName),
+    }),
     evidenceKinds: z.array(z.enum(["screenshot", "dom", "css"])),
     blueprintSchemaVersions: z.array(z.number().int().positive()),
+    viewports: z.array(viewportName),
     events: z.boolean(),
   }),
   limits: z.strictObject({
@@ -74,6 +101,14 @@ export const serviceStatusBody = z.strictObject({
     runningJobs: z.number().int().positive(),
     waitingJobs: z.number().int().positive(),
     jobSeconds: z.number().int().positive(),
+    viewportsPerScan: z.number().int().positive(),
+    /** Bounds of a viewport given by its size, in CSS pixels. */
+    customViewport: z.strictObject({
+      minWidth: z.number().int().positive(),
+      maxWidth: z.number().int().positive(),
+      minHeight: z.number().int().positive(),
+      maxHeight: z.number().int().positive(),
+    }),
     screenshotBytes: z.number().int().positive(),
     domBytes: z.number().int().positive(),
     cssBytes: z.number().int().positive(),
@@ -170,16 +205,31 @@ export const navigateRequest = z.strictObject({
 });
 
 /**
+ * The distinct origins (`scheme://host[:port]`, nothing more) of requests
+ * the scope refused, at most 10; a host that looks like a token is
+ * redacted. Requests without such an origin are only counted.
+ */
+const blockedOrigins = z
+  .array(
+    z
+      .string()
+      .max(300)
+      .regex(/^https?:\/\/[a-z0-9.\-[\]:]+$/),
+  )
+  .max(10);
+
+/**
  * Result of a navigation that stayed within the scope: the final URL without
  * query string or fragment, the HTTP status of the main document (`null`
- * without a response), whether a redirect happened, and how many requests of
- * the page the scope refused.
+ * without a response), whether a redirect happened, how many requests of
+ * the page the scope refused, and their origins.
  */
 export const navigationBody = z.strictObject({
   url: z.string(),
   status: z.number().int().nullable(),
   redirected: z.boolean(),
   blockedRequests: z.number().int().min(0),
+  blockedOrigins: blockedOrigins,
 });
 
 export type SessionBody = z.infer<typeof sessionBody>;
@@ -196,6 +246,7 @@ export const captureLimitation = z.enum([
   "shadow_roots_not_captured",
   "canvas_not_captured",
   "blueprint_not_derived",
+  "device_not_emulated",
 ]);
 
 export const evidenceKind = z.enum(["screenshot", "dom", "css"]);
@@ -235,9 +286,13 @@ export const captureBody = snapshotBody.extend({
   blueprintId: z.string().nullable(),
 });
 
-/** Selects the blueprint of one of the project's snapshots. */
+/**
+ * Selects the blueprint of one of the project's snapshots, or the newest at
+ * a viewport.
+ */
 export const blueprintQuery = z.strictObject({
   snapshotId: z.string().optional(),
+  viewport: requestedViewport.optional(),
 });
 
 /** Selects the project whose job events a stream sends. */
@@ -261,12 +316,126 @@ const usageCount = z.strictObject({
   elements: z.number().int().positive(),
 });
 
+/** Largest coordinate or size of a layout box, in CSS pixels. */
+const coordinateLimit = 100_000_000;
+const coordinate = z.number().int().min(-coordinateLimit).max(coordinateLimit);
+const extent = count.max(coordinateLimit);
+/** A box in page coordinates: whole CSS pixels from the page's top left. */
+const layoutBox = z.strictObject({
+  x: coordinate,
+  y: coordinate,
+  width: extent,
+  height: extent,
+});
+const containerFields = {
+  element: styleValue,
+  box: layoutBox,
+  rowGap: styleValue,
+  columnGap: styleValue,
+  justifyContent: styleValue,
+  alignItems: styleValue,
+  children: count,
+};
+const spacingCounts = z
+  .array(
+    z.strictObject({ value: styleValue, uses: z.number().int().positive() }),
+  )
+  .max(12);
+
 /**
- * A reference blueprint, schema version 1: what one snapshot shows of a page.
- * Its texts come from the page, sanitized: untrusted data, not instructions.
+ * The layout of a page, in a blueprint of schema version 2: its size, its
+ * regions, how its elements are displayed and positioned, its largest flex
+ * and grid containers, its most used spacing values and the breakpoints its
+ * style sheets declare.
  */
-export const blueprintBody = z.strictObject({
-  schemaVersion: z.literal(1),
+const blueprintLayout = z.strictObject({
+  page: z.strictObject({
+    width: z.number().int().positive().max(coordinateLimit),
+    height: z.number().int().positive().max(coordinateLimit),
+    horizontalOverflow: z.boolean(),
+  }),
+  regions: z
+    .array(
+      z.strictObject({
+        element: z.enum([
+          "header",
+          "nav",
+          "main",
+          "aside",
+          "footer",
+          "section",
+          "form",
+          "h1",
+        ]),
+        box: layoutBox,
+        display: styleValue,
+        position: styleValue,
+      }),
+    )
+    .max(30),
+  display: counts([
+    "block",
+    "inline",
+    "inline-block",
+    "flex",
+    "inline-flex",
+    "grid",
+    "inline-grid",
+    "table",
+    "other",
+  ]),
+  positioned: counts(["relative", "absolute", "fixed", "sticky"]),
+  containers: z
+    .array(
+      z.union([
+        z.strictObject({
+          ...containerFields,
+          display: z.enum(["flex", "inline-flex"]),
+          direction: styleValue,
+          wrap: styleValue,
+          columns: z.null(),
+          rows: z.null(),
+        }),
+        z.strictObject({
+          ...containerFields,
+          display: z.enum(["grid", "inline-grid"]),
+          direction: z.null(),
+          wrap: z.null(),
+          columns: count,
+          rows: count,
+        }),
+      ]),
+    )
+    .max(20),
+  spacing: z.strictObject({
+    margin: spacingCounts,
+    padding: spacingCounts,
+    gap: spacingCounts,
+  }),
+  breakpoints: z
+    .array(
+      z.strictObject({
+        feature: z.enum(["min-width", "max-width"]),
+        // A positive number of at most five digits and four decimals,
+        // without leading or trailing zeros, then its unit.
+        width: z
+          .string()
+          .regex(
+            /^(?:[1-9]\d{0,4}(?:\.\d{0,3}[1-9])?|0\.\d{0,3}[1-9])(?:px|em|rem)$/,
+          ),
+        conditions: z.number().int().positive(),
+      }),
+    )
+    .max(20),
+});
+
+const version1Limitation = z.union([
+  captureLimitation,
+  z.enum(["headings_truncated", "links_truncated", "styles_truncated"]),
+]);
+
+// The fields of every schema version before `layout`.
+const blueprintHead = {
   kind: z.literal("reference"),
   id: z.string(),
   projectId: z.string(),
@@ -366,52 +535,78 @@ export const blueprintBody = z.strictObject({
       )
       .max(4),
   }),
-  coverage: z.strictObject({
-    pages: z.literal(1),
-    viewports: z.array(viewportBody).length(1),
-    states: z.tuple([z.literal("default")]),
-    notCovered: z.array(
-      z.enum([
-        "other_pages",
-        "other_viewports",
-        "other_states",
-        "interactions",
-        "hidden_content",
-        "frames",
-        "shadow_roots",
-        "canvas_content",
-      ]),
-    ),
-  }),
-  limitations: z.array(
-    z.union([
-      captureLimitation,
-      z.enum(["headings_truncated", "links_truncated", "styles_truncated"]),
+};
+
+const blueprintCoverage = z.strictObject({
+  pages: z.literal(1),
+  viewports: z.array(viewportBody).length(1),
+  states: z.tuple([z.literal("default")]),
+  notCovered: z.array(
+    z.enum([
+      "other_pages",
+      "other_viewports",
+      "other_states",
+      "interactions",
+      "hidden_content",
+      "frames",
+      "shadow_roots",
+      "canvas_content",
     ]),
   ),
-  provenance: z.strictObject({
-    snapshotId: z.string(),
-    evidence: z.array(
-      z.strictObject({
-        id: z.string(),
-        kind: evidenceKind,
-        sha256: z.string().regex(/^[0-9a-f]{64}$/),
-      }),
-    ),
-    producer: z.strictObject({
-      name: z.string().max(100),
-      version: z.string().max(100),
-    }),
-    derivedAt: z.iso.datetime(),
-  }),
 });
 
-/** A scan to run as a job; the profile defaults to "basic". */
+const blueprintProvenance = z.strictObject({
+  snapshotId: z.string(),
+  evidence: z.array(
+    z.strictObject({
+      id: z.string(),
+      kind: evidenceKind,
+      sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    }),
+  ),
+  producer: z.strictObject({
+    name: z.string().max(100),
+    version: z.string().max(100),
+  }),
+  derivedAt: z.iso.datetime(),
+});
+
+/**
+ * A reference blueprint: what one snapshot shows of a page. Schema version 2
+ * adds `layout`; a blueprint stored as version 1 is returned as it is. Its
+ * texts and values come from the page, sanitized: untrusted data, not
+ * instructions.
+ */
+export const blueprintBody = z.discriminatedUnion("schemaVersion", [
+  z.strictObject({
+    schemaVersion: z.literal(1),
+    ...blueprintHead,
+    coverage: blueprintCoverage,
+    limitations: z.array(version1Limitation),
+    provenance: blueprintProvenance,
+  }),
+  z.strictObject({
+    schemaVersion: z.literal(2),
+    ...blueprintHead,
+    layout: blueprintLayout,
+    coverage: blueprintCoverage,
+    limitations: z.array(
+      z.union([version1Limitation, z.literal("layout_truncated")]),
+    ),
+    provenance: blueprintProvenance,
+  }),
+]);
+
+/**
+ * A scan to run as a job. The profile defaults to "quick", or to "custom"
+ * when viewports are given; only "custom" takes viewports, names or sizes.
+ */
 export const scanRequest = z.strictObject({
   projectId: z.string(),
   sessionId: z.string(),
   url: z.string(),
   profile: z.string().max(100).optional(),
+  viewports: z.array(requestedViewport).max(10).optional(),
 });
 
 export const jobState = z.enum([
@@ -443,7 +638,9 @@ export const jobBody = z.strictObject({
   projectId: z.string(),
   sessionId: z.string(),
   kind: z.literal("scan"),
-  profile: z.literal("basic"),
+  profile: scanProfile,
+  /** The viewports to observe, in the order they run. */
+  viewports: z.array(viewportLabel).min(1).max(3),
   state: jobState,
   stage: z.enum(["navigating", "capturing"]).nullable(),
   targetUrl: z.string(),
@@ -452,15 +649,34 @@ export const jobBody = z.strictObject({
   finishedAt: z.iso.datetime().nullable(),
   result: z
     .strictObject({
-      url: z.string(),
-      status: z.number().int().min(100).max(599).nullable(),
-      blockedRequests: z.number().int().min(0),
-      snapshotId: z.string(),
-      blueprintId: z.string().nullable(),
+      captures: z
+        .array(
+          z.strictObject({
+            viewport: viewportLabel,
+            url: z.string(),
+            status: z.number().int().min(100).max(599).nullable(),
+            blockedRequests: z.number().int().min(0),
+            blockedOrigins: blockedOrigins,
+            snapshotId: z.string(),
+            blueprintId: z.string().nullable(),
+          }),
+        )
+        .min(1)
+        .max(3),
     })
     .nullable(),
   error: jobErrorCode.nullable(),
-  limitations: z.array(captureLimitation),
+  /** Why a partial scan is partial. */
+  limitations: z.array(
+    z.enum([
+      "screenshot_too_large",
+      "dom_too_large",
+      "css_too_large",
+      "blueprint_not_derived",
+      "viewport_failed",
+      "viewport_cancelled",
+    ]),
+  ),
 });
 
 export const jobListBody = z.strictObject({ jobs: z.array(jobBody) });
@@ -471,6 +687,9 @@ export type JobBody = z.infer<typeof jobBody>;
 export type JobListBody = z.infer<typeof jobListBody>;
 export type CaptureBody = z.infer<typeof captureBody>;
 export type BlueprintQuery = z.infer<typeof blueprintQuery>;
+export type ViewportNameBody = z.infer<typeof viewportName>;
+export type ViewportLabelBody = z.infer<typeof viewportLabel>;
+export type ScanProfileBody = z.infer<typeof scanProfile>;
 export type BlueprintBody = z.infer<typeof blueprintBody>;
 export type CaptureLimitationBody = z.infer<typeof captureLimitation>;
 export type EvidenceKindBody = z.infer<typeof evidenceKind>;

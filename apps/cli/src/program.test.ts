@@ -618,6 +618,7 @@ describe("velltric session", () => {
           status: 200,
           redirected: true,
           blockedRequests: 2,
+          blockedOrigins: ["https://fonts.example", "http://127.0.0.1:9"],
         },
       ),
       await run(
@@ -628,6 +629,7 @@ describe("velltric session", () => {
           status: null,
           redirected: false,
           blockedRequests: 0,
+          blockedOrigins: [],
         },
       ),
       await run(["session", "close", session.id], 204, undefined),
@@ -649,7 +651,7 @@ describe("velltric session", () => {
       `Opened session ${session.id}  project ${project.id}`,
       `${session.id}  project ${project.id}`,
       "No open sessions.",
-      "Loaded https://app.example/app (status 200, after a redirect); 2 requests outside the scope blocked.",
+      "Loaded https://app.example/app (status 200, after a redirect); 2 requests outside the scope blocked; origins: https://fonts.example, http://127.0.0.1:9.",
       "Loaded https://app.example/app (no response); no request blocked.",
       `Closed session ${session.id}.`,
     ]);
@@ -683,7 +685,8 @@ describe("velltric scan and job", () => {
     projectId: project.id,
     sessionId: "01890000-0000-7000-9000-000000000001",
     kind: "scan",
-    profile: "basic",
+    profile: "quick",
+    viewports: ["desktop"],
     state: "queued",
     stage: null,
     targetUrl: "https://app.example/app",
@@ -700,18 +703,36 @@ describe("velltric scan and job", () => {
     stage: "capturing",
     startedAt: "2026-11-30T12:00:01.000Z",
   };
+  // A deep scan whose tablet viewport failed.
   const partial = {
     ...running,
+    profile: "deep",
+    viewports: ["mobile", "tablet", "desktop"],
     state: "partial",
     finishedAt: "2026-11-30T12:00:05.000Z",
     result: {
-      url: "https://app.example/app",
-      status: 200,
-      blockedRequests: 1,
-      snapshotId: "01890000-0000-7000-a000-000000000001",
-      blueprintId: null,
+      captures: [
+        {
+          viewport: "mobile",
+          url: "https://app.example/app",
+          status: 200,
+          blockedRequests: 0,
+          blockedOrigins: [],
+          snapshotId: "01890000-0000-7000-a000-000000000002",
+          blueprintId: "01890000-0000-7000-a000-000000000009",
+        },
+        {
+          viewport: "desktop",
+          url: "https://app.example/app",
+          status: 200,
+          blockedRequests: 1,
+          blockedOrigins: ["https://fonts.example"],
+          snapshotId: "01890000-0000-7000-a000-000000000001",
+          blueprintId: null,
+        },
+      ],
     },
-    limitations: ["blueprint_not_derived"],
+    limitations: ["blueprint_not_derived", "viewport_failed"],
   };
   const failed = {
     ...running,
@@ -795,7 +816,69 @@ describe("velltric scan and job", () => {
     expect(calls).toStrictEqual(["POST http://127.0.0.1:43210/api/v1/scans"]);
     expect(output.stdout).toStrictEqual([
       `${job.id}  queued  https://app.example/app`,
+      "  quick profile: desktop",
     ]);
+  });
+
+  it("scans with the profile and viewports given, and refuses others as a usage error", async () => {
+    const output = recorder();
+    const sent: Sent[] = [];
+    const scanWith = (...options: string[]) =>
+      runCli(
+        [
+          "scan",
+          ...options,
+          project.id,
+          job.sessionId,
+          "https://app.example/app",
+        ],
+        output,
+        recording(sent, "secret-token", 202, job),
+      );
+
+    const codes = [
+      await scanWith("--viewports", "desktop, 1440x900"),
+      await scanWith("--profile", "deep"),
+      await scanWith("--profile", "custom", "--viewports", "mobile"),
+      await scanWith("--viewports", "mobile,watch"),
+      await scanWith("--viewports", "1440X900"),
+      await scanWith("--profile", "basic"),
+    ];
+
+    expect(codes).toStrictEqual([
+      exitCodes.success,
+      exitCodes.success,
+      exitCodes.success,
+      exitCodes.usage,
+      exitCodes.usage,
+      exitCodes.usage,
+    ]);
+    expect(sent.map((request) => request.body)).toStrictEqual([
+      {
+        projectId: project.id,
+        sessionId: job.sessionId,
+        url: "https://app.example/app",
+        viewports: ["desktop", "1440x900"],
+      },
+      {
+        projectId: project.id,
+        sessionId: job.sessionId,
+        url: "https://app.example/app",
+        profile: "deep",
+      },
+      {
+        projectId: project.id,
+        sessionId: job.sessionId,
+        url: "https://app.example/app",
+        profile: "custom",
+        viewports: ["mobile"],
+      },
+    ]);
+    const errors = output.stderr.join("\n");
+    expect(errors).toContain(
+      "mobile, tablet, desktop or a size such as 1440x900",
+    );
+    expect(errors).toContain("quick, deep, custom");
   });
 
   it("waits for the job with --wait, reading it between pauses", async () => {
@@ -825,10 +908,14 @@ describe("velltric scan and job", () => {
     ]);
     expect(output.stdout).toStrictEqual([
       `${job.id}  partial (capturing)  https://app.example/app`,
-      "  loaded https://app.example/app (status 200); 1 requests outside the scope blocked",
-      `  snapshot ${partial.result.snapshotId}`,
-      "  no blueprint derived",
-      "  limitations: blueprint_not_derived",
+      "  deep profile: mobile, tablet, desktop",
+      "  mobile: loaded https://app.example/app (status 200); 0 requests outside the scope blocked",
+      "    snapshot 01890000-0000-7000-a000-000000000002",
+      "    blueprint 01890000-0000-7000-a000-000000000009",
+      "  desktop: loaded https://app.example/app (status 200); 1 requests outside the scope blocked; origins: https://fonts.example",
+      "    snapshot 01890000-0000-7000-a000-000000000001",
+      "    no blueprint derived",
+      "  limitations: blueprint_not_derived, viewport_failed",
     ]);
   });
 
@@ -854,6 +941,37 @@ describe("velltric scan and job", () => {
     expect(calls).toStrictEqual([
       eventsUrl,
       "POST http://127.0.0.1:43210/api/v1/scans",
+    ]);
+    expect(output.stdout[0]).toBe(
+      `${job.id}  partial (capturing)  https://app.example/app`,
+    );
+  });
+
+  it("reads the job when an open stream sends nothing for a while", async () => {
+    const output = recorder();
+    const calls: string[] = [];
+    const pauses: number[] = [];
+
+    const code = await runCli(
+      ["scan", "--wait", project.id, job.sessionId, "https://app.example/app"],
+      output,
+      scripted([partial], calls, streaming(calls, [])),
+      {
+        pause: (milliseconds) => {
+          pauses.push(milliseconds);
+          return Promise.resolve();
+        },
+        quiet: 20,
+      },
+    );
+
+    expect(code).toBe(exitCodes.success);
+    // The stream still works: the job is read once, without a pause.
+    expect(pauses).toStrictEqual([]);
+    expect(calls).toStrictEqual([
+      eventsUrl,
+      "POST http://127.0.0.1:43210/api/v1/scans",
+      `GET http://127.0.0.1:43210/api/v1/jobs/${job.id}`,
     ]);
     expect(output.stdout[0]).toBe(
       `${job.id}  partial (capturing)  https://app.example/app`,
@@ -1015,6 +1133,7 @@ describe("velltric scan and job", () => {
     ]);
     expect(output.stdout).toStrictEqual([
       `${job.id}  failed (navigating)  https://app.example/app`,
+      "  quick profile: desktop",
       "  error: navigation_failed",
       `${job.id}  cancelling (capturing)  https://app.example/app`,
       `${job.id}  partial (capturing)  https://app.example/app`,
@@ -1108,7 +1227,7 @@ describe("velltric capture, snapshot and evidence", () => {
       Object.fromEntries(keys.map((key) => [key, 0]));
     // C1 CSI, a bidirectional override and DEL in page text.
     const title = `Shop\u009b31m \u202eevil\u007f`;
-    const blueprint = {
+    const version1 = {
       schemaVersion: 1,
       kind: "reference",
       id: "01890000-0000-7000-a000-000000000009",
@@ -1203,6 +1322,41 @@ describe("velltric capture, snapshot and evidence", () => {
         derivedAt: "2026-11-30T12:00:01.000Z",
       },
     };
+    // Schema version 2 adds the layout, whose values also come from the page.
+    const blueprint = {
+      ...version1,
+      schemaVersion: 2,
+      layout: {
+        page: { width: 1280, height: 2400, horizontalOverflow: false },
+        regions: [
+          {
+            element: "header",
+            box: { x: 0, y: 0, width: 1280, height: 60 },
+            display: "flex",
+            position: "sticky",
+          },
+        ],
+        display: zero([
+          "block",
+          "inline",
+          "inline-block",
+          "flex",
+          "inline-flex",
+          "grid",
+          "inline-grid",
+          "table",
+          "other",
+        ]),
+        positioned: zero(["relative", "absolute", "fixed", "sticky"]),
+        containers: [],
+        spacing: {
+          margin: [],
+          padding: [{ value: "16px\u202e", uses: 2 }],
+          gap: [],
+        },
+        breakpoints: [{ feature: "min-width", width: "48em", conditions: 1 }],
+      },
+    };
 
     it("prints the newest blueprint, or one snapshot's, as JSON with page text escaped", async () => {
       const output = recorder();
@@ -1228,13 +1382,27 @@ describe("velltric capture, snapshot and evidence", () => {
       ]);
       const [pretty = "", compact = ""] = output.stdout;
       expect(JSON.parse(pretty)).toStrictEqual(blueprint);
-      expect(pretty).toContain('\n  "schemaVersion": 1,');
+      expect(pretty).toContain('\n  "schemaVersion": 2,');
       expect(JSON.parse(compact)).toStrictEqual(blueprint);
       expect(compact).not.toContain("\n");
       for (const printed of [pretty, compact]) {
         expect(printed).not.toMatch(/[\u007f-\u009f\u202e]/);
         expect(printed).toContain("Shop\\u009b31m \\u202eevil\\u007f");
+        expect(printed).toContain("16px\\u202e");
       }
+    });
+
+    it("prints a blueprint stored as schema version 1, which has no layout", async () => {
+      const output = recorder();
+
+      const code = await runCli(
+        ["--json", "blueprint", "get", project.id],
+        output,
+        recording([], "secret-token", 200, version1),
+      );
+
+      expect(code).toBe(exitCodes.success);
+      expect(JSON.parse(output.stdout.join(""))).toStrictEqual(version1);
     });
 
     it("prints it as Markdown with --markdown, with control and direction characters escaped", async () => {
@@ -1282,6 +1450,27 @@ describe("velltric capture, snapshot and evidence", () => {
       expect(output.stderr).toStrictEqual([
         "Choose either --json or --markdown.",
       ]);
+    });
+
+    it("reads the newest blueprint at a viewport, as JSON or Markdown", async () => {
+      const output = recorder();
+      const sent: Sent[] = [];
+
+      await runCli(
+        ["blueprint", "get", project.id, "--viewport", "mobile"],
+        output,
+        recording(sent, "secret-token", 200, blueprint),
+      );
+      const refused = await runCli(
+        ["blueprint", "get", project.id, "--viewport", "watch"],
+        output,
+        recording(sent, "secret-token", 200, blueprint),
+      );
+
+      expect(sent.map((request) => request.url)).toStrictEqual([
+        `http://127.0.0.1:43210/api/v1/projects/${project.id}/blueprint?viewport=mobile`,
+      ]);
+      expect(refused).toBe(exitCodes.usage);
     });
 
     it("exits with 5 when there is no blueprint", async () => {
@@ -1422,11 +1611,16 @@ describe("velltric", () => {
           status: "ok",
           instanceId: "instance",
           version: "1.2.3",
-          schemaVersion: 6,
+          schemaVersion: 7,
           capabilities: {
-            scanProfiles: ["basic"],
+            scanProfiles: ["quick", "deep", "custom"],
+            profileViewports: {
+              quick: ["desktop"],
+              deep: ["mobile", "tablet", "desktop"],
+            },
             evidenceKinds: ["screenshot", "dom", "css"],
-            blueprintSchemaVersions: [1],
+            blueprintSchemaVersions: [1, 2],
+            viewports: ["mobile", "tablet", "desktop"],
             events: false,
           },
           limits: {
@@ -1435,6 +1629,13 @@ describe("velltric", () => {
             runningJobs: 2,
             waitingJobs: 20,
             jobSeconds: 120,
+            viewportsPerScan: 3,
+            customViewport: {
+              minWidth: 320,
+              maxWidth: 3840,
+              minHeight: 320,
+              maxHeight: 2160,
+            },
             screenshotBytes: 20 * 1024 * 1024,
             domBytes: 10 * 1024 * 1024,
             cssBytes: 10 * 1024 * 1024,
@@ -1457,8 +1658,9 @@ describe("velltric", () => {
     ]);
     expect(output.stdout).toStrictEqual([
       "Velltric daemon is running: version 1.2.3, instance instance, port 43210.",
-      "  database schema 6; scan profiles: basic; evidence: screenshot, dom, css; blueprint schema 1; events: no",
-      "  limits: 4 sessions, idle 15 min; 2 running and 20 waiting jobs of 120 s at most; screenshot 20 MB, HTML 10 MB, CSS 10 MB, blueprint 256 KiB",
+      "  database schema 7; evidence: screenshot, dom, css; blueprint schema 1, 2; viewports: mobile, tablet, desktop; events: no",
+      "  scan profiles: quick, deep, custom; quick: desktop; deep: mobile, tablet, desktop; custom: up to 3 viewports, named or sized 320 to 3840 wide and 320 to 2160 high",
+      "  limits: 4 sessions, idle 15 min; 2 running and 20 waiting jobs of 120 s at most per viewport; screenshot 20 MB, HTML 10 MB, CSS 10 MB, blueprint 256 KiB",
       "  stored: 2 projects, 7 snapshots, 15 evidence files (3 MB), database 1 MB",
     ]);
   });

@@ -1,9 +1,9 @@
 import { ScopeOrigin, type UrlParser } from "../../workspace/index.js";
 import {
-  type Blueprint,
   type BlueprintLimitation,
   blueprintLimits,
   blueprintSchemaVersion,
+  type BlueprintV2,
   type FormFieldKind,
   formFieldKinds,
   type LandmarkElement,
@@ -16,6 +16,7 @@ import {
   type StyleValues,
   type UsageCount,
 } from "./blueprint.js";
+import { deriveLayout, type LaidOutElement } from "./derive-layout.js";
 import {
   type DomNode,
   redactSecrets,
@@ -24,11 +25,11 @@ import {
 } from "./sanitize.js";
 import type { CaptureLimitation, EvidenceKind, Viewport } from "./snapshot.js";
 
-/** Computed styles of one rendered element, as the browser reports them. */
-export interface StyledElement extends StyleValues {
-  /** As the browser reports it: uppercase for HTML. */
-  readonly name: string;
-}
+/**
+ * Computed styles of one rendered element, its box and its parent, as the
+ * browser reports them.
+ */
+export interface StyledElement extends StyleValues, LaidOutElement {}
 
 /** What a blueprint is derived from: one snapshot and what it observed. */
 export interface BlueprintSource {
@@ -38,11 +39,18 @@ export interface BlueprintSource {
   /** The page URL as the snapshot stores it. */
   readonly url: string;
   readonly viewport: Viewport;
+  /** The size of the page's scrollable area, in CSS pixels. */
+  readonly pageSize: { readonly width: number; readonly height: number };
   readonly capturedAt: string;
   /** The main document, unsanitized: every value taken from it is sanitized. */
   readonly document: DomNode;
-  /** Computed styles of rendered elements, in document order. */
+  /** Computed styles, boxes and parents of rendered elements, in document order. */
   readonly styles: readonly StyledElement[];
+  /**
+   * The style sheets the CSS evidence holds, each sanitized as its own text,
+   * or `undefined` when they were too large to sanitize.
+   */
+  readonly css: readonly string[] | undefined;
   readonly limitations: readonly CaptureLimitation[];
   readonly snapshotId: string;
   readonly evidence: readonly {
@@ -261,20 +269,62 @@ interface OpenHeading {
 
 type Task =
   | { readonly node: DomNode; readonly foreign: boolean }
-  | { readonly close: OpenHeading | "title" | "hidden" };
+  | { readonly close: OpenHeading | "title" | "hidden" | "space" };
+
+/**
+ * Elements whose start and end separate words in headings and the title,
+ * as browsers and screen readers show them; `br` does too. Inline elements
+ * such as `span` and `em` do not.
+ */
+const blockElements: ReadonlySet<string> = new Set([
+  "ADDRESS",
+  "ARTICLE",
+  "ASIDE",
+  "BLOCKQUOTE",
+  "DD",
+  "DIV",
+  "DL",
+  "DT",
+  "FIGCAPTION",
+  "FIGURE",
+  "FOOTER",
+  "FORM",
+  // A heading nested in another, as a script can build, is a block too.
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "HEADER",
+  "HR",
+  "LI",
+  "MAIN",
+  "NAV",
+  "OL",
+  "P",
+  "PRE",
+  "SECTION",
+  "TABLE",
+  "TD",
+  "TH",
+  "TR",
+  "UL",
+]);
 
 /**
  * Derives a reference blueprint from one snapshot: the structure of its main
- * document and the computed styles of its rendered elements. Pure: every
- * value taken from the page is sanitized as evidence is (URLs lose
- * credentials, query string and fragment; texts have their secrets
+ * document, the computed styles of its rendered elements and their layout.
+ * Pure: every value taken from the page is sanitized as evidence is (URLs
+ * lose credentials, query string and fragment; texts have their secrets
  * redacted) and bounded by `blueprintLimits`. The tree is walked without
- * recursion, and the work is linear in the document and the styles.
+ * recursion, and the work is linear in the document, the styles and the
+ * style sheets, apart from ranking flex and grid containers.
  */
 export function deriveBlueprint(
   source: BlueprintSource,
   urlParser: UrlParser,
-): Blueprint {
+): BlueprintV2 {
   const limitations = new Set<BlueprintLimitation>(source.limitations);
   // The origin is read before secrets are redacted: a host that looks like a
   // token must still match itself.
@@ -298,6 +348,24 @@ export function deriveBlueprint(
   const fields = zeroCounts(formFieldKinds);
   const textLimit = (limit: number) => limit + readAhead;
 
+  /** A space in the open headings and the title, as a line break shows. */
+  const separateWords = () => {
+    if (inTitle) {
+      titleText = appendCollapsed(
+        titleText,
+        " ",
+        textLimit(blueprintLimits.titleLength),
+      );
+    }
+    for (const heading of openHeadings) {
+      heading.text = appendCollapsed(
+        heading.text,
+        " ",
+        textLimit(blueprintLimits.headingLength),
+      );
+    }
+  };
+
   const pending: Task[] = [{ node: source.document, foreign: false }];
   for (let task = pending.pop(); task !== undefined; task = pending.pop()) {
     if ("close" in task) {
@@ -306,6 +374,8 @@ export function deriveBlueprint(
         title ??= cleanText(titleText, blueprintLimits.titleLength);
       } else if (task.close === "hidden") {
         hiddenDepth -= 1;
+      } else if (task.close === "space") {
+        separateWords();
       } else {
         openHeadings.pop();
       }
@@ -375,6 +445,13 @@ export function deriveBlueprint(
             pending.push({ close: heading });
           } else {
             limitations.add("headings_truncated");
+          }
+        }
+
+        if (hiddenDepth === 0 && (name === "BR" || blockElements.has(name))) {
+          separateWords();
+          if (name !== "BR" && name !== "HR") {
+            pending.push({ close: "space" });
           }
         }
 
@@ -478,7 +555,9 @@ export function deriveBlueprint(
       ? source.styles.slice(0, blueprintLimits.styledElements)
       : source.styles;
   if (styles !== source.styles) {
+    // The layout is derived from the same elements.
     limitations.add("styles_truncated");
+    limitations.add("layout_truncated");
   }
   // Elements share their computed values, so each distinct one is cleaned
   // once, however long it is.
@@ -534,6 +613,18 @@ export function deriveBlueprint(
     }
   }
 
+  const layout = deriveLayout({
+    elements: styles,
+    viewport: source.viewport,
+    pageSize: source.pageSize,
+    css: source.css,
+    htmlCase,
+    clean: value,
+  });
+  if (layout.truncated) {
+    limitations.add("layout_truncated");
+  }
+
   return {
     schemaVersion: blueprintSchemaVersion,
     kind: "reference",
@@ -572,6 +663,7 @@ export function deriveBlueprint(
         return sample === undefined ? [] : [{ element, ...sample }];
       }),
     },
+    layout: layout.layout,
     coverage: {
       pages: 1,
       viewports: [

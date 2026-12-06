@@ -1,12 +1,16 @@
 import {
+  blockedOriginLimit,
   type Browser,
   type BrowserSession,
   BrowserUnavailableError,
   desktopViewport,
+  NavigationFailedError,
   type NavigationOutcome,
   type RawCapture,
+  reportedOrigins,
   type ScopeDenialReason,
   type ScopeGate,
+  type Viewport,
 } from "@velltric/core";
 import {
   type CDPSession,
@@ -25,6 +29,13 @@ import {
 
 /** Default bound on one navigation, in milliseconds. */
 export const defaultNavigationTimeout = 30_000;
+
+/**
+ * Longest a resize may take, in milliseconds. A page whose script never
+ * yields blocks it; past this, the resize fails instead of holding the
+ * session.
+ */
+export const defaultResizeTimeout = 10_000;
 
 /** Command that installs the browser this adapter uses. */
 export const browserInstallCommand =
@@ -52,6 +63,34 @@ const denialReasons: ReadonlySet<string> = new Set<ScopeDenialReason>([
 /** Requests and connections of a session that the scope refused. */
 interface Counters {
   aborted: number;
+  /**
+   * The distinct origins refused by the request and redirect checks since
+   * the current navigation began, as the core reports them, at most
+   * `blockedOriginLimit`.
+   */
+  origins: string[];
+}
+
+/**
+ * Records the origin of a refused URL, if it has one. It is kept as the
+ * core reports it, so origins that redaction makes alike take one place
+ * and cannot crowd out the others.
+ */
+function noteRefusal(counters: Counters, url: string): void {
+  counters.aborted += 1;
+  if (counters.origins.length >= blockedOriginLimit) {
+    return;
+  }
+  let origin: string;
+  try {
+    origin = new URL(url).origin;
+  } catch {
+    return;
+  }
+  const [reported] = reportedOrigins([origin]);
+  if (reported !== undefined && !counters.origins.includes(reported)) {
+    counters.origins.push(reported);
+  }
 }
 
 /** What the tab has open now, to check again when the scope shrinks. */
@@ -80,10 +119,17 @@ interface InFlight {
  */
 export class PlaywrightBrowser implements Browser {
   readonly #navigationTimeout: number;
+  readonly #resizeTimeout: number;
 
-  constructor(options: { readonly navigationTimeout?: number } = {}) {
+  constructor(
+    options: {
+      readonly navigationTimeout?: number;
+      readonly resizeTimeout?: number;
+    } = {},
+  ) {
     this.#navigationTimeout =
       options.navigationTimeout ?? defaultNavigationTimeout;
+    this.#resizeTimeout = options.resizeTimeout ?? defaultResizeTimeout;
   }
 
   async open({ gate }: { readonly gate: ScopeGate }): Promise<BrowserSession> {
@@ -121,14 +167,15 @@ export class PlaywrightBrowser implements Browser {
         acceptDownloads: false,
         permissions: [],
       });
-      const counters: Counters = { aborted: 0 };
+      const counters: Counters = { aborted: 0, origins: [] };
 
       await context.route("**/*", async (route) => {
-        if (gate.covers(route.request().url())) {
+        const requested = route.request().url();
+        if (gate.covers(requested)) {
           await route.continue();
           return;
         }
-        counters.aborted += 1;
+        noteRefusal(counters, requested);
         await route.abort("blockedbyclient");
       });
 
@@ -167,6 +214,7 @@ export class PlaywrightBrowser implements Browser {
         counters,
         inFlight,
         timeout: this.#navigationTimeout,
+        resizeTimeout: this.#resizeTimeout,
         stop,
       });
     } catch (error) {
@@ -193,17 +241,19 @@ async function holdRedirects(
       (header) => header.name.toLowerCase() === "location",
     )?.value;
     let refuse = false;
+    let target = "";
 
     if (status >= 300 && status < 400 && location !== undefined) {
       try {
-        refuse = !gate.covers(new URL(location, event.request.url).href);
+        target = new URL(location, event.request.url).href;
+        refuse = !gate.covers(target);
       } catch {
         refuse = true;
       }
     }
 
     if (refuse) {
-      counters.aborted += 1;
+      noteRefusal(counters, target);
     }
 
     void session
@@ -228,6 +278,7 @@ class PlaywrightSession implements BrowserSession {
   readonly #counters: Counters;
   readonly #inFlight: InFlight;
   readonly #timeout: number;
+  readonly #resizeTimeout: number;
   readonly #stop: () => Promise<void>;
 
   constructor(parts: {
@@ -237,6 +288,7 @@ class PlaywrightSession implements BrowserSession {
     readonly counters: Counters;
     readonly inFlight: InFlight;
     readonly timeout: number;
+    readonly resizeTimeout: number;
     readonly stop: () => Promise<void>;
   }) {
     this.#page = parts.page;
@@ -245,6 +297,7 @@ class PlaywrightSession implements BrowserSession {
     this.#counters = parts.counters;
     this.#inFlight = parts.inFlight;
     this.#timeout = parts.timeout;
+    this.#resizeTimeout = parts.resizeTimeout;
     this.#stop = parts.stop;
   }
 
@@ -252,6 +305,8 @@ class PlaywrightSession implements BrowserSession {
     const refusedBefore = this.#guard.refusals;
     const tunnelsBefore = this.#guard.tunnelRefusals.length;
     const abortedBefore = this.#counters.aborted;
+    // Origins are reported for this navigation only.
+    this.#counters.origins = [];
     const blocked = () =>
       this.#guard.refusals -
       refusedBefore +
@@ -318,6 +373,7 @@ class PlaywrightSession implements BrowserSession {
         status: null,
         redirects: [],
         blockedRequests: blocked(),
+        blockedOrigins: [...this.#counters.origins],
       };
     }
 
@@ -360,6 +416,7 @@ class PlaywrightSession implements BrowserSession {
       status: response.status(),
       redirects,
       blockedRequests: blocked(),
+      blockedOrigins: [...this.#counters.origins],
     };
   }
 
@@ -391,7 +448,11 @@ class PlaywrightSession implements BrowserSession {
   async capture(): Promise<RawCapture> {
     const session = await this.#page.context().newCDPSession(this.#page);
     try {
-      return await collectPage(session, this.#page.url());
+      return await collectPage(
+        session,
+        this.#page.url(),
+        this.#page.viewportSize() ?? desktopViewport,
+      );
     } finally {
       await session.detach().catch(() => undefined);
     }
@@ -399,6 +460,30 @@ class PlaywrightSession implements BrowserSession {
 
   url(): string {
     return this.#page.url();
+  }
+
+  /**
+   * Bounded in time: a page whose script never yields blocks the resize, so
+   * past `resizeTimeout` it fails with `NavigationFailedError`.
+   */
+  async resize(viewport: Viewport): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new NavigationFailedError());
+      }, this.#resizeTimeout);
+    });
+    const resized = this.#page.setViewportSize({
+      width: viewport.width,
+      height: viewport.height,
+    });
+    // A resize given up on may still fail later; nobody waits for it.
+    resized.catch(() => undefined);
+    try {
+      await Promise.race([resized, expired]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async clear(): Promise<void> {

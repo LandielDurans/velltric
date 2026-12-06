@@ -79,9 +79,11 @@ function source(
     referenceId: ids.reference,
     url: "https://app.example/docs/guide",
     viewport: { width: 1280, height: 800 },
+    pageSize: { width: 1280, height: 800 },
     capturedAt: "2026-11-30T10:00:00.000Z",
     document,
     styles: [],
+    css: [],
     limitations: [],
     snapshotId: ids.snapshot,
     evidence: [{ id: ids.evidence, kind: "dom", sha256: "a".repeat(64) }],
@@ -94,7 +96,34 @@ function source(
 const derive = (document: DomNode, overrides: Partial<BlueprintSource> = {}) =>
   deriveBlueprint(source(document, overrides), parser);
 
-/** Computed styles; the border color defaults to the text color, as in CSS. */
+/** The layout of a block box at the page's top left, inside no other. */
+const blockLayout = {
+  box: { x: 0, y: 0, width: 1280, height: 800 },
+  parent: -1,
+  display: "block",
+  position: "static",
+  flexDirection: "row",
+  flexWrap: "nowrap",
+  gridTemplateColumns: "none",
+  gridTemplateRows: "none",
+  rowGap: "normal",
+  columnGap: "normal",
+  justifyContent: "normal",
+  alignItems: "normal",
+  marginTop: "0px",
+  marginRight: "0px",
+  marginBottom: "0px",
+  marginLeft: "0px",
+  paddingTop: "0px",
+  paddingRight: "0px",
+  paddingBottom: "0px",
+  paddingLeft: "0px",
+};
+
+/**
+ * Computed styles of a block box; the border color defaults to the text
+ * color, as in CSS.
+ */
 const styled = (
   name: string,
   values: Partial<StyledElement> = {},
@@ -106,6 +135,7 @@ const styled = (
   fontSize: "16px",
   fontWeight: "400",
   lineHeight: "normal",
+  ...blockLayout,
   ...values,
   borderColor: values.borderColor ?? values.color ?? "rgb(0, 0, 0)",
 });
@@ -506,6 +536,111 @@ describe("deriveBlueprint sanitization", () => {
     expect(JSON.stringify(blueprint)).not.toContain("Ab1Ab1");
   });
 
+  it("separates words at line breaks and block elements, as a reader sees them", () => {
+    const blueprint = derive(
+      page(
+        element(
+          "H1",
+          [],
+          [
+            text("Design the"),
+            element("BR"),
+            element("SPAN", [], [text("visible.")]),
+            element("br"),
+            element("EM", [], [text("Understand the")]),
+            element("BR"),
+            element("EM", [], [text("invisible.")]),
+          ],
+        ),
+        element(
+          "H2",
+          [],
+          [
+            element("DIV", [], [text("one")]),
+            element("P", [], [text("two")]),
+            text("three"),
+            element("LI", [], [text("four")]),
+            element("HR"),
+            text("five"),
+          ],
+        ),
+        element(
+          "H3",
+          [],
+          [
+            text("in"),
+            element("SPAN", [], [text("line")]),
+            element("STRONG", [], [text("d")]),
+            element("A", [["href", "/x"]], [text("!")]),
+          ],
+        ),
+        // A hidden block separates nothing, and adds no text.
+        element(
+          "H4",
+          [],
+          [
+            text("a"),
+            element("TEMPLATE", [], [element("DIV", [], [text("x")])]),
+            text("b"),
+          ],
+        ),
+      ),
+    );
+
+    expect(
+      blueprint.structure.headings.map((heading) => heading.text),
+    ).toStrictEqual([
+      "Design the visible. Understand the invisible.",
+      "one two three four five",
+      "inlined!",
+      "ab",
+    ]);
+  });
+
+  it("separates words of the title at line breaks", () => {
+    const blueprint = derive({
+      kind: "document",
+      children: [
+        element(
+          "HTML",
+          [],
+          [
+            element(
+              "HEAD",
+              [],
+              [
+                element(
+                  "TITLE",
+                  [],
+                  [text("Shop"), element("BR"), text("front")],
+                ),
+              ],
+            ),
+            element("BODY"),
+          ],
+        ),
+      ],
+    });
+
+    expect(blueprint.target.title).toBe("Shop front");
+  });
+
+  it("separates the words of a heading nested in another", () => {
+    const blueprint = derive(
+      page(
+        element(
+          "H1",
+          [],
+          [text("Title"), element("H2", [], [text("Sub")]), text("tail")],
+        ),
+      ),
+    );
+
+    expect(
+      blueprint.structure.headings.map((heading) => heading.text),
+    ).toStrictEqual(["Title Sub tail", "Sub"]);
+  });
+
   it("leaves control characters out of texts", () => {
     const control = String.fromCharCode(1, 27, 127, 155);
     const blueprint = derive(page(element("H1", [], [text(`a${control}b`)])));
@@ -655,7 +790,136 @@ describe("deriveBlueprint styles", () => {
     expect(truncated.style.fontSizes[0]?.elements).toBe(
       blueprintLimits.styledElements,
     );
+    // The layout is derived from the same elements, so it is cut too.
     expect(truncated.limitations).toContain("styles_truncated");
+    expect(truncated.limitations).toContain("layout_truncated");
+    expect(truncated.layout.display.block).toBe(blueprintLimits.styledElements);
+  });
+});
+
+describe("deriveBlueprint layout", () => {
+  it("derives the layout of the rendered elements, the page and the style sheets", () => {
+    const blueprint = derive(page(), {
+      viewport: { width: 390, height: 844 },
+      pageSize: { width: 412, height: 2000 },
+      styles: [
+        styled("BODY", { box: { x: 0, y: 0, width: 412, height: 2000 } }),
+        styled("HEADER", {
+          box: { x: 0, y: 0, width: 412, height: 60 },
+          parent: 0,
+          display: "flex",
+          position: "sticky",
+          justifyContent: "space-between",
+          paddingLeft: "16px",
+          paddingRight: "16px",
+        }),
+        styled("A", { parent: 1, display: "inline" }),
+        styled("MAIN", {
+          box: { x: 0, y: 60, width: 412, height: 1900 },
+          parent: 0,
+          marginTop: "16px",
+        }),
+      ],
+      css: ["@media (max-width: 767px) { header { padding: 8px } }"],
+    });
+
+    expect(blueprint.layout).toStrictEqual({
+      page: { width: 412, height: 2000, horizontalOverflow: true },
+      regions: [
+        {
+          element: "header",
+          box: { x: 0, y: 0, width: 412, height: 60 },
+          display: "flex",
+          position: "sticky",
+        },
+        {
+          element: "main",
+          box: { x: 0, y: 60, width: 412, height: 1900 },
+          display: "block",
+          position: "static",
+        },
+      ],
+      display: {
+        block: 2,
+        inline: 1,
+        "inline-block": 0,
+        flex: 1,
+        "inline-flex": 0,
+        grid: 0,
+        "inline-grid": 0,
+        table: 0,
+        other: 0,
+      },
+      positioned: { relative: 0, absolute: 0, fixed: 0, sticky: 1 },
+      containers: [
+        {
+          element: "header",
+          box: { x: 0, y: 0, width: 412, height: 60 },
+          display: "flex",
+          direction: "row",
+          wrap: "nowrap",
+          columns: null,
+          rows: null,
+          rowGap: "normal",
+          columnGap: "normal",
+          justifyContent: "space-between",
+          alignItems: "normal",
+          children: 1,
+        },
+      ],
+      spacing: {
+        margin: [{ value: "16px", uses: 1 }],
+        padding: [{ value: "16px", uses: 2 }],
+        gap: [],
+      },
+      breakpoints: [{ feature: "max-width", width: "767px", conditions: 1 }],
+    });
+    expect(blueprint.limitations).toStrictEqual([]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("sanitizes and bounds the names and values it takes from the page", () => {
+    const blueprint = derive(page(), {
+      styles: [
+        styled("X-0123456789ABCDEF0123456789ABCDEF", {
+          display: "grid",
+          justifyContent: `  ${"x ".repeat(300)}`,
+          rowGap: `${fakeJwt}px`,
+        }),
+        styled("SECTION", { position: `\n sticky \t` }),
+        // A foreign name, as the page wrote it: redacted before lowercasing.
+        styled(`x-${fakeJwt}`, { display: "flex" }),
+      ],
+    });
+    const container = blueprint.layout.containers[0];
+    expect(blueprint.layout.containers[1]?.element).toBe("x-[redacted]");
+
+    expect(container?.element).toContain("[redacted]");
+    expect(container?.rowGap).toBe("[redacted]");
+    expect(container?.justifyContent.length).toBeLessThanOrEqual(
+      blueprintLimits.styleValueLength,
+    );
+    expect(blueprint.layout.regions[0]?.position).toBe("sticky");
+    expect(JSON.stringify(blueprint)).not.toContain("0123456789abcdef");
+    expect(JSON.stringify(blueprint).toLowerCase()).not.toContain("eyj");
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("records layout_truncated when a list of the layout is cut", () => {
+    const sections = Array.from({ length: blueprintLimits.regions + 1 }, () =>
+      styled("SECTION"),
+    );
+
+    expect(derive(page(), { styles: sections }).limitations).toStrictEqual([
+      "layout_truncated",
+    ]);
+    expect(
+      derive(page(), { styles: sections.slice(1) }).limitations,
+    ).toStrictEqual([]);
+  });
+
+  it("has no breakpoints without style sheets to read", () => {
+    expect(derive(page()).layout.breakpoints).toStrictEqual([]);
   });
 });
 
@@ -666,7 +930,7 @@ describe("deriveBlueprint identity, coverage and provenance", () => {
     });
 
     expect(blueprint).toMatchObject({
-      schemaVersion: 1,
+      schemaVersion: 2,
       kind: "reference",
       id: ids.blueprint,
       projectId: ids.project,

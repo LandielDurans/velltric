@@ -34,6 +34,12 @@ export type NavigationOutcome =
       /** The URLs of the main document before each redirect, in order. */
       readonly redirects: readonly string[];
       readonly blockedRequests: number;
+      /**
+       * The origins of the requests the scope refused, as the browser read
+       * them, distinct; at most a few. Untrusted: the core keeps only what
+       * `reportedOrigins` accepts.
+       */
+      readonly blockedOrigins: readonly string[];
     }
   | {
       /** The gate refused the main document or one of its redirect hops. */
@@ -55,6 +61,11 @@ export interface RawCapture {
   /** The URL of the page that was captured. */
   readonly url: string;
   readonly viewport: Viewport;
+  /**
+   * The size of the page's scrollable area when its elements were read, in
+   * CSS pixels.
+   */
+  readonly pageSize: { readonly width: number; readonly height: number };
   /** The main document; shadow trees and other frames are left out. */
   readonly document: DomNode;
   /** The main frame's style sheets, in document order, without duplicates. */
@@ -63,8 +74,9 @@ export interface RawCapture {
     readonly text: string;
   }[];
   /**
-   * Computed styles (`computedStyleProperties`) of the main document's
-   * rendered elements with a non-empty box, in document order, bounded.
+   * Computed styles (`computedStyleProperties`), boxes and parents of the
+   * main document's rendered elements with a non-empty box, in document
+   * order, bounded.
    */
   readonly styles: readonly StyledElement[];
   /** The full page as PNG, clipped to a bounded height. */
@@ -87,6 +99,11 @@ export interface RawCapture {
 export interface BrowserSession {
   /** Loads `url` in the tab and waits for its `load` event, bounded in time. */
   navigate(url: string): Promise<NavigationOutcome>;
+  /**
+   * Sets the size the tab renders at, in CSS pixels; the device scale
+   * factor stays 1. The page loaded is not reloaded.
+   */
+  resize(viewport: Viewport): Promise<void>;
   /** Replaces the page with an empty one. */
   clear(): Promise<void>;
   /** The URL of the page loaded in the tab. */

@@ -90,7 +90,8 @@ const streamedJob = {
   projectId: "p/1",
   sessionId: "s1",
   kind: "scan",
-  profile: "basic",
+  profile: "quick",
+  viewports: ["desktop"],
   state: "running",
   stage: "navigating",
   targetUrl: "https://a.example/app",
@@ -278,6 +279,7 @@ describe("VelltricClient", () => {
       status: 200,
       redirected: true,
       blockedRequests: 2,
+      blockedOrigins: ["https://fonts.example"],
     };
     const navigated = await serve(200, JSON.stringify(navigation));
     expect(
@@ -305,6 +307,7 @@ describe("VelltricClient", () => {
         status: 200,
         redirected: false,
         blockedRequests: 0,
+        blockedOrigins: [],
         html: "<p>",
       }),
     );
@@ -475,17 +478,57 @@ describe("VelltricClient", () => {
       "/api/v1/projects/p%2F1/blueprint?snapshotId=s%2F1%26x%3D1",
     );
 
+    const atViewport = await serve(200, JSON.stringify(blueprint));
+    await atViewport.client.getProjectBlueprint("p/1", undefined, "mobile");
+    await atViewport.client.getProjectBlueprint("p/1", "s/1", "tablet");
+    await atViewport.client.getProjectBlueprint("p/1", undefined, "1440x900");
+    expect(atViewport.requests.map((request) => request.url)).toStrictEqual([
+      "/api/v1/projects/p%2F1/blueprint?viewport=mobile",
+      "/api/v1/projects/p%2F1/blueprint?snapshotId=s%2F1&viewport=tablet",
+      "/api/v1/projects/p%2F1/blueprint?viewport=1440x900",
+    ]);
+
     const byId = await serve(200, JSON.stringify(blueprint));
     await byId.client.getBlueprint("b/1");
     expect(byId.requests[0]?.url).toBe("/api/v1/blueprints/b%2F1");
 
-    const newer = await serve(
-      200,
-      JSON.stringify({ ...blueprint, schemaVersion: 2 }),
-    );
-    expect(await failureOf(newer.client.getBlueprint("b"))).toBeInstanceOf(
-      InvalidResponseError,
-    );
+    // Schema version 2 adds the layout; version 1, stored before, has none.
+    const laidOut = {
+      ...blueprint,
+      schemaVersion: 2,
+      layout: {
+        page: { width: 1280, height: 800, horizontalOverflow: false },
+        regions: [],
+        display: zero([
+          "block",
+          "inline",
+          "inline-block",
+          "flex",
+          "inline-flex",
+          "grid",
+          "inline-grid",
+          "table",
+          "other",
+        ]),
+        positioned: zero(["relative", "absolute", "fixed", "sticky"]),
+        containers: [],
+        spacing: { margin: [], padding: [], gap: [] },
+        breakpoints: [{ feature: "min-width", width: "48em", conditions: 1 }],
+      },
+    };
+    const version2 = await serve(200, JSON.stringify(laidOut));
+    expect(await version2.client.getBlueprint("b")).toStrictEqual(laidOut);
+
+    for (const invalid of [
+      { ...blueprint, schemaVersion: 2 },
+      { ...laidOut, schemaVersion: 1 },
+      { ...laidOut, schemaVersion: 3 },
+    ]) {
+      const answered = await serve(200, JSON.stringify(invalid));
+      expect(await failureOf(answered.client.getBlueprint("b"))).toBeInstanceOf(
+        InvalidResponseError,
+      );
+    }
   });
 
   it("reads blueprints as Markdown, asking for it and checking what comes back", async () => {
@@ -502,6 +545,7 @@ describe("VelltricClient", () => {
     );
     await client.getProjectBlueprintMarkdown("p/1", "s/1");
     await client.getProjectBlueprintMarkdown("p/1");
+    await client.getProjectBlueprintMarkdown("p/1", undefined, "desktop");
     expect(seen).toStrictEqual([
       { url: "/api/v1/blueprints/b%2F1", accept: "text/markdown" },
       {
@@ -509,6 +553,10 @@ describe("VelltricClient", () => {
         accept: "text/markdown",
       },
       { url: "/api/v1/projects/p%2F1/blueprint", accept: "text/markdown" },
+      {
+        url: "/api/v1/projects/p%2F1/blueprint?viewport=desktop",
+        accept: "text/markdown",
+      },
     ]);
 
     type = "application/json";
@@ -647,11 +695,16 @@ describe("VelltricClient", () => {
       status: "ok",
       instanceId: "i",
       version: "1.0.0",
-      schemaVersion: 6,
+      schemaVersion: 7,
       capabilities: {
-        scanProfiles: ["basic"],
+        scanProfiles: ["quick", "deep", "custom"],
+        profileViewports: {
+          quick: ["desktop"],
+          deep: ["mobile", "tablet", "desktop"],
+        },
         evidenceKinds: ["screenshot", "dom", "css"],
-        blueprintSchemaVersions: [1],
+        blueprintSchemaVersions: [1, 2],
+        viewports: ["mobile", "tablet", "desktop"],
         events: false,
       },
       limits: {
@@ -660,6 +713,13 @@ describe("VelltricClient", () => {
         runningJobs: 2,
         waitingJobs: 20,
         jobSeconds: 120,
+        viewportsPerScan: 3,
+        customViewport: {
+          minWidth: 320,
+          maxWidth: 3840,
+          minHeight: 320,
+          maxHeight: 2160,
+        },
         screenshotBytes: 1,
         domBytes: 1,
         cssBytes: 1,
@@ -693,7 +753,8 @@ describe("VelltricClient", () => {
       projectId: "p/1",
       sessionId: "s/1",
       kind: "scan",
-      profile: "basic",
+      profile: "custom",
+      viewports: ["mobile", "1440x900"],
       state: "queued",
       stage: null,
       targetUrl: "https://a.example/app",
@@ -711,6 +772,8 @@ describe("VelltricClient", () => {
         projectId: "p/1",
         sessionId: "s/1",
         url: "https://a.example/app?x=1",
+        profile: "custom",
+        viewports: ["1440x900", "mobile"],
       }),
     ).toStrictEqual(job);
     expect(started.requests[0]).toMatchObject({
@@ -721,6 +784,8 @@ describe("VelltricClient", () => {
       projectId: "p/1",
       sessionId: "s/1",
       url: "https://a.example/app?x=1",
+      profile: "custom",
+      viewports: ["1440x900", "mobile"],
     });
 
     const got = await serve(200, JSON.stringify(job));

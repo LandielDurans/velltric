@@ -45,10 +45,14 @@ export type JobStage = "navigating" | "capturing";
 
 export const jobStages: readonly JobStage[] = ["navigating", "capturing"];
 
-/** Analysis profiles a scan accepts; the Foundation has one. */
-export type ScanProfile = "basic";
+/**
+ * Analysis profiles a scan accepts: `quick` observes `desktop`, `deep` every
+ * named viewport, `custom` the viewports the scan names. All of them run the
+ * same analysis for now.
+ */
+export type ScanProfile = "quick" | "deep" | "custom";
 
-export const scanProfiles: readonly ScanProfile[] = ["basic"];
+export const scanProfiles: readonly ScanProfile[] = ["quick", "deep", "custom"];
 
 /**
  * Why a job failed. Codes only: never a URL or a page detail.
@@ -92,16 +96,35 @@ export function recordedStatus(status: number | null): number | null {
     : null;
 }
 
+/**
+ * Why a scan is partial: a capture's evidence or blueprint is missing, a
+ * viewport failed, or cancellation stopped the viewports left.
+ */
+export type ScanLimitation =
+  | Extract<
+      CaptureLimitation,
+      | "screenshot_too_large"
+      | "dom_too_large"
+      | "css_too_large"
+      | "blueprint_not_derived"
+    >
+  | "viewport_failed"
+  | "viewport_cancelled";
+
 /** Limitations that make a scan partial. */
-export const partialScanLimitations: readonly CaptureLimitation[] = [
+export const partialScanLimitations: readonly ScanLimitation[] = [
   "screenshot_too_large",
   "dom_too_large",
   "css_too_large",
   "blueprint_not_derived",
+  "viewport_failed",
+  "viewport_cancelled",
 ];
 
-/** What a scan produced. */
-export interface ScanResult {
+/** What a scan produced at one viewport. */
+export interface ScanCapture {
+  /** The viewport's name, or its size written `WIDTHxHEIGHT`. */
+  readonly viewport: string;
   /** The final URL, without query string or fragment. */
   readonly url: string;
   /**
@@ -110,8 +133,16 @@ export interface ScanResult {
    */
   readonly status: number | null;
   readonly blockedRequests: number;
+  /** The origins of refused requests, as navigation reports them. */
+  readonly blockedOrigins: readonly string[];
   readonly snapshotId: string;
   readonly blueprintId: string | null;
+}
+
+/** What a scan produced: a capture for each viewport that stored one. */
+export interface ScanResult {
+  /** At least one, in the order the viewports ran. */
+  readonly captures: readonly ScanCapture[];
 }
 
 /**
@@ -125,6 +156,11 @@ export interface Job {
   readonly sessionId: SessionId;
   readonly kind: "scan";
   readonly profile: ScanProfile;
+  /**
+   * The viewports to observe, in the order they run, each its name or its
+   * size written `WIDTHxHEIGHT`; one to three.
+   */
+  readonly viewports: readonly string[];
   readonly state: JobState;
   /** The step running, or the last one reached; `null` before the first. */
   readonly stage: JobStage | null;
@@ -139,7 +175,7 @@ export interface Job {
   /** Set when the job failed. */
   readonly error: JobErrorCode | null;
   /** Why a partial scan is partial. */
-  readonly limitations: readonly CaptureLimitation[];
+  readonly limitations: readonly ScanLimitation[];
 }
 
 // The allowed transitions; finished states have none.

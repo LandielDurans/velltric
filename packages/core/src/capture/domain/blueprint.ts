@@ -8,8 +8,14 @@ import {
   isSha256,
 } from "./snapshot.js";
 
-/** The blueprint schema version this code writes and reads. */
-export const blueprintSchemaVersion = 1;
+/** The blueprint schema version this code writes. */
+export const blueprintSchemaVersion = 2;
+
+/**
+ * The blueprint schema versions this code reads. A stored blueprint keeps the
+ * version it was derived with: version 1 has no layout.
+ */
+export const blueprintSchemaVersions = [1, 2] as const;
 
 /** Bounds on what a blueprint holds. */
 export const blueprintLimits = {
@@ -37,6 +43,16 @@ export const blueprintLimits = {
   styleValueLength: 200,
   /** Rendered elements whose computed styles are counted. */
   styledElements: 50_000,
+  /** Layout regions listed, in document order. */
+  regions: 30,
+  /** Flex and grid containers listed, largest first. */
+  containers: 20,
+  /** Most used values of each spacing list. */
+  spacingValues: 12,
+  /** Breakpoints listed, smallest first. */
+  breakpoints: 20,
+  /** Largest coordinate or size of a layout box, in CSS pixels. */
+  coordinate: 100_000_000,
   /** Largest stored blueprint, in bytes of JSON. */
   contentBytes: 256 * 1024,
 } as const;
@@ -96,7 +112,10 @@ export type FormFieldKind = (typeof formFieldKinds)[number];
 export const styleSampleElements = ["body", "h1", "a", "button"] as const;
 export type StyleSampleElement = (typeof styleSampleElements)[number];
 
-/** The computed properties a capture collects, in this order. */
+/**
+ * The computed properties a capture collects, in this order: those of the
+ * style summary (`StyleValues`), then those of the layout (`LayoutValues`).
+ */
 export const computedStyleProperties = [
   "color",
   "background-color",
@@ -105,6 +124,24 @@ export const computedStyleProperties = [
   "font-size",
   "font-weight",
   "line-height",
+  "display",
+  "position",
+  "flex-direction",
+  "flex-wrap",
+  "grid-template-columns",
+  "grid-template-rows",
+  "row-gap",
+  "column-gap",
+  "justify-content",
+  "align-items",
+  "margin-top",
+  "margin-right",
+  "margin-bottom",
+  "margin-left",
+  "padding-top",
+  "padding-right",
+  "padding-bottom",
+  "padding-left",
 ] as const;
 
 /** Computed values of one element, keyed like `computedStyleProperties`. */
@@ -118,19 +155,92 @@ export interface StyleValues {
   readonly lineHeight: string;
 }
 
+/** Computed layout values of one element, keyed like `computedStyleProperties`. */
+export interface LayoutValues {
+  readonly display: string;
+  readonly position: string;
+  readonly flexDirection: string;
+  readonly flexWrap: string;
+  readonly gridTemplateColumns: string;
+  readonly gridTemplateRows: string;
+  readonly rowGap: string;
+  readonly columnGap: string;
+  readonly justifyContent: string;
+  readonly alignItems: string;
+  readonly marginTop: string;
+  readonly marginRight: string;
+  readonly marginBottom: string;
+  readonly marginLeft: string;
+  readonly paddingTop: string;
+  readonly paddingRight: string;
+  readonly paddingBottom: string;
+  readonly paddingLeft: string;
+}
+
+/** Elements whose boxes are listed as layout regions; of `h1`, the first. */
+export const regionElements = [
+  "header",
+  "nav",
+  "main",
+  "aside",
+  "footer",
+  "section",
+  "form",
+  "h1",
+] as const;
+export type RegionElement = (typeof regionElements)[number];
+
+/** `display` values counted one by one; any other counts as `other`. */
+export const displayValues = [
+  "block",
+  "inline",
+  "inline-block",
+  "flex",
+  "inline-flex",
+  "grid",
+  "inline-grid",
+  "table",
+] as const;
+export type DisplayValue = (typeof displayValues)[number];
+
+/** `position` values counted; `static`, the default, is not. */
+export const positionValues = [
+  "relative",
+  "absolute",
+  "fixed",
+  "sticky",
+] as const;
+export type PositionValue = (typeof positionValues)[number];
+
+/** The `display` values of flex and of grid containers. */
+export const flexDisplays = ["flex", "inline-flex"] as const;
+export const gridDisplays = ["grid", "inline-grid"] as const;
+
+/** The media features a breakpoint is declared with. */
+export const breakpointFeatures = ["min-width", "max-width"] as const;
+export type BreakpointFeature = (typeof breakpointFeatures)[number];
+
 /** What a blueprint does not show, beyond the snapshot's own limitations. */
 export type BlueprintLimitation =
   | CaptureLimitation
   | "headings_truncated"
   | "links_truncated"
-  | "styles_truncated";
+  | "styles_truncated"
+  | "layout_truncated";
 
 export const blueprintLimitations: readonly BlueprintLimitation[] = [
   ...captureLimitations,
   "headings_truncated",
   "links_truncated",
   "styles_truncated",
+  "layout_truncated",
 ];
+
+/** The limitations a blueprint of schema version 1 can hold. */
+const version1Limitations: readonly BlueprintLimitation[] =
+  blueprintLimitations.filter(
+    (limitation) => limitation !== "layout_truncated",
+  );
 
 /** What no Foundation blueprint covers; stated in every one. */
 export const notCovered = [
@@ -150,13 +260,108 @@ export interface UsageCount {
   readonly elements: number;
 }
 
+/** A box in page coordinates: whole CSS pixels from the page's top left. */
+export interface LayoutBox {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** A landmark element, or the first `h1`, and where it is. */
+export interface LayoutRegion {
+  readonly element: RegionElement;
+  readonly box: LayoutBox;
+  readonly display: string;
+  readonly position: string;
+}
+
+/** What a flex or grid container lists besides its kind. */
+export interface LayoutContainerFields {
+  /** The name of its element, in lowercase. */
+  readonly element: string;
+  readonly box: LayoutBox;
+  readonly rowGap: string;
+  readonly columnGap: string;
+  readonly justifyContent: string;
+  readonly alignItems: string;
+  /** How many rendered elements it holds directly. */
+  readonly children: number;
+}
+
 /**
- * A reference blueprint: what one snapshot shows of a page, derived once and
- * never rewritten. Plain data, as it is stored and returned. Every text in it
- * comes from the page, sanitized: it is untrusted data, not instructions.
+ * A flex container, with its direction and wrapping, or a grid container,
+ * with the number of column and row tracks the browser resolved.
  */
-export interface Blueprint {
-  readonly schemaVersion: typeof blueprintSchemaVersion;
+export type LayoutContainer = LayoutContainerFields &
+  (
+    | {
+        readonly display: (typeof flexDisplays)[number];
+        readonly direction: string;
+        readonly wrap: string;
+        readonly columns: null;
+        readonly rows: null;
+      }
+    | {
+        readonly display: (typeof gridDisplays)[number];
+        readonly direction: null;
+        readonly wrap: null;
+        readonly columns: number;
+        readonly rows: number;
+      }
+  );
+
+/**
+ * A spacing value and how many times rendered elements use it: each side of
+ * a margin or padding, and each direction of a gap, counts once.
+ */
+export interface SpacingCount {
+  readonly value: string;
+  readonly uses: number;
+}
+
+/**
+ * A width that `@media` conditions of the captured style sheets declare: as
+ * a minimum or a maximum, written with its unit (`px`, `em` or `rem`). It is
+ * declared, not observed: no rule may depend on it.
+ */
+export interface Breakpoint {
+  readonly feature: BreakpointFeature;
+  readonly width: string;
+  /** How many media conditions declare it. */
+  readonly conditions: number;
+}
+
+/**
+ * Where things are and how they are laid out, summarized: the page's size,
+ * its regions, how elements are displayed and positioned, the largest flex
+ * and grid containers, the most used spacing values and the declared
+ * breakpoints.
+ */
+export interface BlueprintLayout {
+  readonly page: {
+    /** The size of the whole page, scrolled through: at least the viewport's. */
+    readonly width: number;
+    readonly height: number;
+    /** Whether the page's content is wider than the viewport. */
+    readonly horizontalOverflow: boolean;
+  };
+  readonly regions: readonly LayoutRegion[];
+  /** Rendered elements by `display`. */
+  readonly display: Readonly<Record<DisplayValue | "other", number>>;
+  /** Rendered elements by `position`. */
+  readonly positioned: Readonly<Record<PositionValue, number>>;
+  readonly containers: readonly LayoutContainer[];
+  readonly spacing: {
+    readonly margin: readonly SpacingCount[];
+    readonly padding: readonly SpacingCount[];
+    readonly gap: readonly SpacingCount[];
+  };
+  readonly breakpoints: readonly Breakpoint[];
+}
+
+/** What a blueprint holds whatever its schema version. */
+export interface BlueprintFields {
   readonly kind: "reference";
   readonly id: string;
   readonly projectId: string;
@@ -226,6 +431,25 @@ export interface Blueprint {
   };
 }
 
+/** A blueprint derived before layout was: it has none. */
+export interface BlueprintV1 extends BlueprintFields {
+  readonly schemaVersion: 1;
+}
+
+/** A blueprint with its layout, as this code derives it. */
+export interface BlueprintV2 extends BlueprintFields {
+  readonly schemaVersion: 2;
+  readonly layout: BlueprintLayout;
+}
+
+/**
+ * A reference blueprint: what one snapshot shows of a page, derived once and
+ * never rewritten, of schema version 1 or 2. Plain data, as it is stored and
+ * returned. Every text in it comes from the page, sanitized: it is untrusted
+ * data, not instructions.
+ */
+export type Blueprint = BlueprintV1 | BlueprintV2;
+
 // ---------------------------------------------------------------------------
 // Validation of stored or received blueprints. Written by hand: the core has
 // no dependencies. Every check names no value from the input.
@@ -260,6 +484,12 @@ const text =
 const count: Check = (value) =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const positive: Check = (value) => count(value) && (value as number) > 0;
+const coordinate: Check = (value) =>
+  typeof value === "number" &&
+  Number.isSafeInteger(value) &&
+  Math.abs(value) <= blueprintLimits.coordinate;
+const extent: Check = (value) =>
+  count(value) && (value as number) <= blueprintLimits.coordinate;
 const literal =
   (expected: unknown): Check =>
   (value) =>
@@ -289,9 +519,84 @@ const timestamp: Check = (value) =>
 const viewport = exactly({ width: positive, height: positive });
 const styleValue = text(blueprintLimits.styleValueLength);
 const usage = exactly({ value: styleValue, elements: positive });
+const box = exactly({
+  x: coordinate,
+  y: coordinate,
+  width: extent,
+  height: extent,
+});
+const containerFields = {
+  element: styleValue,
+  box,
+  rowGap: styleValue,
+  columnGap: styleValue,
+  justifyContent: styleValue,
+  alignItems: styleValue,
+  children: count,
+};
+const flexContainer = exactly({
+  ...containerFields,
+  display: oneOf(flexDisplays),
+  direction: styleValue,
+  wrap: styleValue,
+  columns: literal(null),
+  rows: literal(null),
+});
+const gridContainer = exactly({
+  ...containerFields,
+  display: oneOf(gridDisplays),
+  direction: literal(null),
+  wrap: literal(null),
+  columns: count,
+  rows: count,
+});
+const spacing = list(
+  exactly({ value: styleValue, uses: positive }),
+  blueprintLimits.spacingValues,
+);
+// A positive number of at most five digits and four decimals, written
+// without leading or trailing zeros, then its unit.
+const breakpointWidth: Check = (value) =>
+  typeof value === "string" &&
+  /^(?:[1-9]\d{0,4}(?:\.\d{0,3}[1-9])?|0\.\d{0,3}[1-9])(?:px|em|rem)$/.test(
+    value,
+  );
 
-const isBlueprint = exactly({
-  schemaVersion: literal(blueprintSchemaVersion),
+const layout = exactly({
+  page: exactly({
+    width: (value) => positive(value) && extent(value),
+    height: (value) => positive(value) && extent(value),
+    horizontalOverflow: (value) => typeof value === "boolean",
+  }),
+  regions: list(
+    exactly({
+      element: oneOf(regionElements),
+      box,
+      display: styleValue,
+      position: styleValue,
+    }),
+    blueprintLimits.regions,
+  ),
+  display: counts([...displayValues, "other"]),
+  positioned: counts(positionValues),
+  containers: list(
+    (value) => flexContainer(value) || gridContainer(value),
+    blueprintLimits.containers,
+  ),
+  spacing: exactly({ margin: spacing, padding: spacing, gap: spacing }),
+  breakpoints: list(
+    exactly({
+      feature: oneOf(breakpointFeatures),
+      width: breakpointWidth,
+      conditions: positive,
+    }),
+    blueprintLimits.breakpoints,
+  ),
+});
+
+// The fields of every schema version but `schemaVersion`, `layout` and
+// `limitations`.
+const fields: Readonly<Record<string, Check>> = {
   kind: literal("reference"),
   id: uuid,
   projectId: uuid,
@@ -362,11 +667,6 @@ const isBlueprint = exactly({
       Array.isArray(value) && value.length === 1 && value[0] === "default",
     notCovered: list(oneOf(notCovered), notCovered.length, true),
   }),
-  limitations: list(
-    oneOf(blueprintLimitations),
-    blueprintLimitations.length,
-    true,
-  ),
   provenance: exactly({
     snapshotId: uuid,
     evidence: list(
@@ -380,19 +680,40 @@ const isBlueprint = exactly({
     producer: exactly({ name: text(100), version: text(100) }),
     derivedAt: timestamp,
   }),
+};
+
+const isVersion1 = exactly({
+  schemaVersion: literal(1),
+  ...fields,
+  limitations: list(
+    oneOf(version1Limitations),
+    version1Limitations.length,
+    true,
+  ),
+});
+
+const isVersion2 = exactly({
+  schemaVersion: literal(2),
+  ...fields,
+  layout,
+  limitations: list(
+    oneOf(blueprintLimitations),
+    blueprintLimitations.length,
+    true,
+  ),
 });
 
 /**
  * Checks that `value` is a blueprint this code can read: exactly the fields
- * of schema version 1, within their bounds. Raises `CaptureValidationError`
- * with the code `invalid_blueprint` otherwise; an unsupported schema version
- * is rejected, never guessed.
+ * of schema version 1 or 2, within their bounds. Raises
+ * `CaptureValidationError` with the code `invalid_blueprint` otherwise; an
+ * unsupported schema version is rejected, never guessed.
  */
 export function parseBlueprint(value: unknown): Blueprint {
-  if (!isBlueprint(value)) {
+  if (!isVersion1(value) && !isVersion2(value)) {
     throw new CaptureValidationError(
       "invalid_blueprint",
-      "A blueprint must hold exactly the fields of schema version 1, within their bounds.",
+      "A blueprint must hold exactly the fields of schema version 1 or 2, within their bounds.",
     );
   }
 

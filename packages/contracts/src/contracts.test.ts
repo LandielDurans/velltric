@@ -256,7 +256,12 @@ describe("session contract", () => {
     url: "https://a.example/app",
     status: 200,
     redirected: false,
-    blockedRequests: 0,
+    blockedRequests: 2,
+    blockedOrigins: [
+      "https://fonts.example",
+      "http://127.0.0.1:8080",
+      "https://[redacted].tracker.example",
+    ],
   };
 
   it("accepts the documented shapes", () => {
@@ -290,6 +295,42 @@ describe("session contract", () => {
       { ...navigation, blockedRequests: -1 },
     ],
     ["a fractional status", navigationBody, { ...navigation, status: 200.5 }],
+    [
+      "a blocked origin with a path",
+      navigationBody,
+      { ...navigation, blockedOrigins: ["https://a.example/p"] },
+    ],
+    [
+      "a blocked origin with a query",
+      navigationBody,
+      { ...navigation, blockedOrigins: ["https://a.example?token=x"] },
+    ],
+    [
+      "a blocked origin of another scheme",
+      navigationBody,
+      { ...navigation, blockedOrigins: ["data:text/html,x"] },
+    ],
+    [
+      "more than ten blocked origins",
+      navigationBody,
+      {
+        ...navigation,
+        blockedOrigins: Array.from(
+          { length: 11 },
+          (_, index) => `https://a${String(index)}.example`,
+        ),
+      },
+    ],
+    [
+      "navigation without blocked origins",
+      navigationBody,
+      {
+        url: navigation.url,
+        status: navigation.status,
+        redirected: navigation.redirected,
+        blockedRequests: navigation.blockedRequests,
+      },
+    ],
   ])("rejects %s", (_description, schema, value) => {
     expect(schema.safeParse(value).success).toBe(false);
   });
@@ -460,11 +501,100 @@ describe("blueprint contract", () => {
       derivedAt: "2026-11-30T12:00:01.000Z",
     },
   };
+  const box = { x: 0, y: -40, width: 1280, height: 60 };
+  const flex = {
+    element: "header",
+    box,
+    display: "flex",
+    direction: "row",
+    wrap: "nowrap",
+    columns: null,
+    rows: null,
+    rowGap: "normal",
+    columnGap: "16px",
+    justifyContent: "space-between",
+    alignItems: "center",
+    children: 2,
+  };
+  const grid = {
+    ...flex,
+    element: "section",
+    display: "grid",
+    direction: null,
+    wrap: null,
+    columns: 4,
+    rows: 2,
+  };
+  const layout = {
+    page: { width: 1280, height: 2400, horizontalOverflow: false },
+    regions: [
+      { element: "header", box, display: "flex", position: "sticky" },
+      { element: "h1", box, display: "block", position: "static" },
+    ],
+    display: {
+      ...zero([
+        "inline",
+        "inline-block",
+        "inline-flex",
+        "grid",
+        "inline-grid",
+        "table",
+        "other",
+      ]),
+      block: 10,
+      flex: 1,
+    },
+    positioned: { ...zero(["relative", "absolute", "fixed"]), sticky: 1 },
+    containers: [grid, flex],
+    spacing: {
+      margin: [{ value: "24px", uses: 2 }],
+      padding: [{ value: "16px", uses: 4 }],
+      gap: [{ value: "16px", uses: 1 }],
+    },
+    breakpoints: [
+      { feature: "max-width", width: "47.99em", conditions: 1 },
+      { feature: "min-width", width: "768px", conditions: 2 },
+    ],
+  };
+  const version2 = {
+    ...blueprint,
+    schemaVersion: 2,
+    layout,
+    limitations: ["links_truncated", "layout_truncated"],
+  };
+  const laidOut = (change: Record<string, unknown>) => ({
+    ...version2,
+    layout: { ...layout, ...change },
+  });
 
   it("accepts the documented shapes", () => {
     expect(blueprintBody.safeParse(blueprint).success).toBe(true);
+    expect(blueprintBody.safeParse(version2).success).toBe(true);
+    expect(blueprintBody.parse(version2)).toStrictEqual(version2);
+    expect(
+      blueprintBody.safeParse(
+        laidOut({
+          page: { width: 1, height: 100_000_000, horizontalOverflow: true },
+          regions: Array.from({ length: 30 }, () => layout.regions[0]),
+          containers: Array.from({ length: 20 }, () => flex),
+          breakpoints: [
+            { feature: "min-width", width: "0.0001px", conditions: 1 },
+            { feature: "max-width", width: "99999.9999rem", conditions: 1 },
+          ],
+        }),
+      ).success,
+    ).toBe(true);
     expect(blueprintQuery.safeParse({}).success).toBe(true);
     expect(blueprintQuery.safeParse({ snapshotId: "s" }).success).toBe(true);
+    expect(blueprintQuery.safeParse({ viewport: "tablet" }).success).toBe(true);
+    expect(blueprintQuery.safeParse({ viewport: "1440x900" }).success).toBe(
+      true,
+    );
+    // The service decides which viewports exist; the query only bounds them.
+    expect(blueprintQuery.safeParse({ viewport: "watch" }).success).toBe(true);
+    expect(blueprintQuery.safeParse({ viewport: "x".repeat(21) }).success).toBe(
+      false,
+    );
   });
 
   it("adds the blueprint identifier, or null, to a capture", () => {
@@ -491,9 +621,123 @@ describe("blueprint contract", () => {
     ).toBe(false);
   });
 
-  it.each([
-    ["a newer schema version", { ...blueprint, schemaVersion: 2 }],
+  it.each<[string, unknown]>([
+    ["a newer schema version", { ...version2, schemaVersion: 3 }],
+    ["version 2 without a layout", { ...blueprint, schemaVersion: 2 }],
+    ["version 1 with a layout", { ...version2, schemaVersion: 1 }],
+    [
+      "version 1 with a truncated layout",
+      { ...blueprint, limitations: ["layout_truncated"] },
+    ],
     ["an extra field", { ...blueprint, extra: true }],
+    ["an extra layout field", laidOut({ grid: [] })],
+    ["a page of no width", laidOut({ page: { ...layout.page, width: 0 } })],
+    [
+      "a page beyond the coordinate bound",
+      laidOut({ page: { ...layout.page, height: 100_000_001 } }),
+    ],
+    [
+      "a region that is not a landmark",
+      laidOut({
+        regions: [{ ...layout.regions[0], element: "article" }],
+      }),
+    ],
+    [
+      "more than 30 regions",
+      laidOut({
+        regions: Array.from({ length: 31 }, () => layout.regions[0]),
+      }),
+    ],
+    [
+      "a fractional coordinate",
+      laidOut({
+        regions: [{ ...layout.regions[0], box: { ...box, x: 0.5 } }],
+      }),
+    ],
+    [
+      "a coordinate beyond the bound",
+      laidOut({
+        regions: [{ ...layout.regions[0], box: { ...box, y: -100_000_001 } }],
+      }),
+    ],
+    [
+      "a negative size",
+      laidOut({
+        regions: [{ ...layout.regions[0], box: { ...box, width: -1 } }],
+      }),
+    ],
+    [
+      "an unknown display count",
+      laidOut({ display: { ...layout.display, contents: 1 } }),
+    ],
+    [
+      "a missing position count",
+      laidOut({ positioned: { relative: 0, absolute: 0, fixed: 0 } }),
+    ],
+    [
+      "a container that is neither flex nor grid",
+      laidOut({ containers: [{ ...flex, display: "block" }] }),
+    ],
+    [
+      "a flex container with grid tracks",
+      laidOut({ containers: [{ ...flex, columns: 2 }] }),
+    ],
+    [
+      "a grid container with a flex direction",
+      laidOut({ containers: [{ ...grid, direction: "row" }] }),
+    ],
+    [
+      "more than 20 containers",
+      laidOut({ containers: Array.from({ length: 21 }, () => grid) }),
+    ],
+    [
+      "more than 12 spacing values",
+      laidOut({
+        spacing: {
+          ...layout.spacing,
+          gap: Array.from({ length: 13 }, (_, index) => ({
+            value: `${String(index + 1)}px`,
+            uses: 1,
+          })),
+        },
+      }),
+    ],
+    [
+      "a spacing value never used",
+      laidOut({
+        spacing: { ...layout.spacing, margin: [{ value: "8px", uses: 0 }] },
+      }),
+    ],
+    [
+      "a breakpoint of another feature",
+      laidOut({
+        breakpoints: [{ feature: "min-height", width: "600px", conditions: 1 }],
+      }),
+    ],
+    ...[
+      "0px",
+      "0768px",
+      "768.10px",
+      "768.12345px",
+      "100000px",
+      "768",
+      "50vw",
+    ].map((width): [string, unknown] => [
+      `the breakpoint width ${width}`,
+      laidOut({
+        breakpoints: [{ feature: "min-width", width, conditions: 1 }],
+      }),
+    ]),
+    [
+      "more than 20 breakpoints",
+      laidOut({
+        breakpoints: Array.from({ length: 21 }, (_, index) => ({
+          feature: "min-width",
+          width: `${String(index + 1)}px`,
+          conditions: 1,
+        })),
+      }),
+    ],
     [
       "a heading level of 7",
       {
@@ -537,7 +781,8 @@ describe("job contract", () => {
     projectId: "p",
     sessionId: "s",
     kind: "scan",
-    profile: "basic",
+    profile: "custom",
+    viewports: ["mobile", "1440x900"],
     state: "partial",
     stage: "capturing",
     targetUrl: "https://a.example/app",
@@ -545,15 +790,22 @@ describe("job contract", () => {
     startedAt: "2026-11-30T12:00:01.000Z",
     finishedAt: "2026-11-30T12:00:09.000Z",
     result: {
-      url: "https://a.example/app",
-      status: 200,
-      blockedRequests: 0,
-      snapshotId: "sn",
-      blueprintId: null,
+      captures: [
+        {
+          viewport: "mobile",
+          url: "https://a.example/app",
+          status: 200,
+          blockedRequests: 0,
+          blockedOrigins: [],
+          snapshotId: "sn",
+          blueprintId: null,
+        },
+      ],
     },
     error: null,
-    limitations: ["blueprint_not_derived"],
+    limitations: ["blueprint_not_derived", "viewport_failed"],
   };
+  const capture = job.result.captures[0];
 
   it("accepts the documented shapes", () => {
     expect(jobBody.safeParse(job).success).toBe(true);
@@ -581,18 +833,104 @@ describe("job contract", () => {
         profile: "deep",
       }).success,
     ).toBe(true);
+    expect(
+      scanRequest.safeParse({
+        projectId: "p",
+        sessionId: "s",
+        url: "u",
+        viewports: ["desktop", "1440x900"],
+      }).success,
+    ).toBe(true);
+    expect(
+      jobBody.safeParse({
+        ...job,
+        profile: "deep",
+        viewports: ["mobile", "tablet", "desktop"],
+        result: {
+          captures: [capture, { ...capture, viewport: "desktop" }],
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      jobBody.safeParse({
+        ...job,
+        result: { captures: [{ ...capture, viewport: "3840x2160" }] },
+      }).success,
+    ).toBe(true);
   });
 
   it.each([
     ["an unknown state", jobBody, { ...job, state: "planning" }],
     ["an unknown stage", jobBody, { ...job, stage: "finalizing" }],
     ["an unknown error", jobBody, { ...job, error: "oops" }],
-    ["another profile", jobBody, { ...job, profile: "deep" }],
+    ["the retired profile", jobBody, { ...job, profile: "basic" }],
+    ["no viewports", jobBody, { ...job, viewports: [] }],
+    [
+      "more than three viewports",
+      jobBody,
+      { ...job, viewports: ["mobile", "tablet", "desktop", "1440x900"] },
+    ],
+    ["a size with a capital X", jobBody, { ...job, viewports: ["1440X900"] }],
+    [
+      "a size with a leading zero",
+      jobBody,
+      { ...job, viewports: ["0390x844"] },
+    ],
     ["page content", jobBody, { ...job, content: "<p>" }],
     [
       "a result with page content",
       jobBody,
       { ...job, result: { ...job.result, html: "<p>" } },
+    ],
+    [
+      "a capture with page content",
+      jobBody,
+      { ...job, result: { captures: [{ ...capture, html: "<p>" }] } },
+    ],
+    [
+      "a result without captures",
+      jobBody,
+      { ...job, result: { captures: [] } },
+    ],
+    [
+      "more captures than viewports",
+      jobBody,
+      { ...job, result: { captures: [capture, capture, capture, capture] } },
+    ],
+    [
+      "a capture at an unknown viewport",
+      jobBody,
+      { ...job, result: { captures: [{ ...capture, viewport: "watch" }] } },
+    ],
+    [
+      "a single capture's fields without captures",
+      jobBody,
+      { ...job, result: { ...capture } },
+    ],
+    [
+      "a limitation that makes nothing partial",
+      jobBody,
+      { ...job, limitations: ["frames_not_captured"] },
+    ],
+    [
+      "a scan at a viewport longer than any",
+      scanRequest,
+      { projectId: "p", sessionId: "s", url: "u", viewports: ["x".repeat(21)] },
+    ],
+    [
+      "a scan at more than ten viewports",
+      scanRequest,
+      {
+        projectId: "p",
+        sessionId: "s",
+        url: "u",
+        viewports: Array.from({ length: 11 }, () => "mobile"),
+      },
+    ],
+    [
+      "a scan with viewports that are not text",
+      scanRequest,
+      { projectId: "p", sessionId: "s", url: "u", viewports: [390] },
     ],
     ["a scan without a session", scanRequest, { projectId: "p", url: "u" }],
     [
@@ -620,11 +958,16 @@ describe("service status contract", () => {
     status: "ok",
     instanceId: "i",
     version: "1.0.0",
-    schemaVersion: 6,
+    schemaVersion: 7,
     capabilities: {
-      scanProfiles: ["basic"],
+      scanProfiles: ["quick", "deep", "custom"],
+      profileViewports: {
+        quick: ["desktop"],
+        deep: ["mobile", "tablet", "desktop"],
+      },
       evidenceKinds: ["screenshot", "dom", "css"],
-      blueprintSchemaVersions: [1],
+      blueprintSchemaVersions: [1, 2],
+      viewports: ["mobile", "tablet", "desktop"],
       events: false,
     },
     limits: {
@@ -633,6 +976,13 @@ describe("service status contract", () => {
       runningJobs: 2,
       waitingJobs: 20,
       jobSeconds: 120,
+      viewportsPerScan: 3,
+      customViewport: {
+        minWidth: 320,
+        maxWidth: 3840,
+        minHeight: 320,
+        maxHeight: 2160,
+      },
       screenshotBytes: 1,
       domBytes: 1,
       cssBytes: 1,
@@ -657,6 +1007,26 @@ describe("service status contract", () => {
     [
       "a zero limit",
       { ...status, limits: { ...status.limits, runningJobs: 0 } },
+    ],
+    [
+      "a profile's viewport given by size",
+      {
+        ...status,
+        capabilities: {
+          ...status.capabilities,
+          profileViewports: { quick: ["1440x900"], deep: [] },
+        },
+      },
+    ],
+    [
+      "custom bounds without a maximum",
+      {
+        ...status,
+        limits: {
+          ...status.limits,
+          customViewport: { minWidth: 320, minHeight: 320, maxHeight: 2160 },
+        },
+      },
     ],
     [
       "an unknown evidence kind",

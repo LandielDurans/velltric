@@ -19,14 +19,24 @@ export {
   recordedStatus,
   type ScanProfile,
   scanProfiles,
+  type ScanCapture,
+  type ScanLimitation,
   type ScanResult,
   transition,
   unfinishedJobStates,
 } from "./domain/job.js";
 export {
+  maximumScanViewports,
+  planScan,
+  profileViewports,
+  type ScanPlan,
+  type ScanPlanProblem,
+} from "./domain/scan-plan.js";
+export {
   JobFinishedError,
   JobNotFoundError,
   JobQueueFullError,
+  InvalidScanPlanError,
   UnsupportedProfileError,
 } from "./application/job-errors.js";
 export type { JobIdSource } from "./application/job-id-source.js";

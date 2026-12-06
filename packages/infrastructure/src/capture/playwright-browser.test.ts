@@ -81,6 +81,14 @@ const longSocket = (origin: string) => `<!doctype html><title>t</title>
 const popup = `<!doctype html><title>t</title>
 <script>window.open("/app/popup-content");</script>`;
 
+/**
+ * A page whose first refused requests all share one origin, then one of
+ * another origin: duplicates must not crowd it out of the list.
+ */
+const crowded = `<!doctype html><title>t</title>
+${Array.from({ length: 15 }, (_, index) => `<img src="http://other.invalid/p${String(index)}.png">`).join("\n")}
+<img src="/outside.png">`;
+
 const popupContent = `<!doctype html><title>t</title>
 <script>setTimeout(() => fetch("/app/popup-alive").catch(() => {}), 300);</script>`;
 
@@ -143,6 +151,7 @@ async function site(other = "http://127.0.0.1:9"): Promise<{
       "/app/shared": sharedWorker,
       "/app/long-socket": longSocket(origin),
       "/app/popup-content": popupContent,
+      "/app/crowded": crowded,
     };
     response.writeHead(200, { "content-type": "text/html" });
     response.end(pages[path] ?? "ok");
@@ -282,8 +291,44 @@ describe("PlaywrightBrowser behind its network guard", () => {
       redirected: false,
     });
     expect(result.blockedRequests).toBeGreaterThanOrEqual(3);
+    // The origins refused, never their paths. The two images are refused
+    // before "load": the other host, and the page's own origin for
+    // /outside.png. The script's fetch may come after it.
+    expect(result.blockedOrigins).toEqual(
+      expect.arrayContaining(["http://other.invalid", target.origin]),
+    );
+    for (const origin of result.blockedOrigins) {
+      expect([
+        "http://other.invalid",
+        target.origin,
+        "http://169.254.169.254",
+      ]).toContain(origin);
+    }
     expect(target.hits).toContain("/app/inside.png");
     expect(target.hits).not.toContain("/outside.png");
+  }, 60_000);
+
+  it("lists each refused origin once, for the current navigation only", async () => {
+    const target = await site();
+    const { manager, project, grant } = setup();
+    await grant(target.origin, "/app");
+    const session: SessionView = await manager.open(project.id);
+
+    const crowdedPage = await manager.navigate(
+      session.id,
+      `${target.origin}/app/crowded`,
+    );
+    const quiet = await manager.navigate(
+      session.id,
+      `${target.origin}/app/quiet`,
+    );
+
+    expect(crowdedPage.blockedRequests).toBeGreaterThanOrEqual(16);
+    expect([...crowdedPage.blockedOrigins].sort()).toStrictEqual(
+      ["http://other.invalid", target.origin].sort(),
+    );
+    // A page that requests nothing outside the scope lists nothing.
+    expect(quiet.blockedOrigins).toStrictEqual([]);
   }, 60_000);
 
   it.each([

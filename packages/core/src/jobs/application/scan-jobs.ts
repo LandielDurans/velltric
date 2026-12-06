@@ -1,15 +1,18 @@
 import {
   BrowserUnavailableError,
-  type CaptureResult,
   CaptureNotInScopeError,
   CaptureTimeoutError,
   type Clock,
   NavigationBlockedError,
   NavigationFailedError,
-  type NavigationResult,
   type SessionId,
   SessionNotFoundError,
   type SessionView,
+  type ScanSteps,
+  UnsupportedViewportError,
+  type Viewport,
+  viewportLabel,
+  type ViewportScan,
 } from "../../capture/index.js";
 import {
   checkScope,
@@ -26,14 +29,16 @@ import {
   maximumJobUrlLength,
   partialScanLimitations,
   recordedStatus,
-  type ScanProfile,
-  scanProfiles,
+  type ScanCapture,
+  type ScanLimitation,
   transition,
 } from "../domain/job.js";
+import { planScan } from "../domain/scan-plan.js";
 import type { JobId } from "../domain/job-id.js";
 import {
   JobFinishedError,
   JobNotFoundError,
+  InvalidScanPlanError,
   JobQueueFullError,
   UnsupportedProfileError,
 } from "./job-errors.js";
@@ -47,7 +52,7 @@ export const jobLimits = {
   running: 2,
   /** Jobs waiting at once, in total. */
   queued: 20,
-  /** Longest a job may run, in milliseconds. */
+  /** Longest a job may run, in milliseconds, for each viewport it scans. */
   duration: 120_000,
   /** Jobs listed at once. */
   listed: 100,
@@ -57,17 +62,16 @@ export const jobLimits = {
 export interface ScanSessions {
   list(projectId: ProjectId): readonly SessionView[];
   /**
-   * Navigates, then captures when `proceed` agrees, in one turn of the
-   * session's call queue: no other call on the session runs between them.
+   * Observes the URL at each viewport, navigating then capturing as `steps`
+   * decide, in one turn of the session's call queue: no other call on the
+   * session runs between the steps.
    */
   scan(
     sessionId: SessionId,
     url: string,
-    proceed: (navigation: NavigationResult) => boolean,
-  ): Promise<{
-    readonly navigation: NavigationResult;
-    readonly capture: CaptureResult | undefined;
-  }>;
+    viewports: readonly Viewport[],
+    steps: ScanSteps,
+  ): Promise<readonly ViewportScan[]>;
 }
 
 /**
@@ -93,6 +97,8 @@ interface Entry {
   job: Job;
   /** The URL asked for, in full; it lives in memory only. */
   readonly url: string;
+  /** The viewports to scan, in order, as `job.viewports` writes them. */
+  readonly viewports: readonly Viewport[];
   deadline: { cancel(): void } | undefined;
 }
 
@@ -115,8 +121,9 @@ function errorCodeOf(error: unknown): JobErrorCode {
  * - A scan navigates its session to the URL, then captures the page, in the
  *   session's call queue. At most `jobLimits.running` jobs run at once, at
  *   most one per session; at most `jobLimits.queued` wait.
- * - Submission checks the profile, the project, the session and the scope
- *   before anything is queued.
+ * - Submission plans the scan from its profile and viewports (see
+ *   `planScan`), then checks the project, the session and the scope, before
+ *   anything is queued.
  * - Cancelling a queued job cancels it at once; a running job stops before
  *   its next step, and a capture never starts after cancellation was asked.
  * - A job running longer than `jobLimits.duration` fails with `job_timeout`;
@@ -148,11 +155,20 @@ export class ScanJobs {
     readonly projectId: ProjectId;
     readonly sessionId: SessionId;
     readonly url: string;
+    /** `quick` when absent, or `custom` when viewports are given. */
     readonly profile?: string;
+    /** Only with `custom`: names or `WIDTHxHEIGHT` sizes, 1 to 3. */
+    readonly viewports?: readonly string[];
   }): Promise<Job> {
-    const profile = input.profile ?? "basic";
-    if (!(scanProfiles as readonly string[]).includes(profile)) {
+    const plan = planScan(input.profile, input.viewports);
+    if (plan === "unsupported_profile") {
       throw new UnsupportedProfileError();
+    }
+    if (plan === "invalid_scan_plan") {
+      throw new InvalidScanPlanError();
+    }
+    if (plan === "unsupported_viewport") {
+      throw new UnsupportedViewportError();
     }
     if (this.#ports.projectStore.findById(input.projectId) === undefined) {
       throw new ProjectNotFoundError(input.projectId);
@@ -190,7 +206,8 @@ export class ScanJobs {
       projectId: input.projectId,
       sessionId: input.sessionId,
       kind: "scan",
-      profile: profile as ScanProfile,
+      profile: plan.profile,
+      viewports: plan.labels,
       state: "queued",
       stage: null,
       targetUrl,
@@ -203,7 +220,12 @@ export class ScanJobs {
     };
     this.#ports.jobStore.add(job);
     this.#notify(job);
-    const entry: Entry = { job, url: input.url, deadline: undefined };
+    const entry: Entry = {
+      job,
+      url: input.url,
+      viewports: plan.viewports,
+      deadline: undefined,
+    };
     if (this.#stopped) {
       // Submitted while the daemon stops: it will never run.
       this.#finish(entry, "interrupted", {});
@@ -337,66 +359,133 @@ export class ScanJobs {
           startedAt: this.#now(),
         }),
       );
-      entry.deadline = this.#ports.timer.start(jobLimits.duration, () => {
-        if (!isFinished(entry.job.state)) {
-          this.#finish(entry, "failed", { error: "job_timeout" });
-        }
-      });
+      entry.deadline = this.#ports.timer.start(
+        jobLimits.duration * entry.viewports.length,
+        () => {
+          if (!isFinished(entry.job.state)) {
+            this.#finish(entry, "failed", { error: "job_timeout" });
+          }
+        },
+      );
 
-      // Both steps run in one turn of the session's queue; between them,
-      // a cancellation or a deadline that came during the navigation stops
-      // the job before anything is captured.
-      // Set inside the callback, which the compiler does not follow.
-      const stopped = { tooLong: false };
-      const { navigation, capture } = await this.#ports.sessions.scan(
+      // Every viewport runs in one turn of the session's queue. Before each
+      // one, and between its navigation and its capture, a cancellation or
+      // a deadline that came meanwhile stops the job.
+      // Viewports by label, whatever object the sessions hand back.
+      const tooLong = new Set<string>();
+      const scanned = await this.#ports.sessions.scan(
         entry.job.sessionId,
         entry.url,
-        (loaded) => {
-          if (entry.job.state !== "running") {
-            return false;
-          }
-          stopped.tooLong = loaded.url.length > maximumJobUrlLength;
-          if (stopped.tooLong) {
-            return false;
-          }
-          this.#record(entry, { ...entry.job, stage: "capturing" });
-          return true;
+        entry.viewports,
+        {
+          beforeViewport: () => {
+            if (entry.job.state !== "running") {
+              return false;
+            }
+            if (entry.job.stage !== "navigating") {
+              this.#record(entry, { ...entry.job, stage: "navigating" });
+            }
+            return true;
+          },
+          afterNavigation: (viewport, loaded) => {
+            if (entry.job.state !== "running") {
+              return false;
+            }
+            if (loaded.url.length > maximumJobUrlLength) {
+              tooLong.add(viewportLabel(viewport));
+              return false;
+            }
+            this.#record(entry, { ...entry.job, stage: "capturing" });
+            return true;
+          },
         },
       );
       if (isFinished(entry.job.state)) {
         return;
       }
-      if (entry.job.state === "cancelling" && capture === undefined) {
-        this.#finish(entry, "cancelled", {});
-        return;
-      }
-      if (capture === undefined) {
-        this.#finish(entry, "failed", {
-          error: stopped.tooLong ? "url_too_long" : "job_failed",
-        });
-        return;
-      }
-
-      // Cancellation asked during the capture comes too late: the capture
-      // is stored, and the job ends with its outcome.
-      const limitations = capture.snapshot.limitations.filter((limitation) =>
-        partialScanLimitations.includes(limitation),
-      );
-      this.#finish(entry, limitations.length === 0 ? "completed" : "partial", {
-        result: {
-          url: navigation.url,
-          status: recordedStatus(navigation.status),
-          blockedRequests: navigation.blockedRequests,
-          snapshotId: capture.snapshot.id.value,
-          blueprintId: capture.blueprint?.id ?? null,
-        },
-        limitations,
-      });
+      this.#conclude(entry, scanned, tooLong);
     } catch (error) {
       if (!isFinished(entry.job.state)) {
         this.#finish(entry, "failed", { error: errorCodeOf(error) });
       }
     }
+  }
+
+  /**
+   * Ends a job from what its viewports did: `completed` when every one was
+   * captured whole; `partial` when one was captured and another failed, was
+   * left by a cancellation or lacks evidence or a blueprint; `cancelled` or
+   * `failed` when none was captured. A cancellation asked during the last
+   * capture comes too late: the job ends with the capture's outcome.
+   */
+  #conclude(
+    entry: Entry,
+    scanned: readonly ViewportScan[],
+    tooLong: ReadonlySet<string>,
+  ): void {
+    const captures: ScanCapture[] = [];
+    const limitations = new Set<ScanLimitation>();
+    let firstError: JobErrorCode | undefined;
+    // Viewports that never ran: stopped by a cancellation, or after the
+    // session or browser was lost.
+    const notRun = entry.viewports.length - scanned.length;
+    let failed = entry.job.state === "cancelling" ? 0 : notRun;
+    let cancelled = entry.job.state === "cancelling" ? notRun : 0;
+
+    for (const viewport of scanned) {
+      if ("error" in viewport) {
+        failed += 1;
+        firstError ??= errorCodeOf(viewport.error);
+        continue;
+      }
+      const { navigation, capture } = viewport;
+      if (capture === undefined) {
+        if (tooLong.has(viewportLabel(viewport.viewport))) {
+          failed += 1;
+          firstError ??= "url_too_long";
+        } else {
+          cancelled += 1;
+        }
+        continue;
+      }
+      captures.push({
+        viewport: viewportLabel(viewport.viewport),
+        url: navigation.url,
+        status: recordedStatus(navigation.status),
+        blockedRequests: navigation.blockedRequests,
+        blockedOrigins: navigation.blockedOrigins,
+        snapshotId: capture.snapshot.id.value,
+        blueprintId: capture.blueprint?.id ?? null,
+      });
+      for (const limitation of capture.snapshot.limitations) {
+        if (
+          (partialScanLimitations as readonly string[]).includes(limitation)
+        ) {
+          limitations.add(limitation as ScanLimitation);
+        }
+      }
+    }
+
+    if (captures.length === 0) {
+      if (entry.job.state === "cancelling") {
+        this.#finish(entry, "cancelled", {});
+      } else {
+        this.#finish(entry, "failed", { error: firstError ?? "job_failed" });
+      }
+      return;
+    }
+    if (failed > 0) {
+      limitations.add("viewport_failed");
+    }
+    if (cancelled > 0) {
+      limitations.add("viewport_cancelled");
+    }
+    this.#finish(entry, limitations.size === 0 ? "completed" : "partial", {
+      result: { captures },
+      limitations: partialScanLimitations.filter((limitation) =>
+        limitations.has(limitation),
+      ),
+    });
   }
 
   #finish(
