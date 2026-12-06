@@ -59,7 +59,7 @@ The Foundation observes one page of an application you are authorized to observe
 What the Foundation does not do:
 
 - It observes one page in the state it loads in, at the desktop size (`scan --profile quick`, the default), at the mobile, tablet and desktop sizes (`--profile deep`), or at up to three sizes you choose (`--viewports mobile,1440x900`), with a blueprint for each: only the size is emulated, not the device; no other states, no interaction, no login.
-- It derives a basic blueprint, with the page's layout (regions, containers, spacing and declared breakpoints), whatever the profile. A complete Quick Scan, components, a design system, accessibility and behavior come in later increments.
+- It derives a basic blueprint, with the page's layout (regions, containers, spacing and declared breakpoints) and design tokens (colors by role, text styles, a spacing scale, radii, borders, shadows and the custom properties declared on the root), whatever the profile. A complete Quick Scan, components, a design system, accessibility and behavior come in later increments.
 - It notifies only of job changes, through an event stream that `velltric scan --wait` follows; nothing else is pushed.
 - It deletes nothing on its own: you delete a project or a snapshot with `velltric project delete` or `velltric snapshot delete`, which ask you to confirm, and `velltric status` shows how much is stored. No agent can delete.
 - Secret redaction in captured text is a heuristic, and the screenshot is not altered.
