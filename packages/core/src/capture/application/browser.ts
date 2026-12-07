@@ -72,6 +72,12 @@ export interface RawCapture {
   readonly styleSheets: readonly {
     readonly sourceUrl: string;
     readonly text: string;
+    /**
+     * The media the sheet applies to, as its owner's `media` attribute
+     * writes it, or `not all` when the sheet is disabled; absent when it
+     * applies to every medium.
+     */
+    readonly media?: string;
   }[];
   /**
    * Computed styles (`computedStyleProperties`), boxes and parents of the

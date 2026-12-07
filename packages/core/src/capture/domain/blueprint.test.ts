@@ -31,6 +31,16 @@ const blockLayout = {
   paddingRight: "0px",
   paddingBottom: "0px",
   paddingLeft: "0px",
+  letterSpacing: "normal",
+  borderTopWidth: "0px",
+  borderRightWidth: "0px",
+  borderBottomWidth: "0px",
+  borderLeftWidth: "0px",
+  borderTopLeftRadius: "0px",
+  borderTopRightRadius: "0px",
+  borderBottomRightRadius: "0px",
+  borderBottomLeftRadius: "0px",
+  boxShadow: "none",
 };
 
 const parser: UrlParser = {
@@ -91,6 +101,13 @@ const valid: Blueprint = deriveBlueprint(
         display: "flex",
         position: "sticky",
         paddingLeft: "24px",
+        letterSpacing: "0.5px",
+        borderBottomWidth: "1px",
+        borderTopLeftRadius: "8px",
+        borderTopRightRadius: "8px",
+        borderBottomRightRadius: "8px",
+        borderBottomLeftRadius: "8px",
+        boxShadow: "rgba(0, 0, 0, 0.2) 0px 1px 2px 0px",
       },
       {
         name: "SECTION",
@@ -111,7 +128,10 @@ const valid: Blueprint = deriveBlueprint(
         columnGap: "8px",
       },
     ],
-    css: ["@media (min-width: 768px) { section { gap: 8px } }"],
+    css: [
+      { text: "@media (min-width: 768px) { section { gap: 8px } }" },
+      { text: ":root { --brand: #123456 }" },
+    ],
     limitations: ["frames_not_captured"],
     snapshotId: "01890000-0000-7000-a000-000000000001",
     evidence: [
@@ -170,26 +190,53 @@ describe("parseBlueprint", () => {
     );
   });
 
+  /** `valid` as an older schema version wrote it. */
+  const older = (schemaVersion: 1 | 2): Record<string, unknown> => {
+    const copy = changed(["tokens"], remove) as Record<string, unknown>;
+    copy["schemaVersion"] = schemaVersion;
+    if (schemaVersion === 1) {
+      delete copy["layout"];
+    }
+    return copy;
+  };
+
   it("accepts a blueprint of schema version 1, which has no layout, as it is", () => {
-    const version1 = changed(["layout"], remove) as Record<string, unknown>;
-    version1["schemaVersion"] = 1;
+    const version1 = older(1);
 
     expect(parseBlueprint(version1)).toBe(version1);
   });
 
-  it("takes layout_truncated only in a blueprint of schema version 2", () => {
-    const version1 = changed(["layout"], remove) as Record<string, unknown>;
-    version1["schemaVersion"] = 1;
+  it("accepts a blueprint of schema version 2, which has no tokens, as it is", () => {
+    const version2 = older(2);
+
+    expect(parseBlueprint(version2)).toBe(version2);
+  });
+
+  it("takes layout_truncated only from schema version 2", () => {
+    const version1 = older(1);
     version1["limitations"] = ["layout_truncated"];
+    const version2 = older(2);
+    version2["limitations"] = ["layout_truncated"];
 
     expect(rejection(version1).code).toBe("invalid_blueprint");
+    expect(parseBlueprint(version2)).toBe(version2);
     expect(
       parseBlueprint(changed(["limitations"], ["layout_truncated"])),
     ).toBeDefined();
   });
 
+  it("takes tokens_truncated only from schema version 3", () => {
+    const version2 = older(2);
+    version2["limitations"] = ["tokens_truncated"];
+
+    expect(rejection(version2).code).toBe("invalid_blueprint");
+    expect(
+      parseBlueprint(changed(["limitations"], ["tokens_truncated"])),
+    ).toBeDefined();
+  });
+
   it("holds a layout with every kind of entry, to check them one by one", () => {
-    expect(valid.schemaVersion).toBe(2);
+    expect(valid.schemaVersion).toBe(3);
     const { layout } = valid;
     expect(layout.regions.map((region) => region.element)).toStrictEqual([
       "header",
@@ -202,6 +249,50 @@ describe("parseBlueprint", () => {
     expect(layout.spacing.padding).toHaveLength(1);
     expect(layout.spacing.gap).toHaveLength(1);
     expect(layout.breakpoints).toHaveLength(1);
+  });
+
+  it("holds tokens with every kind of entry, to check them one by one", () => {
+    const { tokens } = valid;
+    expect(tokens.colors.text).toHaveLength(1);
+    expect(tokens.colors.background).toHaveLength(1);
+    expect(tokens.colors.border).toHaveLength(1);
+    expect(tokens.typography.map((style) => style.usedBy)).toStrictEqual([
+      ["body"],
+      [],
+    ]);
+    expect(tokens.spacing).toHaveLength(2);
+    expect(tokens.radii).toHaveLength(1);
+    expect(tokens.borderWidths).toHaveLength(1);
+    expect(tokens.shadows).toHaveLength(1);
+    expect(tokens.customProperties).toHaveLength(1);
+  });
+
+  it.each(["--a", "--A-b_9", "---", `--${"x".repeat(98)}`])(
+    "accepts the custom property name %s",
+    (name) => {
+      expect(
+        parseBlueprint(
+          changed(["tokens", "customProperties", 0, "name"], name),
+        ),
+      ).toBeDefined();
+    },
+  );
+
+  it.each([
+    "--",
+    "-a",
+    "a",
+    "--é",
+    "--a b",
+    "--a:b",
+    "--a\\:b",
+    `--${"x".repeat(99)}`,
+    "",
+    1,
+  ])("rejects the custom property name %j", (name) => {
+    expect(
+      rejection(changed(["tokens", "customProperties", 0, "name"], name)).code,
+    ).toBe("invalid_blueprint");
   });
 
   it.each(["0.5em", "0.0001px", "767.98px", "99999.9999rem", "48em", "1px"])(
@@ -237,9 +328,11 @@ describe("parseBlueprint", () => {
   });
 
   it.each([
-    ["a newer schema version", ["schemaVersion"], 3],
-    ["version 1 with a layout", ["schemaVersion"], 1],
-    ["version 2 without a layout", ["layout"], remove],
+    ["a newer schema version", ["schemaVersion"], 4],
+    ["version 1 with a layout and tokens", ["schemaVersion"], 1],
+    ["version 2 with tokens", ["schemaVersion"], 2],
+    ["version 3 without a layout", ["layout"], remove],
+    ["version 3 without tokens", ["tokens"], remove],
     ["a page width of zero", ["layout", "page", "width"], 0],
     [
       "a page beyond the coordinate bound",
@@ -355,6 +448,126 @@ describe("parseBlueprint", () => {
         conditions: 1,
       })),
     ],
+    ["an unknown palette role", ["tokens", "colors", "accent"], []],
+    ["a missing palette role", ["tokens", "colors", "border"], remove],
+    ["an unused color", ["tokens", "colors", "text", 0, "elements"], 0],
+    [
+      "too many colors of a role",
+      ["tokens", "colors", "background"],
+      Array.from({ length: blueprintLimits.paletteColors + 1 }, (_, index) => ({
+        value: `#00000${String(index % 10)}`,
+        elements: 1,
+      })),
+    ],
+    [
+      "a text style no element uses",
+      ["tokens", "typography", 0, "elements"],
+      0,
+    ],
+    [
+      "a text style used by an unknown element",
+      ["tokens", "typography", 0, "usedBy"],
+      ["div"],
+    ],
+    [
+      "a text style used twice by one element",
+      ["tokens", "typography", 0, "usedBy"],
+      ["body", "body"],
+    ],
+    [
+      "a text style without letter spacing",
+      ["tokens", "typography", 0, "letterSpacing"],
+      remove,
+    ],
+    [
+      "a text style value beyond the bound",
+      ["tokens", "typography", 0, "fontFamily"],
+      "x".repeat(blueprintLimits.styleValueLength + 1),
+    ],
+    [
+      "too many text styles",
+      ["tokens", "typography"],
+      Array.from(
+        { length: blueprintLimits.textStyles + 1 },
+        () => valid.tokens.typography[0],
+      ),
+    ],
+    ["an unused spacing step", ["tokens", "spacing", 0, "uses"], 0],
+    [
+      "too many spacing steps",
+      ["tokens", "spacing"],
+      Array.from({ length: blueprintLimits.spacingScale + 1 }, (_, index) => ({
+        value: `${String(index + 1)}px`,
+        uses: 1,
+      })),
+    ],
+    [
+      "a radius counted by uses",
+      ["tokens", "radii", 0],
+      { value: "8px", uses: 1 },
+    ],
+    [
+      "too many radii",
+      ["tokens", "radii"],
+      Array.from({ length: blueprintLimits.radii + 1 }, () => ({
+        value: "8px",
+        elements: 1,
+      })),
+    ],
+    [
+      "a border width counted by elements",
+      ["tokens", "borderWidths", 0],
+      { value: "1px", elements: 1 },
+    ],
+    [
+      "too many border widths",
+      ["tokens", "borderWidths"],
+      Array.from({ length: blueprintLimits.borderWidths + 1 }, () => ({
+        value: "1px",
+        uses: 1,
+      })),
+    ],
+    ["an unused shadow", ["tokens", "shadows", 0, "elements"], 0],
+    [
+      "too many shadows",
+      ["tokens", "shadows"],
+      Array.from({ length: blueprintLimits.shadows + 1 }, () => ({
+        value: "none",
+        elements: 1,
+      })),
+    ],
+    [
+      "a custom property value beyond the bound",
+      ["tokens", "customProperties", 0, "value"],
+      "x".repeat(blueprintLimits.styleValueLength + 1),
+    ],
+    [
+      "a custom property without a value",
+      ["tokens", "customProperties", 0, "value"],
+      remove,
+    ],
+    [
+      "a custom property listed twice",
+      ["tokens", "customProperties"],
+      [
+        { name: "--a", value: "1" },
+        { name: "--a", value: "2" },
+      ],
+    ],
+    [
+      "too many custom properties",
+      ["tokens", "customProperties"],
+      Array.from(
+        { length: blueprintLimits.customProperties + 1 },
+        (_, index) => ({ name: `--p${String(index)}`, value: "1" }),
+      ),
+    ],
+    [
+      "custom properties that are not a list",
+      ["tokens", "customProperties"],
+      {},
+    ],
+    ["an extra token list", ["tokens", "fonts"], []],
     ["another kind", ["kind"], "composite"],
     ["another revision", ["revision"], 2],
     ["an extra field", ["extra"], true],

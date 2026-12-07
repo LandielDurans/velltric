@@ -519,10 +519,43 @@ describe("VelltricClient", () => {
     const version2 = await serve(200, JSON.stringify(laidOut));
     expect(await version2.client.getBlueprint("b")).toStrictEqual(laidOut);
 
+    // Schema version 3 adds the design tokens.
+    const tokenized = {
+      ...laidOut,
+      schemaVersion: 3,
+      tokens: {
+        colors: {
+          text: [{ value: "#111827", elements: 3 }],
+          background: [],
+          border: [],
+        },
+        typography: [
+          {
+            fontFamily: "sans-serif",
+            fontSize: "16px",
+            fontWeight: "400",
+            lineHeight: "24px",
+            letterSpacing: "normal",
+            elements: 3,
+            usedBy: ["body"],
+          },
+        ],
+        spacing: [{ value: "16px", uses: 2 }],
+        radii: [],
+        borderWidths: [],
+        shadows: [],
+        customProperties: [{ name: "--brand", value: "#2563eb" }],
+      },
+    };
+    const version3 = await serve(200, JSON.stringify(tokenized));
+    expect(await version3.client.getBlueprint("b")).toStrictEqual(tokenized);
+
     for (const invalid of [
       { ...blueprint, schemaVersion: 2 },
       { ...laidOut, schemaVersion: 1 },
       { ...laidOut, schemaVersion: 3 },
+      { ...tokenized, schemaVersion: 2 },
+      { ...tokenized, schemaVersion: 4 },
     ]) {
       const answered = await serve(200, JSON.stringify(invalid));
       expect(await failureOf(answered.client.getBlueprint("b"))).toBeInstanceOf(
@@ -703,7 +736,7 @@ describe("VelltricClient", () => {
           deep: ["mobile", "tablet", "desktop"],
         },
         evidenceKinds: ["screenshot", "dom", "css"],
-        blueprintSchemaVersions: [1, 2],
+        blueprintSchemaVersions: [1, 2, 3],
         viewports: ["mobile", "tablet", "desktop"],
         events: false,
       },

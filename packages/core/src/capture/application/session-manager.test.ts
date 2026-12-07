@@ -167,6 +167,16 @@ const blockLayout = {
   paddingRight: "0px",
   paddingBottom: "0px",
   paddingLeft: "0px",
+  letterSpacing: "normal",
+  borderTopWidth: "0px",
+  borderRightWidth: "0px",
+  borderBottomWidth: "0px",
+  borderLeftWidth: "0px",
+  borderTopLeftRadius: "0px",
+  borderTopRightRadius: "0px",
+  borderBottomRightRadius: "0px",
+  borderBottomLeftRadius: "0px",
+  boxShadow: "none",
 };
 
 class FakeBrowser implements Browser {
@@ -1218,7 +1228,7 @@ describe("SessionManager capture blueprints", () => {
     const { blueprint } = await manager.capture(session.id);
 
     const layout =
-      blueprint?.schemaVersion === 2 ? blueprint.layout : undefined;
+      blueprint?.schemaVersion === 3 ? blueprint.layout : undefined;
     expect(layout?.page).toStrictEqual({
       width: 1501,
       height: 3000,
@@ -1229,6 +1239,43 @@ describe("SessionManager capture blueprints", () => {
       { feature: "min-width", width: "768px", conditions: 1 },
     ]);
     expect(layout?.regions).toStrictEqual([]);
+  });
+
+  it("reads custom properties from the sheets that apply on screen, in their order, and keeps every sheet as evidence", async () => {
+    const { manager, session, browser, artifactStore } = await loaded(
+      "https://app.example/",
+    );
+    const raw = browser.raw;
+    browser.raw = (url) => ({
+      ...raw(url),
+      styleSheets: [
+        { sourceUrl: "/a.css", text: ":root { --brand: #111111 }" },
+        {
+          sourceUrl: "/print.css",
+          text: ":root { --brand: #222222; --ink: black }",
+          media: "print",
+        },
+        {
+          sourceUrl: "/b.css",
+          text: ":root { --brand: #333333 }",
+          media: "screen",
+        },
+      ],
+    });
+
+    const { blueprint, evidence } = await manager.capture(session.id);
+
+    expect(
+      blueprint?.schemaVersion === 3
+        ? blueprint.tokens.customProperties
+        : undefined,
+    ).toStrictEqual([{ name: "--brand", value: "#333333" }]);
+    const css = evidence.find((item) => item.kind === "css");
+    expect(
+      String.fromCharCode(
+        ...(artifactStore.stored.get(css?.sha256 ?? "") ?? []),
+      ),
+    ).toContain("--ink: black");
   });
 
   it("reads breakpoints from style sheets sanitized but too large to store, and none from those too large to sanitize", async () => {
@@ -1258,21 +1305,22 @@ describe("SessionManager capture blueprints", () => {
 
     expect(stored.snapshot.limitations).toStrictEqual(["css_too_large"]);
     expect(
-      stored.blueprint?.schemaVersion === 2
+      stored.blueprint?.schemaVersion === 3
         ? stored.blueprint.layout.breakpoints
         : undefined,
     ).toStrictEqual([{ feature: "min-width", width: "768px", conditions: 1 }]);
     expect(stored.blueprint?.limitations).toStrictEqual(["css_too_large"]);
     expect(unread.snapshot.limitations).toStrictEqual(["css_too_large"]);
     expect(
-      unread.blueprint?.schemaVersion === 2
+      unread.blueprint?.schemaVersion === 3
         ? unread.blueprint.layout.breakpoints
         : undefined,
     ).toStrictEqual([]);
-    // Unread, the breakpoints are unknown, not absent.
+    // Unread, the breakpoints and custom properties are unknown, not absent.
     expect(unread.blueprint?.limitations).toStrictEqual([
       "css_too_large",
       "layout_truncated",
+      "tokens_truncated",
     ]);
   });
 

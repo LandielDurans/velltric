@@ -120,6 +120,44 @@ const laidOut = `<!doctype html><html lang="en"><head><title>Layout</title>
 <footer>Footer</footer>
 </body></html>`;
 
+/**
+ * A page with a palette, headings sharing a text style, a card with a
+ * border, a radius and a shadow, and custom properties declared on the root,
+ * in a layer, and in a media query, where they are not read.
+ */
+const tokenized = `<!doctype html><html lang="en"><head><title>Tokens</title>
+<style>
+  @layer theme { :root, :host { --color-brand: #2563eb; --space-4: 1rem } }
+  :root { --radius-md: 8px; --color-brand: rgb(37 99 235) /* brand */ }
+  @media (prefers-color-scheme: dark) { :root { --color-ink: #f9fafb } }
+  .card { --card-only: 1px }
+  html { color: #111827; font: 16px/24px sans-serif }
+  body { margin: 0; background: #ffffff }
+  h1, h2 { font: 700 32px/40px sans-serif; letter-spacing: -0.5px; margin: 0 0 24px }
+  p { margin: 0 0 16px }
+  .card { border: 1px solid #e5e7eb; border-radius: var(--radius-md); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05); padding: 16px; margin-bottom: 16px }
+  button { color: #ffffff; background: var(--color-brand); border: 0; border-radius: 9999px; padding: 8px 16px; margin: 0; font: 600 14px/20px sans-serif; letter-spacing: normal }
+  .tag { border-top: 2px dashed oklch(0.7 0.1 150); border-radius: 4px 4px 0 0 }
+</style></head><body>
+<h1>Tokens</h1>
+<div class="card"><h2>Card</h2><p>Text</p><button>Go</button></div>
+<div class="tag">Tag</div>
+</body></html>`;
+
+/**
+ * A page whose linked sheet loads late, before an inline sheet that
+ * overrides it, with sheets for print, for a dark scheme, an alternate one
+ * and one for the screen.
+ */
+const sheeted = `<!doctype html><html lang="en"><head><title>Sheets</title>
+<link rel="stylesheet" href="/app/slow.css">
+<style>:root { --brand: #222222 }</style>
+<link rel="stylesheet" href="/app/print.css" media="print">
+<style media="(prefers-color-scheme: dark)">:root { --dark: 1 }</style>
+<link rel="alternate stylesheet" title="Alternate" href="/app/alternate.css">
+<style media="screen">:root { --screen: 1 }</style>
+</head><body><p>Sheets</p></body></html>`;
+
 /** A page whose script never yields once loaded. */
 const spinning = `<!doctype html><title>Spin</title>
 <script>addEventListener("load", () => setTimeout(() => { for (;;) {} }, 0));</script>`;
@@ -132,6 +170,18 @@ async function site(): Promise<string> {
       response.end(
         "p { color: red } /* sheet comment secret */ div { background: url(/app/x.png?k=sheet-url-secret) }",
       );
+      return;
+    }
+    if (path === "/app/slow.css") {
+      setTimeout(() => {
+        response.writeHead(200, { "content-type": "text/css" });
+        response.end(":root { --brand: #111111; --linked: 1 }");
+      }, 300);
+      return;
+    }
+    if (path === "/app/print.css" || path === "/app/alternate.css") {
+      response.writeHead(200, { "content-type": "text/css" });
+      response.end(`:root { --${path.slice(5, -4)}: 1 }`);
       return;
     }
     if (path === "/app/frame") {
@@ -149,9 +199,13 @@ async function site(): Promise<string> {
             ? responsive
             : path === "/app/layout"
               ? laidOut
-              : path === "/app/spin"
-                ? spinning
-                : secrets,
+              : path === "/app/tokens"
+                ? tokenized
+                : path === "/app/sheets"
+                  ? sheeted
+                  : path === "/app/spin"
+                    ? spinning
+                    : secrets,
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -456,7 +510,7 @@ describe("layout of real captures", () => {
     const [mobile, desktop] = scanned.map((viewport) => {
       const blueprint =
         "capture" in viewport ? viewport.capture?.blueprint : undefined;
-      return blueprint?.schemaVersion === 2 ? blueprint.layout : undefined;
+      return blueprint?.schemaVersion === 3 ? blueprint.layout : undefined;
     });
     // Boxes that depend on no font: text widths differ between systems.
     const boxes = (layout: typeof mobile) =>
@@ -641,6 +695,113 @@ describe("layout of real captures", () => {
       { value: "48px", uses: 4 },
       { value: "24px", uses: 2 },
     ]);
+  }, 60_000);
+});
+
+describe("tokens of real captures", () => {
+  it("records the palette, text styles, spacing, radii, borders, shadows and root custom properties as the page renders them", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/tokens`);
+
+    const { blueprint } = await manager.capture(session.id);
+    const tokens =
+      blueprint?.schemaVersion === 3 ? blueprint.tokens : undefined;
+
+    expect(tokens).toStrictEqual({
+      colors: {
+        text: [
+          { value: "#111827", elements: 7 },
+          { value: "#ffffff", elements: 1 },
+        ],
+        background: [
+          { value: "#2563eb", elements: 1 },
+          { value: "#ffffff", elements: 1 },
+        ],
+        // The tag's dashed top border keeps its color space.
+        border: [
+          { value: "#e5e7eb", elements: 1 },
+          { value: "oklch(0.7 0.1 150)", elements: 1 },
+        ],
+      },
+      typography: [
+        {
+          fontFamily: "sans-serif",
+          fontSize: "16px",
+          fontWeight: "400",
+          lineHeight: "24px",
+          letterSpacing: "normal",
+          elements: 5,
+          usedBy: ["body", "p"],
+        },
+        {
+          fontFamily: "sans-serif",
+          fontSize: "32px",
+          fontWeight: "700",
+          lineHeight: "40px",
+          letterSpacing: "-0.5px",
+          elements: 2,
+          usedBy: ["h1", "h2"],
+        },
+        {
+          fontFamily: "sans-serif",
+          fontSize: "14px",
+          fontWeight: "600",
+          lineHeight: "20px",
+          letterSpacing: "normal",
+          elements: 1,
+          usedBy: ["button"],
+        },
+      ],
+      spacing: [
+        { value: "8px", uses: 2 },
+        { value: "16px", uses: 8 },
+        { value: "24px", uses: 2 },
+      ],
+      radii: [
+        { value: "4px 4px 0px 0px", elements: 1 },
+        { value: "8px", elements: 1 },
+        { value: "9999px", elements: 1 },
+      ],
+      borderWidths: [
+        { value: "1px", uses: 4 },
+        { value: "2px", uses: 1 },
+      ],
+      shadows: [{ value: "rgba(0, 0, 0, 0.05) 0px 1px 2px 0px", elements: 1 }],
+      // Declared on the root, the layer's first; neither the media query's
+      // nor the card's.
+      customProperties: [
+        { name: "--color-brand", value: "rgb(37 99 235)" },
+        { name: "--space-4", value: "1rem" },
+        { name: "--radius-md", value: "8px" },
+      ],
+    });
+    expect(blueprint?.limitations).toStrictEqual([]);
+  }, 60_000);
+
+  it("reads the sheets in document order, custom properties only from those that apply on screen", async () => {
+    const { manager, session, origin, read } = await setup();
+    await manager.navigate(session.id, `${origin}/app/sheets`);
+
+    const { blueprint, evidence } = await manager.capture(session.id);
+
+    // The inline sheet comes after the linked one, whenever that loaded.
+    expect(
+      blueprint?.schemaVersion === 3
+        ? blueprint.tokens.customProperties
+        : undefined,
+    ).toStrictEqual([
+      { name: "--brand", value: "#222222" },
+      { name: "--linked", value: "1" },
+      { name: "--screen", value: "1" },
+    ]);
+    const css = evidence.find((item) => item.kind === "css");
+    if (css === undefined) throw new Error("no css evidence");
+    const text = await read(css.id);
+    const order = ["#111111", "#222222", "--print", "--dark", "--screen"].map(
+      (part) => text.indexOf(part),
+    );
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect(order).toStrictEqual(order.toSorted((a, b) => a - b));
   }, 60_000);
 });
 

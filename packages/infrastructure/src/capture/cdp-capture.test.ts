@@ -1,16 +1,19 @@
 import { describe, expect, it } from "vitest";
 
-import { blueprintLimits } from "@velltric/core";
+import { blueprintLimits, computedStyleProperties } from "@velltric/core";
 
 import {
   type DomSnapshot,
+  documentSheets,
   domTreeOf,
+  type StyleSheetHeader,
   styledElementsOf,
 } from "./cdp-capture.js";
 
 describe("domTreeOf", () => {
   // Strings: 0 #document, 1 html, 2 HTML, 3 BODY, 4 P, 5 #text, 6 hello,
-  // 7 class, 8 a, 9 I, 10 shadow, 11 #comment, 12 c, 13 ::before
+  // 7 class, 8 a, 9 I, 10 shadow, 11 #comment, 12 c, 13 ::before, 14 media,
+  // 15 print
   const strings = [
     "#document",
     "html",
@@ -26,6 +29,8 @@ describe("domTreeOf", () => {
     "#comment",
     "c",
     "::before",
+    "media",
+    "print",
   ];
   const snapshot: DomSnapshot = {
     strings,
@@ -36,7 +41,7 @@ describe("domTreeOf", () => {
           nodeType: [9, 10, 1, 1, 1, 3, 1, 3, 8, 1, 7],
           nodeName: [0, 1, 2, 3, 4, 5, 9, 5, 11, 13, 1],
           nodeValue: [-1, -1, -1, -1, -1, 6, -1, 10, 12, -1, -1],
-          attributes: [[], [], [], [], [7, 8], [], [], [], [], [], []],
+          attributes: [[], [], [], [], [7, 8, 14, 15], [], [], [], [], [], []],
           backendNodeId: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
           shadowRootType: { index: [6] },
         },
@@ -54,9 +59,14 @@ describe("domTreeOf", () => {
       2, 3, 4, 9,
     ]);
     // HTML, BODY, P and the pseudo-element; not the shadow I (7).
-    expect([...lightElements].toSorted((a, b) => a - b)).toStrictEqual([
-      3, 4, 5, 10,
-    ]);
+    expect(lightElements).toStrictEqual(
+      new Map([
+        [3, { position: 2, media: undefined }],
+        [4, { position: 3, media: undefined }],
+        [5, { position: 4, media: "print" }],
+        [10, { position: 9, media: undefined }],
+      ]),
+    );
     expect(document).toStrictEqual({
       kind: "document",
       children: [
@@ -74,7 +84,10 @@ describe("domTreeOf", () => {
                 {
                   kind: "element",
                   name: "P",
-                  attributes: [["class", "a"]],
+                  attributes: [
+                    ["class", "a"],
+                    ["media", "print"],
+                  ],
                   children: [{ kind: "text", value: "hello" }],
                 },
                 { kind: "comment" },
@@ -96,9 +109,70 @@ describe("domTreeOf", () => {
     expect(domTreeOf({ strings: [], documents: [] })).toStrictEqual({
       document: { kind: "document", children: [] },
       shadowRootsSkipped: false,
-      lightElements: new Set(),
+      lightElements: new Map(),
       elementIndices: new Set(),
     });
+  });
+});
+
+describe("documentSheets", () => {
+  const header = (
+    styleSheetId: string,
+    ownerNode: number | undefined,
+    more: Partial<StyleSheetHeader> = {},
+  ): StyleSheetHeader => ({
+    styleSheetId,
+    frameId: "main",
+    sourceURL: `/${styleSheetId}.css`,
+    origin: "regular",
+    disabled: false,
+    ...(ownerNode === undefined ? {} : { ownerNode }),
+    ...more,
+  });
+  const owners = new Map([
+    [10, { position: 3, media: undefined }],
+    [20, { position: 7, media: "print" }],
+    [30, { position: 5, media: undefined }],
+  ]);
+
+  it("lists the main document's sheets in their owners' order, each once, with their media", () => {
+    const sheets = documentSheets(
+      [
+        header("late", 20),
+        header("b", 30),
+        header("a", 10),
+        header("a2", 10),
+        header("b", 30),
+        header("disabled", 30, { disabled: true }),
+      ],
+      owners,
+      "main",
+    );
+
+    expect(
+      sheets.map(({ header: sheet, media }) => [sheet.styleSheetId, media]),
+    ).toStrictEqual([
+      ["a", undefined],
+      ["a2", undefined],
+      ["b", undefined],
+      ["disabled", "not all"],
+      ["late", "print"],
+    ]);
+  });
+
+  it("leaves out sheets of other frames, the browser, constructed ones and those of elements not kept", () => {
+    expect(
+      documentSheets(
+        [
+          header("frame", 10, { frameId: "child" }),
+          header("agent", 10, { origin: "user-agent" }),
+          header("constructed", undefined),
+          header("shadow", 99),
+        ],
+        owners,
+        "main",
+      ),
+    ).toStrictEqual([]);
   });
 });
 
@@ -139,13 +213,23 @@ describe("styledElementsOf", () => {
     "9px",
     "10px",
     "1.5",
+    "0.5px",
+    "11px",
+    "12px",
+    "13px",
+    "14px",
+    "15px",
+    "17px",
+    "18px",
+    "19px",
+    "rgba(0, 0, 0, 0.2) 0px 1px 2px 0px",
   ];
-  // The style summary's values, then the layout's, in the order of
-  // `computedStyleProperties`: a value of its own for each, so that reading
-  // the wrong column shows.
+  // The style summary's values, the layout's, then the tokens', in the order
+  // of `computedStyleProperties`: a value of its own for each, so that
+  // reading the wrong column shows.
   const values = [
     3, 4, 20, 5, 6, 7, 32, 11, 12, 13, 14, 21, 16, 17, 22, 18, 23, 24, 25, 26,
-    27, 28, 29, 30, 31,
+    27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
   ];
 
   function snapshot(
@@ -218,8 +302,19 @@ describe("styledElementsOf", () => {
       paddingRight: "7px",
       paddingBottom: "9px",
       paddingLeft: "10px",
+      letterSpacing: "0.5px",
+      borderTopWidth: "11px",
+      borderRightWidth: "12px",
+      borderBottomWidth: "13px",
+      borderLeftWidth: "14px",
+      borderTopLeftRadius: "15px",
+      borderTopRightRadius: "17px",
+      borderBottomRightRadius: "18px",
+      borderBottomLeftRadius: "19px",
+      boxShadow: "rgba(0, 0, 0, 0.2) 0px 1px 2px 0px",
     });
     expect(new Set(values).size).toBe(values.length);
+    expect(values).toHaveLength(computedStyleProperties.length);
     expect(result[1]?.color).toBe("rgb(1, 2, 3)");
   });
 

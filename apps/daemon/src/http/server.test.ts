@@ -1,6 +1,7 @@
 import {
   type ArtifactStore,
   type BlueprintV1,
+  type BlueprintV2,
   type Browser,
   BrowserUnavailableError,
   CaptureTimeoutError,
@@ -156,6 +157,16 @@ function rawCapture(url: string): RawCapture {
         paddingRight: "0px",
         paddingBottom: "0px",
         paddingLeft: "0px",
+        letterSpacing: "normal",
+        borderTopWidth: "1px",
+        borderRightWidth: "0px",
+        borderBottomWidth: "0px",
+        borderLeftWidth: "0px",
+        borderTopLeftRadius: "4px",
+        borderTopRightRadius: "4px",
+        borderBottomRightRadius: "4px",
+        borderBottomLeftRadius: "4px",
+        boxShadow: "none",
       },
     ],
     screenshot: Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]),
@@ -429,7 +440,7 @@ describe("service status", () => {
           deep: ["mobile", "tablet", "desktop"],
         },
         evidenceKinds: ["screenshot", "dom", "css"],
-        blueprintSchemaVersions: [1, 2],
+        blueprintSchemaVersions: [1, 2, 3],
         viewports: ["mobile", "tablet", "desktop"],
         events: true,
       },
@@ -1802,7 +1813,7 @@ describe("captures and evidence", () => {
 
     expect(latest.statusCode).toBe(200);
     expect(latest.json()).toMatchObject({
-      schemaVersion: 2,
+      schemaVersion: 3,
       kind: "reference",
       id: captured.blueprintId,
       projectId,
@@ -1833,6 +1844,21 @@ describe("captures and evidence", () => {
         breakpoints: [
           { feature: "max-width", width: "767.98px", conditions: 1 },
         ],
+      },
+      tokens: {
+        colors: {
+          text: [{ value: "#ff0000", elements: 1 }],
+          background: [],
+          border: [{ value: "#ff0000", elements: 1 }],
+        },
+        spacing: [
+          { value: "12px", uses: 1 },
+          { value: "16px", uses: 2 },
+        ],
+        radii: [{ value: "4px", elements: 1 }],
+        borderWidths: [{ value: "1px", uses: 1 }],
+        shadows: [],
+        customProperties: [],
       },
       provenance: { snapshotId: captured.id },
     });
@@ -2487,45 +2513,61 @@ describe("captures and evidence", () => {
     }
   });
 
-  it("returns a blueprint stored as schema version 1 as it was stored", async () => {
-    const database = SqliteWorkspaceDatabase.open(":memory:");
-    const { server, projectId, sessionId } = await opened(database);
-    const captured = (await capture(server, sessionId)).json<{
-      id: string;
-      blueprintId: string;
-    }>();
+  it.each([1, 2] as const)(
+    "returns a blueprint stored as schema version %i as it was stored",
+    async (version) => {
+      const database = SqliteWorkspaceDatabase.open(":memory:");
+      const { server, projectId, sessionId } = await opened(database);
+      const captured = (await capture(server, sessionId)).json<{
+        id: string;
+        blueprintId: string;
+      }>();
 
-    // Store the blueprint again as schema version 1 had it: without layout.
-    const store = database.snapshots;
-    const snapshotId = SnapshotId.from(captured.id);
-    const snapshot = store.findSnapshot(snapshotId);
-    const evidence = store.listEvidence(snapshotId);
-    const derived = store.findBlueprintOfSnapshot(snapshotId);
-    if (snapshot === undefined || derived?.schemaVersion !== 2) {
-      throw new Error("The capture has no blueprint of schema version 2.");
-    }
-    const { schemaVersion, layout, ...fields } = derived;
-    expect([schemaVersion, layout.breakpoints.length]).toStrictEqual([2, 1]);
-    const stored: BlueprintV1 = { ...fields, schemaVersion: 1 };
-    store.deleteSnapshot(snapshotId);
-    store.addSnapshot(snapshot, evidence, stored);
+      // Store the blueprint again as that schema version had it: without
+      // tokens, and in version 1 without layout.
+      const store = database.snapshots;
+      const snapshotId = SnapshotId.from(captured.id);
+      const snapshot = store.findSnapshot(snapshotId);
+      const evidence = store.listEvidence(snapshotId);
+      const derived = store.findBlueprintOfSnapshot(snapshotId);
+      if (snapshot === undefined || derived?.schemaVersion !== 3) {
+        throw new Error("The capture has no blueprint of schema version 3.");
+      }
+      const { schemaVersion, layout, tokens, ...fields } = derived;
+      expect([
+        schemaVersion,
+        layout.breakpoints.length,
+        tokens.radii.length,
+      ]).toStrictEqual([3, 1, 1]);
+      const stored: BlueprintV1 | BlueprintV2 =
+        version === 1
+          ? { ...fields, schemaVersion: 1 }
+          : { ...fields, schemaVersion: 2, layout };
+      store.deleteSnapshot(snapshotId);
+      store.addSnapshot(snapshot, evidence, stored);
 
-    const json = await server.inject({
-      url: `/api/v1/blueprints/${captured.blueprintId}`,
-      headers: authorized,
-    });
-    const markdown = await server.inject({
-      url: `/api/v1/projects/${projectId}/blueprint`,
-      headers: { ...authorized, accept: "text/markdown" },
-    });
+      const json = await server.inject({
+        url: `/api/v1/blueprints/${captured.blueprintId}`,
+        headers: authorized,
+      });
+      const markdown = await server.inject({
+        url: `/api/v1/projects/${projectId}/blueprint`,
+        headers: { ...authorized, accept: "text/markdown" },
+      });
 
-    expect(json.statusCode).toBe(200);
-    expect(json.json()).toStrictEqual(JSON.parse(JSON.stringify(stored)));
-    expect(markdown.statusCode).toBe(200);
-    expect(markdown.body).toContain(
-      "## Layout\n\nNot recorded: a blueprint of schema version 1 has no layout.\n",
-    );
-  });
+      expect(json.statusCode).toBe(200);
+      expect(json.json()).toStrictEqual(JSON.parse(JSON.stringify(stored)));
+      expect(markdown.statusCode).toBe(200);
+      expect(markdown.body).toContain(
+        version === 1
+          ? "## Layout\n\nNot recorded: a blueprint of schema version 1 has no layout.\n"
+          : "## Layout\n\n- Page: 1280 × 1601",
+      );
+      expect(markdown.body).toContain(
+        `## Design tokens\n\nNot recorded: a blueprint of schema version ${String(version)} has no tokens.\n`,
+      );
+    },
+  );
 
   it("answers a blueprint as Markdown when asked, and as JSON otherwise", async () => {
     const { server, projectId, sessionId } = await opened();
