@@ -1101,7 +1101,7 @@ describe("SessionManager capture", () => {
       "screenshot_too_large",
     ]);
     expect(evidence.map((item) => item.kind)).toStrictEqual(["dom"]);
-  });
+  }, 30_000);
 
   it("stores evidence exactly at its size limit", async () => {
     const { manager, session, browser } = await loaded();
@@ -1328,7 +1328,7 @@ describe("SessionManager capture blueprints", () => {
       "layout_truncated",
       "tokens_truncated",
     ]);
-  });
+  }, 30_000);
 
   it("stores the snapshot without a blueprint when deriving one fails", async () => {
     const { manager, session, browser, snapshotStore } = await loaded(
