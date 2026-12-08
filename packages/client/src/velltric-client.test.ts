@@ -560,6 +560,15 @@ describe("VelltricClient", () => {
     const version4 = await serve(200, JSON.stringify(unread));
     expect(await version4.client.getBlueprint("b")).toStrictEqual(unread);
 
+    // Schema version 5 adds the components, the structures a page repeats.
+    const repeated = {
+      ...unread,
+      schemaVersion: 5,
+      components: { found: 0, items: [] },
+    };
+    const version5 = await serve(200, JSON.stringify(repeated));
+    expect(await version5.client.getBlueprint("b")).toStrictEqual(repeated);
+
     for (const invalid of [
       { ...blueprint, schemaVersion: 2 },
       { ...laidOut, schemaVersion: 1 },
@@ -569,6 +578,10 @@ describe("VelltricClient", () => {
       { ...unread, schemaVersion: 3 },
       { ...unread, schemaVersion: 5 },
       { ...unread, accessibility: {} },
+      { ...repeated, schemaVersion: 4 },
+      { ...repeated, schemaVersion: 6 },
+      { ...repeated, components: { found: 0 } },
+      { ...repeated, components: { found: 0, items: [{}] } },
     ]) {
       const answered = await serve(200, JSON.stringify(invalid));
       expect(await failureOf(answered.client.getBlueprint("b"))).toBeInstanceOf(
@@ -749,7 +762,7 @@ describe("VelltricClient", () => {
           deep: ["mobile", "tablet", "desktop"],
         },
         evidenceKinds: ["screenshot", "dom", "css"],
-        blueprintSchemaVersions: [1, 2, 3, 4],
+        blueprintSchemaVersions: [1, 2, 3, 4, 5],
         viewports: ["mobile", "tablet", "desktop"],
         events: false,
       },

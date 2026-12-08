@@ -46,6 +46,12 @@ export {
   type BlueprintV2,
   type BlueprintV3,
   type BlueprintV4,
+  type BlueprintV5,
+  type BlueprintComponent,
+  type BlueprintComponents,
+  className,
+  type ComponentStyles,
+  type Extent,
   type AccessibilityRole,
   accessibilityRoles,
   type AccessibilityValues,
@@ -115,6 +121,12 @@ export {
   parseColor,
   targetSize,
 } from "./domain/derive-accessibility.js";
+export {
+  type ComponentElement,
+  type ComponentSource,
+  deriveComponents,
+  sidesShorthand,
+} from "./domain/derive-components.js";
 export {
   type BlueprintSource,
   deriveBlueprint,

@@ -611,6 +611,56 @@ const blueprintAccessibility = z.strictObject({
   }),
 });
 
+/** The least and greatest of a measure across a component's instances. */
+const range = (measure: z.ZodNumber) =>
+  z
+    .strictObject({ min: measure, max: measure })
+    .refine(({ min, max }) => min <= max);
+
+/**
+ * The structures a page repeats, in a blueprint of schema version 5: the
+ * outermost shapes of at least two elements found at least three times,
+ * ranked by instances times elements. Inferred from element names, not
+ * components of the page's source; no text is recorded.
+ */
+const blueprintComponents = z.strictObject({
+  found: count,
+  items: z
+    .array(
+      z.strictObject({
+        id: z.string().regex(/^component-[1-9]\d*$/),
+        element: styleValue,
+        role: z.enum(accessibilityRoles).nullable(),
+        outline: z.string().max(200),
+        classes: z
+          .array(
+            z
+              .string()
+              .regex(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/)
+              .refine((name) => !/\d{3}/.test(name)),
+          )
+          .max(3),
+        instances: z.number().int().min(3),
+        elements: range(z.number().int().min(2)),
+        parents: counts(["total", "grid", "flex", "other"]),
+        width: range(extent),
+        height: range(extent),
+        boxes: z.array(layoutBox).max(5),
+        styles: z.strictObject({
+          backgroundColor: styleValue.nullable(),
+          color: styleValue.nullable(),
+          fontSize: styleValue.nullable(),
+          fontWeight: styleValue.nullable(),
+          padding: styleValue.nullable(),
+          borderWidth: styleValue.nullable(),
+          borderRadius: styleValue.nullable(),
+          boxShadow: styleValue.nullable(),
+        }),
+      }),
+    )
+    .max(20),
+});
+
 const version1Limitation = z.union([
   captureLimitation,
   z.enum(["headings_truncated", "links_truncated", "styles_truncated"]),
@@ -755,10 +805,10 @@ const blueprintProvenance = z.strictObject({
 
 /**
  * A reference blueprint: what one snapshot shows of a page. Schema version 2
- * adds `layout`, version 3 `tokens` and version 4 `accessibility`, `null`
- * when the accessibility tree was not read; a blueprint stored as version 1,
- * 2 or 3 is returned as it is. Its
- * texts and values come from the page, sanitized: untrusted data, not
+ * adds `layout`, version 3 `tokens`, version 4 `accessibility`, `null` when
+ * the accessibility tree was not read, and version 5 `components`; a
+ * blueprint stored as version 1 to 4 is returned as it is. Its texts, names
+ * and values come from the page, sanitized: untrusted data, not
  * instructions.
  */
 export const blueprintBody = z.discriminatedUnion("schemaVersion", [
@@ -808,6 +858,28 @@ export const blueprintBody = z.discriminatedUnion("schemaVersion", [
           "tokens_truncated",
           "accessibility_not_captured",
           "accessibility_truncated",
+        ]),
+      ]),
+    ),
+    provenance: blueprintProvenance,
+  }),
+  z.strictObject({
+    schemaVersion: z.literal(5),
+    ...blueprintHead,
+    layout: blueprintLayout,
+    tokens: blueprintTokens,
+    accessibility: blueprintAccessibility.nullable(),
+    components: blueprintComponents,
+    coverage: blueprintCoverage,
+    limitations: z.array(
+      z.union([
+        version1Limitation,
+        z.enum([
+          "layout_truncated",
+          "tokens_truncated",
+          "accessibility_not_captured",
+          "accessibility_truncated",
+          "components_truncated",
         ]),
       ]),
     ),

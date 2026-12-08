@@ -697,6 +697,44 @@ describe("blueprint contract", () => {
   });
   const many = (length: number, item: (index: number) => unknown) =>
     Array.from({ length }, (_, index) => item(index));
+  const card = {
+    id: "component-1",
+    element: "article",
+    role: null,
+    outline: "article > (img, h3, p+)",
+    classes: ["card", "card_wide", "Card-2"],
+    instances: 6,
+    elements: { min: 4, max: 6 },
+    parents: { total: 2, grid: 1, flex: 0, other: 1 },
+    width: { min: 200, max: 200 },
+    height: { min: 150, max: 180 },
+    boxes: many(5, (index) => ({
+      x: index * 210,
+      y: 50,
+      width: 200,
+      height: 150,
+    })),
+    styles: {
+      backgroundColor: "#fafafa",
+      color: null,
+      fontSize: "16px",
+      fontWeight: "400",
+      padding: "8px 16px",
+      borderWidth: "1px",
+      borderRadius: "8px",
+      boxShadow: "none",
+    },
+  };
+  const version5 = {
+    ...version4,
+    schemaVersion: 5,
+    components: { found: 21, items: [card] },
+    limitations: ["accessibility_truncated", "components_truncated"],
+  };
+  const componentOf = (change: Record<string, unknown>) => ({
+    ...version5,
+    components: { found: 1, items: [{ ...card, ...change }] },
+  });
 
   it("accepts the documented shapes", () => {
     expect(blueprintBody.safeParse(blueprint).success).toBe(true);
@@ -704,6 +742,33 @@ describe("blueprint contract", () => {
     expect(blueprintBody.parse(version2)).toStrictEqual(version2);
     expect(blueprintBody.parse(version3)).toStrictEqual(version3);
     expect(blueprintBody.parse(version4)).toStrictEqual(version4);
+    expect(blueprintBody.parse(version5)).toStrictEqual(version5);
+    expect(
+      blueprintBody.safeParse({
+        ...version5,
+        accessibility: null,
+        components: { found: 0, items: [] },
+        limitations: [],
+      }).success,
+    ).toBe(true);
+    expect(
+      blueprintBody.safeParse({
+        ...version5,
+        components: {
+          found: 20,
+          items: many(20, (index) => ({
+            ...card,
+            id: `component-${String(index + 1)}`,
+            role: "region",
+            outline: "x".repeat(200),
+            classes: ["a", "b12", `c${"d".repeat(31)}`],
+            instances: 3,
+            elements: { min: 2, max: 2 },
+            boxes: many(3, () => card.boxes[0]),
+          })),
+        },
+      }).success,
+    ).toBe(true);
     expect(
       blueprintBody.safeParse({
         ...version4,
@@ -819,7 +884,72 @@ describe("blueprint contract", () => {
   });
 
   it.each<[string, unknown]>([
-    ["a newer schema version", { ...version4, schemaVersion: 5 }],
+    ["a newer schema version", { ...version5, schemaVersion: 6 }],
+    ["version 4 with components", { ...version5, schemaVersion: 4 }],
+    [
+      "version 4 with truncated components",
+      { ...version4, limitations: ["components_truncated"] },
+    ],
+    ["version 5 without components", { ...version4, schemaVersion: 5 }],
+    ["null components", { ...version5, components: null }],
+    ["an extra components field", { ...version5, components: { items: [] } }],
+    ["an extra component field", componentOf({ text: "Buy" })],
+    ["a component without an outline", componentOf({ outline: undefined })],
+    ["a component identifier not by rank", componentOf({ id: "card" })],
+    ["a component identifier of zero", componentOf({ id: "component-0" })],
+    ["an unknown component role", componentOf({ role: "article" })],
+    [
+      "an outline over 200 characters",
+      componentOf({ outline: "x".repeat(201) }),
+    ],
+    ...[
+      "2col",
+      "-card",
+      "card main",
+      "card.main",
+      "carté",
+      `c${"d".repeat(32)}`,
+      "user-48213",
+      "",
+    ].map((name): [string, unknown] => [
+      `the class name ${JSON.stringify(name)}`,
+      componentOf({ classes: [name] }),
+    ]),
+    ["four class names", componentOf({ classes: ["a", "b", "c", "d"] })],
+    ["two instances", componentOf({ instances: 2 })],
+    ["one element", componentOf({ elements: { min: 1, max: 2 } })],
+    [
+      "fewer elements at most than least",
+      componentOf({ elements: { min: 5, max: 4 } }),
+    ],
+    [
+      "a narrower widest instance",
+      componentOf({ width: { min: 200, max: 100 } }),
+    ],
+    ["a negative height", componentOf({ height: { min: -1, max: 1 } })],
+    [
+      "an unknown parent display",
+      componentOf({
+        parents: { total: 1, grid: 0, flex: 0, other: 0, table: 1 },
+      }),
+    ],
+    ["six boxes", componentOf({ boxes: many(6, () => card.boxes[0]) })],
+    [
+      "a component style missing",
+      componentOf({ styles: { ...card.styles, boxShadow: undefined } }),
+    ],
+    [
+      "an extra component style",
+      componentOf({ styles: { ...card.styles, margin: "0px" } }),
+    ],
+    [
+      "a style over 200 characters",
+      componentOf({ styles: { ...card.styles, padding: "x".repeat(201) } }),
+    ],
+    [
+      "more than 20 components",
+      { ...version5, components: { found: 21, items: many(21, () => card) } },
+    ],
     ["version 3 with accessibility", { ...version4, schemaVersion: 3 }],
     [
       "version 3 with accessibility limitations",

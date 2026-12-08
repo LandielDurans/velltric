@@ -9,14 +9,14 @@ import {
 } from "./snapshot.js";
 
 /** The blueprint schema version this code writes. */
-export const blueprintSchemaVersion = 4;
+export const blueprintSchemaVersion = 5;
 
 /**
  * The blueprint schema versions this code reads. A stored blueprint keeps the
  * version it was derived with: version 1 has no layout, version 2 no tokens,
- * version 3 no accessibility.
+ * version 3 no accessibility, version 4 no components.
  */
-export const blueprintSchemaVersions = [1, 2, 3, 4] as const;
+export const blueprintSchemaVersions = [1, 2, 3, 4, 5] as const;
 
 /** Bounds on what a blueprint holds. */
 export const blueprintLimits = {
@@ -77,6 +77,18 @@ export const blueprintLimits = {
   accessibleNodes: 50_000,
   /** Examples of each accessibility list. */
   accessibilityExamples: 20,
+  /** Components listed, highest ranked first. */
+  components: 20,
+  /** Instances a repeated shape needs to be a component. */
+  componentInstances: 3,
+  /** Instance boxes listed for each component, in document order. */
+  componentBoxes: 5,
+  /** Class names listed for each component. */
+  componentClasses: 3,
+  /** Characters of one class name. */
+  classNameLength: 32,
+  /** Characters of a component's outline. */
+  outlineLength: 200,
   /** Largest coordinate or size of a layout box, in CSS pixels. */
   coordinate: 100_000_000,
   /** Largest stored blueprint, in bytes of JSON. */
@@ -383,7 +395,8 @@ export type BlueprintLimitation =
   | "layout_truncated"
   | "tokens_truncated"
   | "accessibility_not_captured"
-  | "accessibility_truncated";
+  | "accessibility_truncated"
+  | "components_truncated";
 
 export const blueprintLimitations: readonly BlueprintLimitation[] = [
   ...captureLimitations,
@@ -394,11 +407,18 @@ export const blueprintLimitations: readonly BlueprintLimitation[] = [
   "tokens_truncated",
   "accessibility_not_captured",
   "accessibility_truncated",
+  "components_truncated",
 ];
+
+/** The limitations a blueprint of schema version 4 can hold. */
+const version4Limitations: readonly BlueprintLimitation[] =
+  blueprintLimitations.filter(
+    (limitation) => limitation !== "components_truncated",
+  );
 
 /** The limitations a blueprint of schema version 3 can hold. */
 const version3Limitations: readonly BlueprintLimitation[] =
-  blueprintLimitations.filter(
+  version4Limitations.filter(
     (limitation) =>
       limitation !== "accessibility_not_captured" &&
       limitation !== "accessibility_truncated",
@@ -646,6 +666,72 @@ export interface BlueprintAccessibility {
   };
 }
 
+/** The least and greatest of a measure across a component's instances. */
+export interface Extent {
+  readonly min: number;
+  readonly max: number;
+}
+
+/**
+ * Computed values of a component's root, each as every instance has it, or
+ * `null` when instances differ. Colors as the palette writes them, padding
+ * and border width as their shorthands, radii as `border-radius`.
+ */
+export interface ComponentStyles {
+  readonly backgroundColor: string | null;
+  readonly color: string | null;
+  readonly fontSize: string | null;
+  readonly fontWeight: string | null;
+  readonly padding: string | null;
+  readonly borderWidth: string | null;
+  readonly borderRadius: string | null;
+  readonly boxShadow: string | null;
+}
+
+/**
+ * A structure the page repeats: rendered elements whose subtrees have the
+ * same shape. Inferred from the page, not a component of its source.
+ */
+export interface BlueprintComponent {
+  /** `component-1`, `component-2` and so on, by rank. */
+  readonly id: string;
+  /** The name of its root element, in lowercase. */
+  readonly element: string;
+  /** The role every instance's root has in the accessibility tree, if one. */
+  readonly role: AccessibilityRole | null;
+  /**
+   * Its root and the root's children by name, a child repeated in a row
+   * marked `+`: `ul > (li+)`. At most `outlineLength` characters.
+   */
+  readonly outline: string;
+  /** Class names every instance's root has, filtered. */
+  readonly classes: readonly string[];
+  /** How many times the page holds it. */
+  readonly instances: number;
+  /** Rendered elements in one instance. */
+  readonly elements: Extent;
+  /** The distinct elements that hold its instances, by their display. */
+  readonly parents: {
+    readonly total: number;
+    readonly grid: number;
+    readonly flex: number;
+    readonly other: number;
+  };
+  /** Instance widths and heights, in CSS pixels. */
+  readonly width: Extent;
+  readonly height: Extent;
+  /** The first instances' boxes, in document order. */
+  readonly boxes: readonly LayoutBox[];
+  readonly styles: ComponentStyles;
+}
+
+/** The structures a page repeats, inferred, highest ranked first. */
+export interface BlueprintComponents {
+  /** How many repeated structures qualified, listed or not. */
+  readonly found: number;
+  readonly items: readonly BlueprintComponent[];
+}
+
 /** What a blueprint holds whatever its schema version. */
 export interface BlueprintFields {
   readonly kind: "reference";
@@ -736,9 +822,9 @@ export interface BlueprintV3 extends BlueprintFields {
 }
 
 /**
- * A blueprint with its layout, tokens and accessibility, as this code
- * derives it. `accessibility` is `null` when the accessibility tree was not
- * read, which `accessibility_not_captured` records.
+ * A blueprint derived before components were: it has a layout, tokens and
+ * accessibility. `accessibility` is `null` when the accessibility tree was
+ * not read, which `accessibility_not_captured` records.
  */
 export interface BlueprintV4 extends BlueprintFields {
   readonly schemaVersion: 4;
@@ -748,12 +834,25 @@ export interface BlueprintV4 extends BlueprintFields {
 }
 
 /**
+ * A blueprint with its layout, tokens, accessibility and components, as this
+ * code derives it.
+ */
+export interface BlueprintV5 extends BlueprintFields {
+  readonly schemaVersion: 5;
+  readonly layout: BlueprintLayout;
+  readonly tokens: BlueprintTokens;
+  readonly accessibility: BlueprintAccessibility | null;
+  readonly components: BlueprintComponents;
+}
+
+/**
  * A reference blueprint: what one snapshot shows of a page, derived once and
- * never rewritten, of schema version 1, 2, 3 or 4. Plain data, as it is stored
+ * never rewritten, of schema version 1 to 5. Plain data, as it is stored
  * and returned. Every text in it comes from the page, sanitized: it is
  * untrusted data, not instructions.
  */
-export type Blueprint = BlueprintV1 | BlueprintV2 | BlueprintV3 | BlueprintV4;
+export type Blueprint =
+  BlueprintV1 | BlueprintV2 | BlueprintV3 | BlueprintV4 | BlueprintV5;
 
 // ---------------------------------------------------------------------------
 // Validation of stored or received blueprints. Written by hand: the core has
@@ -993,8 +1092,82 @@ const accessibility = exactly({
   }),
 });
 
+/** A class name as a component lists it. */
+export const className = new RegExp(
+  `^[A-Za-z][A-Za-z0-9_-]{0,${String(blueprintLimits.classNameLength - 1)}}$`,
+);
+
+const extentOf =
+  (measure: Check): Check =>
+  (value) =>
+    exactly({ min: measure, max: measure })(value) &&
+    (value as Extent).min <= (value as Extent).max;
+const nullable =
+  (check: Check): Check =>
+  (value) =>
+    value === null || check(value);
+
+const component = exactly({
+  id: (value) =>
+    typeof value === "string" && /^component-[1-9]\d*$/.test(value),
+  element: styleValue,
+  role: nullable(oneOf(accessibilityRoles)),
+  outline: text(blueprintLimits.outlineLength),
+  classes: list(
+    (value) =>
+      typeof value === "string" &&
+      className.test(value) &&
+      !/\d{3}/.test(value),
+    blueprintLimits.componentClasses,
+    true,
+  ),
+  instances: (value) =>
+    count(value) && (value as number) >= blueprintLimits.componentInstances,
+  elements: extentOf((value) => count(value) && (value as number) >= 2),
+  parents: exactly({ total: count, grid: count, flex: count, other: count }),
+  width: extentOf(extent),
+  height: extentOf(extent),
+  boxes: list(box, blueprintLimits.componentBoxes),
+  styles: exactly({
+    backgroundColor: nullable(styleValue),
+    color: nullable(styleValue),
+    fontSize: nullable(styleValue),
+    fontWeight: nullable(styleValue),
+    padding: nullable(styleValue),
+    borderWidth: nullable(styleValue),
+    borderRadius: nullable(styleValue),
+    boxShadow: nullable(styleValue),
+  }),
+});
+
+// Components are numbered by rank, each instance's parents are counted once
+// by display, and as many boxes are listed as the bound and instances allow.
+const components: Check = (value) => {
+  if (
+    !exactly({
+      found: count,
+      items: list(component, blueprintLimits.components),
+    })(value)
+  ) {
+    return false;
+  }
+  const { found, items } = value as BlueprintComponents;
+  return (
+    found >= items.length &&
+    items.every(
+      (item, index) =>
+        item.id === `component-${String(index + 1)}` &&
+        item.parents.total ===
+          item.parents.grid + item.parents.flex + item.parents.other &&
+        item.parents.total <= item.instances &&
+        item.boxes.length ===
+          Math.min(item.instances, blueprintLimits.componentBoxes),
+    )
+  );
+};
+
 // The fields of every schema version but `schemaVersion`, `layout`,
-// `tokens`, `accessibility` and `limitations`.
+// `tokens`, `accessibility`, `components` and `limitations`.
 const fields: Readonly<Record<string, Check>> = {
   kind: literal("reference"),
   id: uuid,
@@ -1121,6 +1294,20 @@ const isVersion4 = exactly({
   tokens,
   accessibility: (value) => value === null || accessibility(value),
   limitations: list(
+    oneOf(version4Limitations),
+    version4Limitations.length,
+    true,
+  ),
+});
+
+const isVersion5 = exactly({
+  schemaVersion: literal(5),
+  ...fields,
+  layout,
+  tokens,
+  accessibility: (value) => value === null || accessibility(value),
+  components,
+  limitations: list(
     oneOf(blueprintLimitations),
     blueprintLimitations.length,
     true,
@@ -1129,7 +1316,7 @@ const isVersion4 = exactly({
 
 /**
  * Checks that `value` is a blueprint this code can read: exactly the fields
- * of schema version 1, 2, 3 or 4, within their bounds. Raises
+ * of schema version 1 to 5, within their bounds. Raises
  * `CaptureValidationError` with the code `invalid_blueprint` otherwise; an
  * unsupported schema version is rejected, never guessed.
  */
@@ -1138,11 +1325,12 @@ export function parseBlueprint(value: unknown): Blueprint {
     !isVersion1(value) &&
     !isVersion2(value) &&
     !isVersion3(value) &&
-    !isVersion4(value)
+    !isVersion4(value) &&
+    !isVersion5(value)
   ) {
     throw new CaptureValidationError(
       "invalid_blueprint",
-      "A blueprint must hold exactly the fields of schema version 1, 2, 3 or 4, within their bounds.",
+      "A blueprint must hold exactly the fields of schema version 1 to 5, within their bounds.",
     );
   }
 

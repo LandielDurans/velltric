@@ -197,6 +197,44 @@ const dark = `<!doctype html><html><head><title>Dark</title>
 <p>On the canvas</p><p style="background: #000000">On black</p>
 </body></html>`;
 
+/**
+ * A page that repeats structures: four cards and a variant with a badge in a
+ * grid, their icons drawn differently, three pricing plans whose lists differ
+ * in length, and three footer columns of links; the cards share a class
+ * carrying digits, and an icon button stands alone.
+ */
+const repeated = `<!doctype html><html lang="en"><head><title>Components</title>
+<style>
+  body { margin: 0; font: 16px/24px Arial, sans-serif; color: #111111; background: #ffffff }
+  header { height: 50px }
+  .icon { width: 16px; height: 16px; padding: 0; border: 0 }
+  .grid { display: grid; grid-template-columns: repeat(3, 200px); grid-auto-rows: 150px; gap: 10px; margin: 0 }
+  .card { padding: 8px; border: 1px solid #dddddd; border-radius: 8px; background: #fafafa; overflow: hidden }
+  .plans { display: flex; gap: 10px; height: 200px }
+  .plan { width: 180px; padding: 12px; box-shadow: 0 1px 2px #000000; border-radius: 4px; box-sizing: border-box; overflow: hidden }
+  .basic { background: #eeeeee }
+  .pro { background: #dddddd }
+  footer { font-size: 14px }
+  .col { display: inline-block; vertical-align: top; width: 150px; height: 120px; overflow: hidden }
+</style></head><body>
+<header><button class="icon" aria-label="Menu"><svg width="16" height="16"><path d="M0 0h16v16z"/></svg></button></header>
+<main>
+<div class="grid">
+<article class="card user-48213 wide"><svg width="24" height="24"><path d="M0 0h24v24z"/></svg><h3>One</h3><p>Text</p></article>
+<article class="user-48213 card"><svg width="24" height="24"><circle cx="12" cy="12" r="12"/></svg><h3>Two</h3><p>Text</p></article>
+<article class="user-48213 card"><svg width="24" height="24"><path d="M0 0h24v24z"/><path d="M0 0h12v12z"/></svg><h3>Three</h3><p>Text</p></article>
+<article class="card user-48213"><svg width="24" height="24"><path d="M0 0h24v24z"/></svg><h3>Four</h3><p>Text</p></article>
+<article class="card user-48213 featured"><svg width="24" height="24"><path d="M0 0h24v24z"/></svg><span>New</span><h3>Five</h3><p>Text</p></article>
+</div>
+<div class="plans">
+<section class="plan basic" aria-label="Basic"><h3>Basic</h3><ul><li>a</li><li>b</li></ul><button>Buy</button></section>
+<section class="plan pro" aria-label="Pro"><h3>Pro</h3><ul><li>a</li><li>b</li><li>c</li></ul><button>Buy</button></section>
+<section class="plan basic" aria-label="Team"><h3>Team</h3><ul><li>a</li><li>b</li><li>c</li><li>d</li></ul><button>Buy</button></section>
+</div>
+</main>
+<footer><div class="col links_2"><h4>Product</h4><ul><li><a href="/app/a">a</a></li><li><a href="/app/b">b</a></li></ul></div><div class="col"><h4>Company</h4><ul><li><a href="/app/c">c</a></li><li><a href="/app/d">d</a></li><li><a href="/app/e">e</a></li></ul></div><div class="col"><h4>Help</h4><ul><li><a href="/app/f">f</a></li><li><a href="/app/g">g</a></li><li><a href="/app/h">h</a></li></ul></div></footer>
+</body></html>`;
+
 /** A page of more elements than the accessibility tree is read for. */
 const crowded = `<!doctype html><title>Crowded</title><body>${"<i></i>".repeat(
   blueprintLimits.accessibilityElements,
@@ -255,7 +293,9 @@ async function site(): Promise<string> {
                         ? crowded
                         : path === "/app/dark"
                           ? dark
-                          : secrets,
+                          : path === "/app/repeated"
+                            ? repeated
+                            : secrets,
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -560,7 +600,7 @@ describe("layout of real captures", () => {
     const [mobile, desktop] = scanned.map((viewport) => {
       const blueprint =
         "capture" in viewport ? viewport.capture?.blueprint : undefined;
-      return blueprint?.schemaVersion === 4 ? blueprint.layout : undefined;
+      return blueprint?.schemaVersion === 5 ? blueprint.layout : undefined;
     });
     // Boxes that depend on no font: text widths differ between systems.
     const boxes = (layout: typeof mobile) =>
@@ -755,7 +795,7 @@ describe("tokens of real captures", () => {
 
     const { blueprint } = await manager.capture(session.id);
     const tokens =
-      blueprint?.schemaVersion === 4 ? blueprint.tokens : undefined;
+      blueprint?.schemaVersion === 5 ? blueprint.tokens : undefined;
 
     expect(tokens).toStrictEqual({
       colors: {
@@ -836,7 +876,7 @@ describe("tokens of real captures", () => {
 
     // The inline sheet comes after the linked one, whenever that loaded.
     expect(
-      blueprint?.schemaVersion === 4
+      blueprint?.schemaVersion === 5
         ? blueprint.tokens.customProperties
         : undefined,
     ).toStrictEqual([
@@ -862,7 +902,7 @@ describe("accessibility of real captures", () => {
 
     const { blueprint } = await manager.capture(session.id);
     const accessibility =
-      blueprint?.schemaVersion === 4 ? blueprint.accessibility : undefined;
+      blueprint?.schemaVersion === 5 ? blueprint.accessibility : undefined;
 
     expect(blueprint?.limitations).toStrictEqual([]);
     expect(accessibility?.roles).toStrictEqual({
@@ -968,7 +1008,7 @@ describe("accessibility of real captures", () => {
     const { blueprint } = await manager.capture(session.id);
 
     expect(
-      blueprint?.schemaVersion === 4 && blueprint.accessibility?.contrast,
+      blueprint?.schemaVersion === 5 && blueprint.accessibility?.contrast,
     ).toStrictEqual({
       checked: 1,
       unknown: 1,
@@ -983,12 +1023,132 @@ describe("accessibility of real captures", () => {
 
     const { blueprint } = await manager.capture(session.id);
 
-    expect(blueprint?.schemaVersion === 4 && blueprint.accessibility).toBe(
+    expect(blueprint?.schemaVersion === 5 && blueprint.accessibility).toBe(
       null,
     );
     expect(blueprint?.limitations).toStrictEqual([
       "accessibility_not_captured",
     ]);
+  }, 60_000);
+});
+
+describe("components of real captures", () => {
+  it("lists the structures a page repeats, outermost first, without text or unsafe class names", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/repeated`);
+
+    const { blueprint } = await manager.capture(session.id);
+
+    expect(blueprint?.limitations).toStrictEqual([]);
+    const at = (x: number, y: number, width: number, height: number) => ({
+      x,
+      y,
+      width,
+      height,
+    });
+    // The variant card is another shape, the icon button stands alone, and
+    // the lists and links are inside the plans and columns. An icon's own
+    // paths are not part of the card, but count among its elements: the
+    // columns hold 25 elements in all, the cards and the plans 21 each.
+    expect(
+      blueprint?.schemaVersion === 5 ? blueprint.components : undefined,
+    ).toStrictEqual({
+      found: 3,
+      items: [
+        {
+          id: "component-1",
+          element: "div",
+          role: null,
+          outline: "div > (h4, ul)",
+          classes: ["col"],
+          instances: 3,
+          elements: { min: 7, max: 9 },
+          parents: { total: 1, grid: 0, flex: 0, other: 1 },
+          width: { min: 150, max: 150 },
+          height: { min: 120, max: 120 },
+          boxes: [
+            at(0, 560, 150, 120),
+            at(150, 560, 150, 120),
+            at(300, 560, 150, 120),
+          ],
+          styles: {
+            backgroundColor: "rgba(0, 0, 0, 0)",
+            color: "#111111",
+            fontSize: "14px",
+            fontWeight: "400",
+            padding: "0px",
+            borderWidth: "0px",
+            borderRadius: "0px",
+            boxShadow: "none",
+          },
+        },
+        {
+          id: "component-2",
+          element: "article",
+          role: null,
+          outline: "article > (svg, h3, p)",
+          classes: ["card"],
+          instances: 4,
+          elements: { min: 5, max: 6 },
+          parents: { total: 1, grid: 1, flex: 0, other: 0 },
+          width: { min: 200, max: 200 },
+          height: { min: 150, max: 150 },
+          boxes: [
+            at(0, 50, 200, 150),
+            at(210, 50, 200, 150),
+            at(420, 50, 200, 150),
+            at(0, 210, 200, 150),
+          ],
+          styles: {
+            backgroundColor: "#fafafa",
+            color: "#111111",
+            fontSize: "16px",
+            fontWeight: "400",
+            padding: "8px",
+            borderWidth: "1px",
+            borderRadius: "8px",
+            boxShadow: "none",
+          },
+        },
+        {
+          id: "component-3",
+          element: "section",
+          role: "region",
+          outline: "section > (h3, ul, button)",
+          classes: ["plan"],
+          instances: 3,
+          elements: { min: 6, max: 8 },
+          parents: { total: 1, grid: 0, flex: 1, other: 0 },
+          width: { min: 180, max: 180 },
+          height: { min: 200, max: 200 },
+          boxes: [
+            at(0, 360, 180, 200),
+            at(190, 360, 180, 200),
+            at(380, 360, 180, 200),
+          ],
+          styles: {
+            backgroundColor: null,
+            color: "#111111",
+            fontSize: "16px",
+            fontWeight: "400",
+            padding: "12px",
+            borderWidth: "0px",
+            borderRadius: "4px",
+            boxShadow: "rgb(0, 0, 0) 0px 1px 2px 0px",
+          },
+        },
+      ],
+    });
+    // Headings keep their text in the structure, never in components.
+    const text = JSON.stringify(
+      blueprint?.schemaVersion === 5 ? blueprint.components : undefined,
+    );
+    for (const left of ["Basic", "Product", "/app/a", "Menu", "New"]) {
+      expect(text).not.toContain(left);
+    }
+    for (const left of ["user-48213", "links_2", "wide", "featured"]) {
+      expect(JSON.stringify(blueprint)).not.toContain(left);
+    }
   }, 60_000);
 });
 
