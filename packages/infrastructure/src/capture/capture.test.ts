@@ -1,4 +1,5 @@
 import {
+  blueprintLimits,
   CaptureNotInScopeError,
   createProject,
   grantScope,
@@ -158,6 +159,49 @@ const sheeted = `<!doctype html><html lang="en"><head><title>Sheets</title>
 <style media="screen">:root { --screen: 1 }</style>
 </head><body><p>Sheets</p></body></html>`;
 
+/**
+ * A page with landmarks, a skipped heading level, a link whose only content
+ * is an image without `alt`, a field named by its placeholder alone, a
+ * `div` acting as a button, low-contrast, faded and gradient-backed text, a
+ * small icon button, a decorative image, a hidden subtree and SVG text.
+ */
+const accessible = `<!doctype html><html lang="en"><head><title>Accessible</title>
+<style>
+  body { margin: 0; font: 16px/24px Arial, sans-serif; color: #111111; background: #ffffff }
+  input { height: 32px; box-sizing: border-box }
+  .low { color: #aaaaaa }
+  .faded { opacity: 0.5 }
+  .hero { background-image: linear-gradient(#000000, #333333); color: #ffffff }
+  .icon { width: 16px; height: 16px; padding: 0; border: 0 }
+</style></head><body>
+<header><nav><a href="/app/a">Home</a> <a href="/app/b"><img src="/app/x.png" width="40" height="40"></a></nav></header>
+<main>
+<h1>Title</h1>
+<h3>Skipped</h3>
+<p class="low">Low contrast</p>
+<p class="faded">Faded</p>
+<div class="hero">Hero</div>
+<form><input name="email" placeholder="placeholder-name-secret"> <label>Name <input name="n"></label></form>
+<div role="button" tabindex="0">Fake</div>
+<button class="icon" aria-label="label-name-secret"></button>
+<img src="/app/deco.png" alt="" width="10" height="10">
+<div aria-hidden="true"><button>Hidden</button></div>
+<svg aria-hidden="true" width="60" height="20"><rect width="60" height="20" fill="#000000"/><text x="2" y="15" fill="#ffffff">Svg</text></svg>
+</main>
+<footer>Footer</footer>
+</body></html>`;
+
+/** A page painted on a dark canvas, with text on it and on a background. */
+const dark = `<!doctype html><html><head><title>Dark</title>
+<meta name="color-scheme" content="dark"></head><body>
+<p>On the canvas</p><p style="background: #000000">On black</p>
+</body></html>`;
+
+/** A page of more elements than the accessibility tree is read for. */
+const crowded = `<!doctype html><title>Crowded</title><body>${"<i></i>".repeat(
+  blueprintLimits.accessibilityElements,
+)}</body>`;
+
 /** A page whose script never yields once loaded. */
 const spinning = `<!doctype html><title>Spin</title>
 <script>addEventListener("load", () => setTimeout(() => { for (;;) {} }, 0));</script>`;
@@ -205,7 +249,13 @@ async function site(): Promise<string> {
                   ? sheeted
                   : path === "/app/spin"
                     ? spinning
-                    : secrets,
+                    : path === "/app/accessible"
+                      ? accessible
+                      : path === "/app/crowded"
+                        ? crowded
+                        : path === "/app/dark"
+                          ? dark
+                          : secrets,
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -510,7 +560,7 @@ describe("layout of real captures", () => {
     const [mobile, desktop] = scanned.map((viewport) => {
       const blueprint =
         "capture" in viewport ? viewport.capture?.blueprint : undefined;
-      return blueprint?.schemaVersion === 3 ? blueprint.layout : undefined;
+      return blueprint?.schemaVersion === 4 ? blueprint.layout : undefined;
     });
     // Boxes that depend on no font: text widths differ between systems.
     const boxes = (layout: typeof mobile) =>
@@ -705,7 +755,7 @@ describe("tokens of real captures", () => {
 
     const { blueprint } = await manager.capture(session.id);
     const tokens =
-      blueprint?.schemaVersion === 3 ? blueprint.tokens : undefined;
+      blueprint?.schemaVersion === 4 ? blueprint.tokens : undefined;
 
     expect(tokens).toStrictEqual({
       colors: {
@@ -786,7 +836,7 @@ describe("tokens of real captures", () => {
 
     // The inline sheet comes after the linked one, whenever that loaded.
     expect(
-      blueprint?.schemaVersion === 3
+      blueprint?.schemaVersion === 4
         ? blueprint.tokens.customProperties
         : undefined,
     ).toStrictEqual([
@@ -802,6 +852,143 @@ describe("tokens of real captures", () => {
     );
     expect(order.every((index) => index >= 0)).toBe(true);
     expect(order).toStrictEqual(order.toSorted((a, b) => a - b));
+  }, 60_000);
+});
+
+describe("accessibility of real captures", () => {
+  it("records what the accessibility tree exposes, the contrast of text and small targets, without names", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/accessible`);
+
+    const { blueprint } = await manager.capture(session.id);
+    const accessibility =
+      blueprint?.schemaVersion === 4 ? blueprint.accessibility : undefined;
+
+    expect(blueprint?.limitations).toStrictEqual([]);
+    expect(accessibility?.roles).toStrictEqual({
+      banner: 1,
+      navigation: 1,
+      main: 1,
+      complementary: 0,
+      contentinfo: 1,
+      form: 1,
+      region: 0,
+      search: 0,
+      heading: 2,
+      link: 2,
+      button: 2,
+      image: 1,
+      textbox: 2,
+      searchbox: 0,
+      checkbox: 0,
+      radio: 0,
+      combobox: 0,
+      listbox: 0,
+      slider: 0,
+      spinbutton: 0,
+      switch: 0,
+      dialog: 0,
+      list: 0,
+      table: 0,
+      tablist: 0,
+      tab: 0,
+      menu: 0,
+      menuitem: 0,
+    });
+    expect(accessibility?.genericWidgets).toMatchObject({ button: 1, link: 0 });
+    expect(accessibility?.names.named).toMatchObject({
+      link: 1,
+      button: 2,
+      image: 0,
+      textbox: 2,
+    });
+    expect(accessibility?.names.unnamed).toMatchObject({
+      link: 1,
+      button: 0,
+      image: 1,
+      textbox: 0,
+    });
+    expect(accessibility?.names.sources).toStrictEqual({
+      contents: 2,
+      attribute: 1,
+      related_element: 1,
+      placeholder: 1,
+      other: 0,
+    });
+    const [link, image] = accessibility?.names.examples ?? [];
+    expect(accessibility?.names.examples).toStrictEqual([
+      { role: "link", element: "a", box: link?.box },
+      { role: "image", element: "img", box: image?.box },
+    ]);
+    expect(link?.box).not.toBeNull();
+    expect(image?.box).toMatchObject({ width: 40, height: 40 });
+    expect(accessibility?.headings).toStrictEqual({
+      levels: [1, 0, 1, 0, 0, 0],
+      skipped: 1,
+    });
+    // The link, the headings, the low paragraph, the label, the div button,
+    // the hidden button and the footer; the faded paragraph, the text on a
+    // gradient and the SVG text are unknown.
+    const [low] = accessibility?.contrast.examples ?? [];
+    expect(low?.box).toMatchObject({ x: 0, height: 24 });
+    expect(accessibility?.contrast).toStrictEqual({
+      checked: 8,
+      unknown: 3,
+      below: { normal: 1, large: 0 },
+      examples: [
+        {
+          element: "p",
+          box: low?.box,
+          color: "#aaaaaa",
+          background: "#ffffff",
+          ratio: 2.32,
+          fontSize: "16px",
+          fontWeight: "400",
+          large: false,
+        },
+      ],
+    });
+    expect(
+      Object.entries(accessibility?.targets.small ?? {}).filter(
+        ([, count]) => count > 0,
+      ),
+    ).toStrictEqual([["button", 1]]);
+    const [icon] = accessibility?.targets.examples ?? [];
+    expect(accessibility?.targets.examples).toStrictEqual([
+      { role: "button", element: "button", box: icon?.box },
+    ]);
+    expect(icon?.box).toMatchObject({ width: 16, height: 16 });
+    expect(JSON.stringify(blueprint)).not.toContain("name-secret");
+  }, 60_000);
+
+  it("leaves text on a dark canvas unknown, and checks it on a background", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/dark`);
+
+    const { blueprint } = await manager.capture(session.id);
+
+    expect(
+      blueprint?.schemaVersion === 4 && blueprint.accessibility?.contrast,
+    ).toStrictEqual({
+      checked: 1,
+      unknown: 1,
+      below: { normal: 0, large: 0 },
+      examples: [],
+    });
+  }, 60_000);
+
+  it("leaves the accessibility tree unread on a page of too many elements", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/crowded`);
+
+    const { blueprint } = await manager.capture(session.id);
+
+    expect(blueprint?.schemaVersion === 4 && blueprint.accessibility).toBe(
+      null,
+    );
+    expect(blueprint?.limitations).toStrictEqual([
+      "accessibility_not_captured",
+    ]);
   }, 60_000);
 });
 

@@ -1630,7 +1630,7 @@ describe("velltric", () => {
               deep: ["mobile", "tablet", "desktop"],
             },
             evidenceKinds: ["screenshot", "dom", "css"],
-            blueprintSchemaVersions: [1, 2, 3],
+            blueprintSchemaVersions: [1, 2, 3, 4],
             viewports: ["mobile", "tablet", "desktop"],
             events: false,
           },
@@ -1669,7 +1669,7 @@ describe("velltric", () => {
     ]);
     expect(output.stdout).toStrictEqual([
       "Velltric daemon is running: version 1.2.3, instance instance, port 43210.",
-      "  database schema 7; evidence: screenshot, dom, css; blueprint schema 1, 2, 3; viewports: mobile, tablet, desktop; events: no",
+      "  database schema 7; evidence: screenshot, dom, css; blueprint schema 1, 2, 3, 4; viewports: mobile, tablet, desktop; events: no",
       "  scan profiles: quick, deep, custom; quick: desktop; deep: mobile, tablet, desktop; custom: up to 3 viewports, named or sized 320 to 3840 wide and 320 to 2160 high",
       "  limits: 4 sessions, idle 15 min; 2 running and 20 waiting jobs of 120 s at most per viewport; screenshot 20 MB, HTML 10 MB, CSS 10 MB, blueprint 256 KiB",
       "  stored: 2 projects, 7 snapshots, 15 evidence files (3 MB), database 1 MB",

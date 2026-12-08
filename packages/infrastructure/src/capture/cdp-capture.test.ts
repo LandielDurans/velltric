@@ -1,11 +1,21 @@
-import { describe, expect, it } from "vitest";
-
-import { blueprintLimits, computedStyleProperties } from "@velltric/core";
+import type { CDPSession } from "playwright-core";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  blueprintLimits,
+  computedStyleProperties,
+  desktopViewport,
+} from "@velltric/core";
+
+import {
+  accessibilityMargin,
+  accessibilityTimeout,
+  accessibleNodesOf,
+  collectPage,
   type DomSnapshot,
   documentSheets,
   domTreeOf,
+  elementCountOf,
   type StyleSheetHeader,
   styledElementsOf,
 } from "./cdp-capture.js";
@@ -61,10 +71,10 @@ describe("domTreeOf", () => {
     // HTML, BODY, P and the pseudo-element; not the shadow I (7).
     expect(lightElements).toStrictEqual(
       new Map([
-        [3, { position: 2, media: undefined }],
-        [4, { position: 3, media: undefined }],
-        [5, { position: 4, media: "print" }],
-        [10, { position: 9, media: undefined }],
+        [3, { position: 2, name: "HTML", media: undefined }],
+        [4, { position: 3, name: "BODY", media: undefined }],
+        [5, { position: 4, name: "P", media: "print" }],
+        [10, { position: 9, name: "::before", media: undefined }],
       ]),
     );
     expect(document).toStrictEqual({
@@ -130,9 +140,9 @@ describe("documentSheets", () => {
     ...more,
   });
   const owners = new Map([
-    [10, { position: 3, media: undefined }],
-    [20, { position: 7, media: "print" }],
-    [30, { position: 5, media: undefined }],
+    [10, { position: 3, name: "STYLE", media: undefined }],
+    [20, { position: 7, name: "LINK", media: "print" }],
+    [30, { position: 5, name: "STYLE", media: undefined }],
   ]);
 
   it("lists the main document's sheets in their owners' order, each once, with their media", () => {
@@ -223,13 +233,17 @@ describe("styledElementsOf", () => {
     "18px",
     "19px",
     "rgba(0, 0, 0, 0.2) 0px 1px 2px 0px",
+    "url(a.png)",
+    "0.75",
+    "hidden",
+    "only dark",
   ];
   // The style summary's values, the layout's, then the tokens', in the order
   // of `computedStyleProperties`: a value of its own for each, so that
   // reading the wrong column shows.
   const values = [
     3, 4, 20, 5, 6, 7, 32, 11, 12, 13, 14, 21, 16, 17, 22, 18, 23, 24, 25, 26,
-    27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
+    27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46,
   ];
 
   function snapshot(
@@ -249,7 +263,7 @@ describe("styledElementsOf", () => {
   }
 
   it("lists kept elements with a non-empty box, once each, in document order", () => {
-    const result = styledElementsOf(
+    const { styles: result, positions } = styledElementsOf(
       snapshot(
         [3, 0, 1, 1, 2, 4, 5],
         [
@@ -312,7 +326,19 @@ describe("styledElementsOf", () => {
       borderBottomRightRadius: "18px",
       borderBottomLeftRadius: "19px",
       boxShadow: "rgba(0, 0, 0, 0.2) 0px 1px 2px 0px",
+      backgroundImage: "url(a.png)",
+      opacity: "0.75",
+      visibility: "hidden",
+      colorScheme: "only dark",
+      ownText: false,
     });
+    expect(positions).toStrictEqual(
+      new Map([
+        [0, 0],
+        [1, 1],
+        [3, 2],
+      ]),
+    );
     expect(new Set(values).size).toBe(values.length);
     expect(values).toHaveLength(computedStyleProperties.length);
     expect(result[1]?.color).toBe("rgb(1, 2, 3)");
@@ -327,7 +353,7 @@ describe("styledElementsOf", () => {
       parentIndex: [-1, 0, 1, 2, 3, 2, 5, 2, 10, 7, 7],
       nodeName: [1, 0, 0, 1, 2, 1, 2, 1, 1, 2, 2],
     };
-    const result = styledElementsOf(
+    const { styles: result } = styledElementsOf(
       {
         strings,
         documents: [
@@ -384,11 +410,492 @@ describe("styledElementsOf", () => {
       ],
     };
 
-    expect(styledElementsOf(many, new Set(indices))).toHaveLength(
+    expect(styledElementsOf(many, new Set(indices)).styles).toHaveLength(
       blueprintLimits.styledElements + 1,
     );
     expect(
       styledElementsOf({ strings, documents: [{ nodes: {} }] }, new Set([0])),
+    ).toStrictEqual({ styles: [], positions: new Map() });
+  });
+
+  it("marks the elements that hold a text node with more than whitespace", () => {
+    // 0 BODY; 1 DIV with text; 3 DIV with a no-break space, a space, a
+    // line break and a tab; 5 SPAN with CDATA; 7 DIV whose text is in its
+    // child, 8 SPAN.
+    const text = [...strings, "\u00a0 \n\t", "x", "  hi  "];
+    const at = (value: string) => text.indexOf(value);
+    const result = styledElementsOf(
+      {
+        strings: text,
+        documents: [
+          {
+            nodes: {
+              parentIndex: [-1, 0, 1, 0, 3, 0, 5, 0, 7, 8, 9],
+              nodeType: [1, 1, 3, 1, 3, 1, 4, 1, 1, 3, 3],
+              nodeName: [0, 1, -1, 1, -1, 2, -1, 1, 2, -1, -1],
+              nodeValue: [
+                -1,
+                -1,
+                at("  hi  "),
+                -1,
+                at("\u00a0 \n\t"),
+                -1,
+                at("x"),
+                -1,
+                -1,
+                at("x"),
+                -1,
+              ],
+            },
+            layout: {
+              nodeIndex: [0, 1, 3, 5, 7, 8],
+              styles: Array.from({ length: 6 }, () => values),
+              bounds: Array.from({ length: 6 }, () => [0, 0, 10, 10]),
+            },
+          },
+        ],
+      },
+      new Set([0, 1, 3, 5, 7, 8]),
+    ).styles;
+
+    expect(
+      result.map((element) => [element.name, element.ownText]),
+    ).toStrictEqual([
+      ["BODY", false],
+      ["DIV", true],
+      ["DIV", false],
+      ["SPAN", true],
+      ["DIV", false],
+      ["SPAN", true],
+    ]);
+  });
+});
+
+describe("accessibleNodesOf", () => {
+  const lightElements = new Map([
+    [11, { position: 4, name: "BUTTON", media: undefined }],
+    [12, { position: 2, name: "H2", media: undefined }],
+    [13, { position: 6, name: "IMG", media: undefined }],
+    [14, { position: 8, name: "DIV", media: undefined }],
+  ]);
+  const positions = new Map([
+    [4, 1],
+    [2, 0],
+  ]);
+  const name = (
+    value: unknown,
+    sources: { type?: string; value?: unknown; superseded?: boolean }[] = [],
+  ) => ({ value, sources });
+
+  it("joins the counted nodes to their elements, in document order, without their names", () => {
+    const nodes = accessibleNodesOf(
+      [
+        {
+          role: { value: "button" },
+          name: name("Send", [
+            { type: "attribute", superseded: true, value: { value: "x" } },
+            { type: "contents", value: { value: "Send" } },
+          ]),
+          backendDOMNodeId: 11,
+        },
+        {
+          role: { value: "heading" },
+          name: name("Title", [{ type: "contents", value: {} }]),
+          properties: [
+            { name: "focusable", value: { value: true } },
+            { name: "level", value: { value: 2 } },
+          ],
+          backendDOMNodeId: 12,
+        },
+        {
+          role: { value: "image" },
+          name: name(""),
+          backendDOMNodeId: 13,
+        },
+      ],
+      lightElements,
+      positions,
+    );
+
+    expect(nodes).toStrictEqual([
+      {
+        role: "heading",
+        name: "contents",
+        level: 2,
+        element: "H2",
+        styled: 0,
+      },
+      {
+        role: "button",
+        name: "contents",
+        level: null,
+        element: "BUTTON",
+        styled: 1,
+      },
+      { role: "image", name: null, level: null, element: "IMG", styled: -1 },
+    ]);
+    expect(JSON.stringify(nodes)).not.toContain("Send");
+    expect(JSON.stringify(nodes)).not.toContain("Title");
+  });
+
+  it.each([
+    ["contents", "contents"],
+    ["attribute", "attribute"],
+    ["relatedElement", "related_element"],
+    ["placeholder", "placeholder"],
+    ["implicit", "other"],
+    ["style", "other"],
+    [undefined, "other"],
+  ])("reads a name from a source of type %s as %s", (type, expected) => {
+    const [node] = accessibleNodesOf(
+      [
+        {
+          role: { value: "button" },
+          name: name("Go", [
+            { ...(type === undefined ? {} : { type }), value: {} },
+          ]),
+          backendDOMNodeId: 11,
+        },
+      ],
+      lightElements,
+      positions,
+    );
+
+    expect(node?.name).toBe(expected);
+  });
+
+  it.each([
+    ["no source", name("Go")],
+    [
+      "only superseded sources",
+      name("Go", [{ type: "contents", superseded: true, value: {} }]),
+    ],
+    ["sources without a value", name("Go", [{ type: "contents" }])],
+  ])("reads a name with %s as from another source", (_description, value) => {
+    const [node] = accessibleNodesOf(
+      [{ role: { value: "link" }, name: value, backendDOMNodeId: 11 }],
+      lightElements,
+      positions,
+    );
+
+    expect(node?.name).toBe("other");
+  });
+
+  it.each([
+    ["an empty name", name("")],
+    ["a name of whitespace", name(" \n\t")],
+    ["a name that is not text", name(3, [{ type: "contents", value: {} }])],
+    ["no name", undefined],
+  ])("reads %s as none", (_description, value) => {
+    const [node] = accessibleNodesOf(
+      [
+        {
+          role: { value: "link" },
+          ...(value === undefined ? {} : { name: value }),
+          backendDOMNodeId: 11,
+        },
+      ],
+      lightElements,
+      positions,
+    );
+
+    expect(node?.name).toBeNull();
+  });
+
+  it("leaves out ignored nodes, other roles, and nodes of no kept element", () => {
+    expect(
+      accessibleNodesOf(
+        [
+          { ignored: true, role: { value: "button" }, backendDOMNodeId: 11 },
+          { role: { value: "generic" }, backendDOMNodeId: 14 },
+          { role: { value: "StaticText" }, backendDOMNodeId: 14 },
+          { role: { value: "RootWebArea" }, backendDOMNodeId: 14 },
+          { role: { value: 1 }, backendDOMNodeId: 14 },
+          { role: {}, backendDOMNodeId: 14 },
+          {},
+          { role: { value: "button" } },
+          { role: { value: "button" }, backendDOMNodeId: 99 },
+        ],
+        lightElements,
+        positions,
+      ),
+    ).toStrictEqual([]);
+  });
+
+  it("keeps a heading level only when it is a number", () => {
+    const [node] = accessibleNodesOf(
+      [
+        {
+          role: { value: "heading" },
+          properties: [{ name: "level", value: { value: "2" } }],
+          backendDOMNodeId: 14,
+        },
+      ],
+      lightElements,
+      positions,
+    );
+
+    expect(node).toStrictEqual({
+      role: "heading",
+      name: null,
+      level: null,
+      element: "DIV",
+      styled: -1,
+    });
+  });
+});
+
+describe("collectPage accessibility", () => {
+  // 0 document, 1 HTML, 2 BODY, 3 BUTTON.
+  const page: DomSnapshot = {
+    strings: ["#document", "HTML", "BODY", "BUTTON"],
+    documents: [
+      {
+        nodes: {
+          parentIndex: [-1, 0, 1, 2],
+          nodeType: [9, 1, 1, 1],
+          nodeName: [0, 1, 2, 3],
+          backendNodeId: [1, 2, 3, 4],
+        },
+      },
+    ],
+  };
+  const button = {
+    role: { value: "button" },
+    name: { value: "Send-name", sources: [{ type: "contents", value: {} }] },
+    backendDOMNodeId: 4,
+  };
+
+  /** A session answering every call, and the tree as `tree` does. */
+  function session(
+    snapshot: DomSnapshot,
+    tree: () => Promise<unknown>,
+  ): { session: CDPSession; calls: string[] } {
+    const calls: string[] = [];
+    const answers: Record<string, () => Promise<unknown>> = {
+      "Page.getFrameTree": () =>
+        Promise.resolve({ frameTree: { frame: { id: "main" } } }),
+      "DOMSnapshot.captureSnapshot": () => Promise.resolve(snapshot),
+      "Page.getLayoutMetrics": () =>
+        Promise.resolve({ cssContentSize: { width: 100, height: 100 } }),
+      "Page.captureScreenshot": () => Promise.resolve({ data: "iVBORw==" }),
+      "Accessibility.getFullAXTree": tree,
+    };
+    const fake = {
+      send: (method: string) => {
+        calls.push(method);
+        return answers[method]?.() ?? Promise.resolve({});
+      },
+      on: () => fake,
+      off: () => fake,
+    };
+    return { session: fake as unknown as CDPSession, calls };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reads the tree last and keeps its nodes without their names", async () => {
+    const { session: cdp, calls } = session(page, () =>
+      Promise.resolve({ nodes: [button] }),
+    );
+
+    const capture = await collectPage(cdp, "https://app.example/");
+
+    expect(capture.accessibility).toStrictEqual([
+      {
+        role: "button",
+        name: "contents",
+        level: null,
+        element: "BUTTON",
+        styled: -1,
+      },
+    ]);
+    expect(JSON.stringify(capture)).not.toContain("Send-name");
+    expect(calls.at(-1)).toBe("Accessibility.getFullAXTree");
+  });
+
+  it("leaves the tree out when reading it fails", async () => {
+    const { session: cdp } = session(page, () =>
+      Promise.reject(new Error("Accessibility is unavailable.")),
+    );
+
+    const capture = await collectPage(cdp, "https://app.example/");
+
+    expect(capture.accessibility).toBeUndefined();
+    expect(capture.limitations).toStrictEqual([]);
+  });
+
+  it("leaves the tree out when reading it takes too long", async () => {
+    vi.useFakeTimers();
+    const { session: cdp } = session(
+      page,
+      () => new Promise<never>(() => undefined),
+    );
+
+    const pending = collectPage(cdp, "https://app.example/");
+    await vi.advanceTimersByTimeAsync(accessibilityTimeout - 1);
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect((await pending).accessibility).toBeUndefined();
+  });
+
+  it.each([
+    ["no nodes", {}],
+    ["a node that is not an object", { nodes: [null] }],
+    [
+      "properties that are not a list",
+      { nodes: [{ ...button, properties: {} }] },
+    ],
+    [
+      "name sources that are not a list",
+      { nodes: [{ ...button, name: { value: "Send-name", sources: {} } }] },
+    ],
+  ])(
+    "leaves the tree out, and keeps the capture, on a reply with %s",
+    async (_description, reply) => {
+      const { session: cdp } = session(page, () => Promise.resolve(reply));
+
+      const capture = await collectPage(cdp, "https://app.example/");
+
+      expect(capture.accessibility).toBeUndefined();
+      expect(capture.screenshot.length).toBeGreaterThan(0);
+    },
+  );
+
+  it("reads the tree only within the time the capture has left", async () => {
+    vi.useFakeTimers();
+    const timeout = accessibilityMargin + 4_000;
+    const { session: cdp } = session(
+      page,
+      () => new Promise<never>(() => undefined),
+    );
+
+    const pending = collectPage(
+      cdp,
+      "https://app.example/",
+      desktopViewport,
+      timeout,
+    );
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(timeout - accessibilityMargin - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(settled).toBe(true);
+    expect((await pending).accessibility).toBeUndefined();
+  });
+
+  it("does not read the tree when the capture has no time left for it", async () => {
+    const { session: cdp, calls } = session(page, () =>
+      Promise.resolve({ nodes: [button] }),
+    );
+
+    const capture = await collectPage(
+      cdp,
+      "https://app.example/",
+      desktopViewport,
+      accessibilityMargin,
+    );
+
+    expect(capture.accessibility).toBeUndefined();
+    expect(calls).not.toContain("Accessibility.getFullAXTree");
+  });
+
+  it("counts elements alone, those of shadow trees included", () => {
+    // A document, an element with text, a comment and a shadow root holding
+    // an element.
+    expect(
+      elementCountOf({
+        strings: [],
+        documents: [
+          {
+            nodes: {
+              parentIndex: [-1, 0, 1, 1, 1, 4],
+              nodeType: [9, 1, 3, 8, 11, 1],
+              shadowRootType: { index: [4] },
+            },
+          },
+        ],
+      }),
+    ).toBe(2);
+    expect(elementCountOf({ strings: [], documents: [] })).toBe(0);
+  });
+
+  it("counts the elements of shadow trees toward the bound", async () => {
+    const count = blueprintLimits.accessibilityElements;
+    // The document, a host, its shadow root, then `count` elements in it.
+    const shadowed: DomSnapshot = {
+      strings: ["#document", "I", "#document-fragment"],
+      documents: [
+        {
+          nodes: {
+            parentIndex: [-1, 0, 1, ...Array.from({ length: count }, () => 2)],
+            nodeType: [9, 1, 11, ...Array.from({ length: count }, () => 1)],
+            nodeName: [0, 1, 2, ...Array.from({ length: count }, () => 1)],
+            backendNodeId: Array.from(
+              { length: count + 3 },
+              (_, index) => index + 1,
+            ),
+            shadowRootType: { index: [2] },
+          },
+        },
+      ],
+    };
+    expect(elementCountOf(shadowed)).toBe(count + 1);
+
+    const { session: cdp, calls } = session(shadowed, () =>
+      Promise.resolve({ nodes: [] }),
+    );
+    const capture = await collectPage(cdp, "https://app.example/");
+
+    expect(capture.accessibility).toBeUndefined();
+    expect(capture.limitations).toStrictEqual(["shadow_roots_not_captured"]);
+    expect(calls).not.toContain("Accessibility.getFullAXTree");
+  });
+
+  it("does not read the tree of a page of more elements than its bound", async () => {
+    const count = blueprintLimits.accessibilityElements;
+    // The document, then `elements` elements in a row under it.
+    const crowded = (elements: number): DomSnapshot => ({
+      strings: ["#document", "I"],
+      documents: [
+        {
+          nodes: {
+            parentIndex: [-1, ...Array.from({ length: elements }, () => 0)],
+            nodeType: [9, ...Array.from({ length: elements }, () => 1)],
+            nodeName: [0, ...Array.from({ length: elements }, () => 1)],
+            backendNodeId: Array.from(
+              { length: elements + 1 },
+              (_, index) => index + 1,
+            ),
+          },
+        },
+      ],
+    });
+
+    const over = session(crowded(count + 1), () =>
+      Promise.resolve({ nodes: [] }),
+    );
+    const capture = await collectPage(over.session, "https://app.example/");
+    expect(capture.accessibility).toBeUndefined();
+    expect(over.calls).not.toContain("Accessibility.getFullAXTree");
+
+    const within = session(crowded(count), () =>
+      Promise.resolve({ nodes: [] }),
+    );
+    expect(
+      (await collectPage(within.session, "https://app.example/")).accessibility,
     ).toStrictEqual([]);
   });
 });

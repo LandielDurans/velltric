@@ -643,6 +643,7 @@ export class SessionManager {
             document: input.raw.document,
             styles: input.raw.styles,
             css: input.css,
+            accessibility: input.raw.accessibility,
             limitations: input.limitations,
             snapshotId: input.snapshotId,
             evidence: input.evidence.map((entry) => ({
