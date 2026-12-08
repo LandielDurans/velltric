@@ -51,6 +51,7 @@ const blockLayout = {
   opacity: "1",
   visibility: "visible",
   colorScheme: "normal",
+  classes: "",
   ownText: false,
 };
 
@@ -483,14 +484,15 @@ describe("blueprintMarkdown layout", () => {
   });
 
   it("says that a blueprint of schema version 1 has no layout and no tokens", () => {
-    const { layout, tokens, accessibility, ...fields } = blueprint;
+    const { layout, tokens, accessibility, components, ...fields } = blueprint;
     const markdown = blueprintMarkdown({ ...fields, schemaVersion: 1 });
 
     expect(layout.page.width).toBe(1280);
     expect(tokens.colors.text).toHaveLength(1);
     expect(accessibility).not.toBeNull();
+    expect(components.found).toBe(0);
     expect(markdown).toContain(
-      "## Layout\n\nNot recorded: a blueprint of schema version 1 has no layout.\n\n## Design tokens\n\nNot recorded: a blueprint of schema version 1 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 1 has no accessibility.\n\n## Provenance",
+      "## Layout\n\nNot recorded: a blueprint of schema version 1 has no layout.\n\n## Design tokens\n\nNot recorded: a blueprint of schema version 1 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 1 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 1 has no components.\n\n## Provenance",
     );
     expect(markdown).toContain(", schema version 1, revision 1");
   });
@@ -630,14 +632,15 @@ describe("blueprintMarkdown tokens", () => {
   });
 
   it("says that a blueprint of schema version 2 has no tokens", () => {
-    const { tokens, accessibility, ...fields } = blueprint;
+    const { tokens, accessibility, components, ...fields } = blueprint;
     const markdown = blueprintMarkdown({ ...fields, schemaVersion: 2 });
 
     expect(tokens.typography).toHaveLength(1);
     expect(accessibility).not.toBeNull();
+    expect(components.items).toHaveLength(0);
     expect(markdown).toContain("## Layout\n\n- Page: 1280 × 800");
     expect(markdown).toContain(
-      "## Design tokens\n\nNot recorded: a blueprint of schema version 2 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 2 has no accessibility.\n\n## Provenance",
+      "## Design tokens\n\nNot recorded: a blueprint of schema version 2 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 2 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 2 has no components.\n\n## Provenance",
     );
   });
 });
@@ -750,7 +753,7 @@ describe("blueprintMarkdown accessibility", () => {
         "- The first 1 of 1:",
         "  - button on ` button ` at (4, 8), 16 × 12",
         "",
-        "## Provenance",
+        "## Components",
       ].join("\n"),
     );
   });
@@ -802,24 +805,154 @@ describe("blueprintMarkdown accessibility", () => {
       "- Below 4.5:1: 0 elements; large text below 3:1: 0 elements\n\n### Targets",
     );
     expect(empty).toContain(
-      "- Smaller than 24 × 24, inline links apart: none\n\n## Provenance",
+      "- Smaller than 24 × 24, inline links apart: none\n\n## Components",
     );
   });
 
   it("says when the accessibility tree was not read", () => {
     expect(blueprintMarkdown({ ...blueprint, accessibility: null })).toContain(
-      "## Accessibility\n\nNot recorded: the accessibility tree was not read.\n\n## Provenance",
+      "## Accessibility\n\nNot recorded: the accessibility tree was not read.\n\n## Components",
     );
   });
 
   it("says that a blueprint of schema version 3 has no accessibility", () => {
-    const { accessibility, ...fields } = blueprint;
+    const { accessibility, components, ...fields } = blueprint;
     const markdown = blueprintMarkdown({ ...fields, schemaVersion: 3 });
 
     expect(accessibility).not.toBeNull();
+    expect(components.found).toBe(0);
     expect(markdown).toContain("## Design tokens\n\nValues used");
     expect(markdown).toContain(
-      "## Accessibility\n\nNot recorded: a blueprint of schema version 3 has no accessibility.\n\n## Provenance",
+      "## Accessibility\n\nNot recorded: a blueprint of schema version 3 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 3 has no components.\n\n## Provenance",
+    );
+  });
+});
+
+describe("blueprintMarkdown components", () => {
+  const box = { x: 4, y: 8, width: 300, height: 200 };
+  const card = {
+    id: "component-1",
+    element: "article",
+    role: "region" as const,
+    outline: "article > (img, h3, p, div, a+)",
+    classes: ["card", "card-wide"],
+    instances: 6,
+    elements: { min: 8, max: 9 },
+    parents: { total: 2, grid: 1, flex: 1, other: 0 },
+    width: { min: 300, max: 300 },
+    height: { min: 200, max: 240 },
+    boxes: [box, { ...box, x: 312 }],
+    styles: {
+      backgroundColor: "#ffffff",
+      color: null,
+      fontSize: "16px",
+      fontWeight: null,
+      padding: "16px 24px",
+      borderWidth: "0px",
+      borderRadius: "8px",
+      boxShadow: "rgba(0, 0, 0, 0.2) 0px 1px 2px 0px",
+    },
+  };
+  const hostile = {
+    ...card,
+    id: "component-2",
+    element: "x-<b>`evil`</b>",
+    role: null,
+    outline: "[x](https://evil.example) > (img)",
+    classes: [],
+    instances: 3,
+    elements: { min: 2, max: 2 },
+    parents: { total: 1, grid: 0, flex: 0, other: 1 },
+    width: { min: 10, max: 10 },
+    height: { min: 10, max: 10 },
+    boxes: [box, box, box],
+    styles: {
+      backgroundColor: "<img src=x onerror=alert(1)>",
+      color: null,
+      fontSize: null,
+      fontWeight: null,
+      padding: null,
+      borderWidth: null,
+      borderRadius: null,
+      boxShadow: null,
+    },
+  };
+  const markdown = blueprintMarkdown({
+    ...blueprint,
+    components: { found: 3, items: [card, hostile] },
+  });
+  const lines = markdown.split("\n");
+
+  it("writes the Components section between Accessibility and Provenance", () => {
+    const at = (line: string) => lines.indexOf(line);
+
+    expect(at("## Components")).toBeGreaterThan(at("## Accessibility"));
+    expect(at("## Components")).toBeLessThan(at("## Provenance"));
+    expect(markdown).toContain(
+      [
+        "## Components",
+        "",
+        "Inferred from structures the page repeats, by element names: not components of its source.",
+        "",
+        "- Listed: 2 of 3 found",
+        "",
+        "### component-1: ` article > (img, h3, p, div, a+) `",
+        "",
+        "- 6 instances of 8 to 9 elements, in 2 parents: grid 1, flex 1",
+        "- Root ` article `, role region, classes ` card ` ` card-wide `",
+        "- Size: 300 × 200 to 240",
+        "- Shared styles: background ` #ffffff `, font size ` 16px `, padding ` 16px 24px `, border width ` 0px `, radius ` 8px `, shadow ` rgba(0, 0, 0, 0.2) 0px 1px 2px 0px `",
+        "- Differing between instances: text color, font weight",
+        "- The first 2 instances:",
+        "  - at (4, 8), 300 × 200",
+        "  - at (312, 8), 300 × 200",
+        "",
+        "### component-2: ` [x](https://evil.example) > (img) `",
+        "",
+        "- 3 instances of 2 elements, in 1 parent: other 1",
+        "- Root `` x-<b>`evil`</b> ``",
+        "- Size: 10 × 10",
+        "- Shared styles: background ` <img src=x onerror=alert(1)> `",
+        "- Differing between instances: text color, font size, font weight, padding, border width, radius, shadow",
+        "- The first 3 instances:",
+        "  - at (4, 8), 300 × 200",
+        "  - at (4, 8), 300 × 200",
+        "  - at (4, 8), 300 × 200",
+        "",
+        "## Provenance",
+      ].join("\n"),
+    );
+  });
+
+  it("lets no value become a link or HTML", () => {
+    for (const line of lines) {
+      const markup = outsideCode(line);
+      expect(markup).not.toMatch(/<[a-z/!]/i);
+      expect(markup).not.toMatch(/\]\(/);
+    }
+  });
+
+  it("says when none were found, and that the derived blueprint has none", () => {
+    expect(blueprint.components).toStrictEqual({ found: 0, items: [] });
+    expect(blueprintMarkdown(blueprint)).toContain(
+      "## Components\n\nInferred from structures the page repeats, by element names: not components of its source.\n\n- None found\n\n## Provenance",
+    );
+  });
+
+  it("says that a blueprint of schema version 4 has no components", () => {
+    const { components, ...fields } = blueprint;
+    const markdown = blueprintMarkdown({ ...fields, schemaVersion: 4 });
+
+    expect(components.items).toHaveLength(0);
+    expect(markdown).toContain("## Accessibility\n\nObservations");
+    expect(markdown).toContain(
+      "## Components\n\nNot recorded: a blueprint of schema version 4 has no components.\n\n## Provenance",
+    );
+  });
+
+  it("names class names and component outlines in its notice", () => {
+    expect(markdown).toContain(
+      "class names, custom property names, component outlines,",
     );
   });
 });

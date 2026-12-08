@@ -245,6 +245,16 @@ export function styledElementsOf(
   const positions = new Map(
     kept.map((element, position) => [element.index, position]),
   );
+  // An element's `class` attribute, the first one, as written.
+  const classesOf = (index: number) => {
+    const pairs = main?.nodes.attributes?.[index] ?? [];
+    for (let at = 0; at + 1 < pairs.length; at += 2) {
+      if (string(pairs[at]) === "class") {
+        return string(pairs[at + 1]);
+      }
+    }
+    return "";
+  };
   // The parents of text nodes with more than whitespace.
   const nodeTypes = main?.nodes.nodeType ?? [];
   const textParents = new Set<number>();
@@ -320,6 +330,7 @@ export function styledElementsOf(
       visibility: value("visibility"),
       colorScheme: value("color-scheme"),
       ownText: textParents.has(index),
+      classes: classesOf(index),
     };
   });
   return { styles, positions };

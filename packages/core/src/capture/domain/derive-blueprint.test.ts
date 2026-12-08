@@ -134,6 +134,7 @@ const blockLayout = {
   opacity: "1",
   visibility: "visible",
   colorScheme: "normal",
+  classes: "",
   ownText: false,
 };
 
@@ -1223,6 +1224,7 @@ describe("deriveBlueprint accessibility", () => {
     ).toStrictEqual([]);
     expect(derive(page(), { styles }).limitations).toStrictEqual([
       "accessibility_truncated",
+      "components_truncated",
       "layout_truncated",
       "styles_truncated",
       "tokens_truncated",
@@ -1231,6 +1233,7 @@ describe("deriveBlueprint accessibility", () => {
       derive(page(), { styles, accessibility: undefined }).limitations,
     ).toStrictEqual([
       "accessibility_not_captured",
+      "components_truncated",
       "layout_truncated",
       "styles_truncated",
       "tokens_truncated",
@@ -1251,6 +1254,84 @@ describe("deriveBlueprint accessibility", () => {
   });
 });
 
+describe("deriveBlueprint components", () => {
+  /** Three cards in a grid, each with a heading and a link. */
+  const cards = (classes: (index: number) => string) => [
+    styled("BODY"),
+    styled("MAIN", { parent: 0, display: "grid" }),
+    ...[0, 1, 2].flatMap((index) => {
+      const at = 2 + 3 * index;
+      return [
+        styled("ARTICLE", {
+          parent: 1,
+          box: { x: 400 * index, y: 0, width: 380, height: 200 },
+          backgroundColor: "rgb(250, 250, 250)",
+          classes: classes(index),
+        }),
+        styled("H3", { parent: at }),
+        styled("A", { parent: at }),
+      ];
+    }),
+  ];
+
+  it("derives them from the styled elements, their classes and roles", () => {
+    const blueprint = derive(page(), {
+      styles: cards((index) => `card user-4821${String(index)}`),
+      accessibility: [2, 5, 8].map((styledAt): AccessibleNode => ({
+        role: "region",
+        name: "contents",
+        level: null,
+        element: "ARTICLE",
+        styled: styledAt,
+      })),
+    });
+
+    expect(blueprint.components.found).toBe(1);
+    expect(blueprint.components.items[0]).toMatchObject({
+      id: "component-1",
+      element: "article",
+      role: "region",
+      outline: "article > (h3, a)",
+      classes: ["card"],
+      instances: 3,
+      parents: { total: 1, grid: 1, flex: 0, other: 0 },
+      styles: { backgroundColor: "#fafafa" },
+    });
+    expect(blueprint.limitations).toStrictEqual([]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("keeps no class name that carries a secret", () => {
+    const blueprint = derive(page(), {
+      styles: cards(() => `card x-${fakeJwt}`),
+    });
+
+    expect(blueprint.components.items[0]?.classes).toStrictEqual(["card"]);
+    expect(JSON.stringify(blueprint)).not.toContain(fakeJwt.slice(0, 20));
+  });
+
+  it("records components_truncated when more qualify than are listed", () => {
+    // Groups of three `x-n > b`, each group a component of its own.
+    const styles = [styled("BODY")];
+    for (let group = 0; group <= blueprintLimits.components; group += 1) {
+      const holder = styles.length;
+      styles.push(styled("DIV", { parent: 0 }));
+      for (let instance = 0; instance < 3; instance += 1) {
+        const root = styles.length;
+        styles.push(
+          styled(`X-${String(group)}`, { parent: holder }),
+          styled("B", { parent: root }),
+        );
+      }
+    }
+    const blueprint = derive(page(), { styles });
+
+    expect(blueprint.components.found).toBe(blueprintLimits.components + 1);
+    expect(blueprint.limitations).toStrictEqual(["components_truncated"]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+});
+
 describe("deriveBlueprint identity, coverage and provenance", () => {
   it("states what it covers, what it does not, and where it comes from", () => {
     const blueprint = derive(page(), {
@@ -1258,7 +1339,7 @@ describe("deriveBlueprint identity, coverage and provenance", () => {
     });
 
     expect(blueprint).toMatchObject({
-      schemaVersion: 4,
+      schemaVersion: 5,
       kind: "reference",
       id: ids.blueprint,
       projectId: ids.project,

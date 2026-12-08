@@ -237,6 +237,9 @@ describe("styledElementsOf", () => {
     "0.75",
     "hidden",
     "only dark",
+    "class",
+    "card main",
+    "id",
   ];
   // The style summary's values, the layout's, then the tokens', in the order
   // of `computedStyleProperties`: a value of its own for each, so that
@@ -255,7 +258,12 @@ describe("styledElementsOf", () => {
       strings,
       documents: [
         {
-          nodes: { nodeName: [0, 1, 2, 1, 1, 10] },
+          nodes: {
+            nodeName: [0, 1, 2, 1, 1, 10],
+            // BODY: an id whose value is "class", then a class; the first
+            // DIV: two classes, the first read; the second DIV: none.
+            attributes: [[49, 47, 47, 48], [47, 1, 47, 2], [], []],
+          },
           layout: { nodeIndex, styles, bounds },
         },
       ],
@@ -331,7 +339,13 @@ describe("styledElementsOf", () => {
       visibility: "hidden",
       colorScheme: "only dark",
       ownText: false,
+      classes: "card main",
     });
+    expect(result.map((element) => element.classes)).toStrictEqual([
+      "card main",
+      "DIV",
+      "",
+    ]);
     expect(positions).toStrictEqual(
       new Map([
         [0, 0],

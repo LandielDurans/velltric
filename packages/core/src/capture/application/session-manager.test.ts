@@ -181,6 +181,7 @@ const blockLayout = {
   opacity: "1",
   visibility: "visible",
   colorScheme: "normal",
+  classes: "",
   ownText: false,
 };
 
@@ -1234,7 +1235,7 @@ describe("SessionManager capture blueprints", () => {
     const { blueprint } = await manager.capture(session.id);
 
     const layout =
-      blueprint?.schemaVersion === 4 ? blueprint.layout : undefined;
+      blueprint?.schemaVersion === 5 ? blueprint.layout : undefined;
     expect(layout?.page).toStrictEqual({
       width: 1501,
       height: 3000,
@@ -1272,7 +1273,7 @@ describe("SessionManager capture blueprints", () => {
     const { blueprint, evidence } = await manager.capture(session.id);
 
     expect(
-      blueprint?.schemaVersion === 4
+      blueprint?.schemaVersion === 5
         ? blueprint.tokens.customProperties
         : undefined,
     ).toStrictEqual([{ name: "--brand", value: "#333333" }]);
@@ -1311,14 +1312,14 @@ describe("SessionManager capture blueprints", () => {
 
     expect(stored.snapshot.limitations).toStrictEqual(["css_too_large"]);
     expect(
-      stored.blueprint?.schemaVersion === 4
+      stored.blueprint?.schemaVersion === 5
         ? stored.blueprint.layout.breakpoints
         : undefined,
     ).toStrictEqual([{ feature: "min-width", width: "768px", conditions: 1 }]);
     expect(stored.blueprint?.limitations).toStrictEqual(["css_too_large"]);
     expect(unread.snapshot.limitations).toStrictEqual(["css_too_large"]);
     expect(
-      unread.blueprint?.schemaVersion === 4
+      unread.blueprint?.schemaVersion === 5
         ? unread.blueprint.layout.breakpoints
         : undefined,
     ).toStrictEqual([]);

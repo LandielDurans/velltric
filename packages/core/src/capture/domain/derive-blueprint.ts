@@ -4,7 +4,7 @@ import {
   type BlueprintLimitation,
   blueprintLimits,
   blueprintSchemaVersion,
-  type BlueprintV4,
+  type BlueprintV5,
   type FormFieldKind,
   formFieldKinds,
   type LandmarkElement,
@@ -22,6 +22,7 @@ import {
   type AccessibleNode,
   deriveAccessibility,
 } from "./derive-accessibility.js";
+import { deriveComponents } from "./derive-components.js";
 import { deriveLayout, type LaidOutElement } from "./derive-layout.js";
 import { deriveTokens } from "./derive-tokens.js";
 import {
@@ -40,6 +41,8 @@ export interface StyledElement
   extends StyleValues, LaidOutElement, TokenValues, AccessibilityValues {
   /** Whether it holds a text node with more than whitespace. */
   readonly ownText: boolean;
+  /** Its `class` attribute, as read; empty when it has none. */
+  readonly classes: string;
 }
 
 /** What a blueprint is derived from: one snapshot and what it observed. */
@@ -350,17 +353,19 @@ const blockElements: ReadonlySet<string> = new Set([
 /**
  * Derives a reference blueprint from one snapshot: the structure of its main
  * document, the computed styles of its rendered elements, their layout,
- * their design tokens and what its accessibility tree exposes.
+ * their design tokens, what its accessibility tree exposes and the
+ * structures it repeats.
  * Pure: every value taken from the page is sanitized as evidence is (URLs
  * lose credentials, query string and fragment; texts have their secrets
  * redacted) and bounded by `blueprintLimits`. The tree is walked without
  * recursion, and the work is linear in the document, the styles and the
- * style sheets, apart from ranking flex and grid containers.
+ * style sheets, apart from ranking flex and grid containers and checking
+ * which repeated structures hold others.
  */
 export function deriveBlueprint(
   source: BlueprintSource,
   urlParser: UrlParser,
-): BlueprintV4 {
+): BlueprintV5 {
   const limitations = new Set<BlueprintLimitation>(source.limitations);
   // The origin is read before secrets are redacted: a host that looks like a
   // token must still match itself.
@@ -696,6 +701,14 @@ export function deriveBlueprint(
     // Contrast and targets are read from the same elements.
     limitations.add("accessibility_truncated");
   }
+  const components = deriveComponents({
+    elements: styles,
+    nodes: source.accessibility,
+    clean: value,
+  });
+  if (components.truncated || styles !== source.styles) {
+    limitations.add("components_truncated");
+  }
 
   return {
     schemaVersion: blueprintSchemaVersion,
@@ -738,6 +751,7 @@ export function deriveBlueprint(
     layout: layout.layout,
     tokens: tokens.tokens,
     accessibility: accessibility.accessibility,
+    components: components.components,
     coverage: {
       pages: 1,
       viewports: [
