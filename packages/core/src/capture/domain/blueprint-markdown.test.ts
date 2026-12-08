@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import type { UrlParser } from "../../workspace/index.js";
 import {
+  accessibilityRoles,
+  namedRoles,
+  nameSources,
+  widgetRoles,
+} from "./blueprint.js";
+import {
   blueprintMarkdown,
   markdownCode,
   markdownText,
@@ -41,6 +47,11 @@ const blockLayout = {
   borderBottomRightRadius: "0px",
   borderBottomLeftRadius: "0px",
   boxShadow: "none",
+  backgroundImage: "none",
+  opacity: "1",
+  visibility: "visible",
+  colorScheme: "normal",
+  ownText: false,
 };
 
 const parser: UrlParser = {
@@ -129,6 +140,7 @@ const blueprint = deriveBlueprint(
       },
     ],
     css: [],
+    accessibility: [],
     limitations: ["frames_not_captured"],
     snapshotId: "01890000-0000-7000-a000-000000000001",
     evidence: [
@@ -471,13 +483,14 @@ describe("blueprintMarkdown layout", () => {
   });
 
   it("says that a blueprint of schema version 1 has no layout and no tokens", () => {
-    const { layout, tokens, ...fields } = blueprint;
+    const { layout, tokens, accessibility, ...fields } = blueprint;
     const markdown = blueprintMarkdown({ ...fields, schemaVersion: 1 });
 
     expect(layout.page.width).toBe(1280);
     expect(tokens.colors.text).toHaveLength(1);
+    expect(accessibility).not.toBeNull();
     expect(markdown).toContain(
-      "## Layout\n\nNot recorded: a blueprint of schema version 1 has no layout.\n\n## Design tokens\n\nNot recorded: a blueprint of schema version 1 has no tokens.\n\n## Provenance",
+      "## Layout\n\nNot recorded: a blueprint of schema version 1 has no layout.\n\n## Design tokens\n\nNot recorded: a blueprint of schema version 1 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 1 has no accessibility.\n\n## Provenance",
     );
     expect(markdown).toContain(", schema version 1, revision 1");
   });
@@ -579,7 +592,7 @@ describe("blueprintMarkdown tokens", () => {
         "- ` --brand `: ` #2563eb `",
         "- ` --evil `: `` <img src=x onerror=alert(1)> `x` ``",
         "",
-        "## Provenance",
+        "## Accessibility",
       ].join("\n"),
     );
   });
@@ -617,13 +630,196 @@ describe("blueprintMarkdown tokens", () => {
   });
 
   it("says that a blueprint of schema version 2 has no tokens", () => {
-    const { tokens, ...fields } = blueprint;
+    const { tokens, accessibility, ...fields } = blueprint;
     const markdown = blueprintMarkdown({ ...fields, schemaVersion: 2 });
 
     expect(tokens.typography).toHaveLength(1);
+    expect(accessibility).not.toBeNull();
     expect(markdown).toContain("## Layout\n\n- Page: 1280 × 800");
     expect(markdown).toContain(
-      "## Design tokens\n\nNot recorded: a blueprint of schema version 2 has no tokens.\n\n## Provenance",
+      "## Design tokens\n\nNot recorded: a blueprint of schema version 2 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 2 has no accessibility.\n\n## Provenance",
+    );
+  });
+});
+
+describe("blueprintMarkdown accessibility", () => {
+  const zero = <K extends string>(keys: readonly K[]) =>
+    Object.fromEntries(keys.map((key) => [key, 0])) as Record<K, number>;
+  const box = { x: 4, y: 8, width: 16, height: 12 };
+  const accessible = {
+    roles: {
+      ...zero(accessibilityRoles),
+      main: 1,
+      heading: 3,
+      link: 4,
+      button: 2,
+    },
+    genericWidgets: { ...zero(widgetRoles), button: 1 },
+    names: {
+      named: { ...zero(namedRoles), link: 3, button: 1 },
+      unnamed: { ...zero(namedRoles), link: 1, button: 1 },
+      sources: {
+        contents: 3,
+        attribute: 0,
+        related_element: 1,
+        placeholder: 0,
+        other: 0,
+      },
+      examples: [
+        { role: "link" as const, element: "a", box: null },
+        { role: "button" as const, element: "x-<b>`evil`</b>", box },
+      ],
+    },
+    headings: { levels: [1, 0, 2, 0, 0, 0], skipped: 1 },
+    contrast: {
+      checked: 40,
+      unknown: 3,
+      below: { normal: 2, large: 0 },
+      examples: [
+        {
+          element: "[x](https://evil.example)",
+          box,
+          color: "#aaaaaa",
+          background: "#ffffff",
+          ratio: 2.32,
+          fontSize: "14px",
+          fontWeight: "400",
+          large: false,
+        },
+        {
+          element: "h1",
+          box,
+          color: "#999999",
+          background: "#ffffff",
+          ratio: 2.84,
+          fontSize: "32px",
+          fontWeight: "700",
+          large: true,
+        },
+      ],
+    },
+    targets: {
+      small: { ...zero(widgetRoles), button: 1 },
+      examples: [{ role: "button" as const, element: "button", box }],
+    },
+  };
+  const markdown = blueprintMarkdown({
+    ...blueprint,
+    accessibility: accessible,
+  });
+  const lines = markdown.split("\n");
+
+  it("writes the Accessibility section between Design tokens and Provenance", () => {
+    const at = (line: string) => lines.indexOf(line);
+
+    expect(at("## Accessibility")).toBeGreaterThan(at("## Design tokens"));
+    expect(at("## Accessibility")).toBeLessThan(at("## Provenance"));
+    expect(markdown).toContain(
+      [
+        "## Accessibility",
+        "",
+        "Observations from Chromium's accessibility tree, with estimated text contrast and target sizes: not a conformance audit. Accessible names are not recorded.",
+        "",
+        "- Roles: main 1, heading 3, link 4, button 2",
+        "- ARIA widgets on div or span elements: button 1",
+        "",
+        "### Names",
+        "",
+        "- Named: link 3, button 1",
+        "- Unnamed: link 1, button 1",
+        "- Name sources: contents 3, related element 1",
+        "- Unnamed, the first 2 of 2:",
+        "  - link on ` a `, without a box",
+        "  - button on `` x-<b>`evil`</b> `` at (4, 8), 16 × 12",
+        "",
+        "### Heading levels",
+        "",
+        "- h1 1, h2 0, h3 2, h4 0, h5 0, h6 0, 1 skipped level",
+        "",
+        "### Contrast",
+        "",
+        "- Text checked on 40 elements, unknown on 3: behind a background image or gradient, an opacity, or in a color not read as sRGB",
+        "- Below 4.5:1: 2 elements; large text below 3:1: 0 elements",
+        "- Lowest ratios:",
+        "  - 2.32:1 on ` [x](https://evil.example) ` at (4, 8), 16 × 12: #aaaaaa on #ffffff, ` 14px ` ` 400 `",
+        "  - 2.84:1 on ` h1 ` at (4, 8), 16 × 12: #999999 on #ffffff, ` 32px ` ` 700 `, large",
+        "",
+        "### Targets",
+        "",
+        "- Smaller than 24 × 24, inline links apart: button 1",
+        "- The first 1 of 1:",
+        "  - button on ` button ` at (4, 8), 16 × 12",
+        "",
+        "## Provenance",
+      ].join("\n"),
+    );
+  });
+
+  it("lets no value become a link or HTML", () => {
+    for (const line of lines) {
+      const markup = outsideCode(line);
+      expect(markup).not.toMatch(/<[a-z/!]/i);
+      expect(markup).not.toMatch(/\]\(/);
+    }
+  });
+
+  it("leaves out empty example lists and counts", () => {
+    const empty = blueprintMarkdown({
+      ...blueprint,
+      accessibility: {
+        roles: zero(accessibilityRoles),
+        genericWidgets: zero(widgetRoles),
+        names: {
+          named: zero(namedRoles),
+          unnamed: zero(namedRoles),
+          sources: zero(nameSources),
+          examples: [],
+        },
+        headings: { levels: [0, 0, 0, 0, 0, 0], skipped: 0 },
+        contrast: {
+          checked: 1,
+          unknown: 0,
+          below: { normal: 0, large: 0 },
+          examples: [],
+        },
+        targets: { small: zero(widgetRoles), examples: [] },
+      },
+    });
+
+    expect(empty).toContain(
+      "- Roles: none\n- ARIA widgets on div or span elements: none\n",
+    );
+    expect(empty).toContain(
+      "- Named: none\n- Unnamed: none\n- Name sources: none\n\n### Heading levels",
+    );
+    expect(empty).toContain(
+      "- h1 0, h2 0, h3 0, h4 0, h5 0, h6 0, 0 skipped levels\n",
+    );
+    expect(empty).toContain(
+      "- Text checked on 1 element, unknown on 0: behind",
+    );
+    expect(empty).toContain(
+      "- Below 4.5:1: 0 elements; large text below 3:1: 0 elements\n\n### Targets",
+    );
+    expect(empty).toContain(
+      "- Smaller than 24 × 24, inline links apart: none\n\n## Provenance",
+    );
+  });
+
+  it("says when the accessibility tree was not read", () => {
+    expect(blueprintMarkdown({ ...blueprint, accessibility: null })).toContain(
+      "## Accessibility\n\nNot recorded: the accessibility tree was not read.\n\n## Provenance",
+    );
+  });
+
+  it("says that a blueprint of schema version 3 has no accessibility", () => {
+    const { accessibility, ...fields } = blueprint;
+    const markdown = blueprintMarkdown({ ...fields, schemaVersion: 3 });
+
+    expect(accessibility).not.toBeNull();
+    expect(markdown).toContain("## Design tokens\n\nValues used");
+    expect(markdown).toContain(
+      "## Accessibility\n\nNot recorded: a blueprint of schema version 3 has no accessibility.\n\n## Provenance",
     );
   });
 });

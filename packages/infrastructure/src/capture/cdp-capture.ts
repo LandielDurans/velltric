@@ -1,10 +1,13 @@
 import {
+  type AccessibleNode,
+  accessibilityRoles,
   blueprintLimits,
   type CaptureLimitation,
   CaptureTimeoutError,
   computedStyleProperties,
   desktopViewport,
   type DomNode,
+  type NameSource,
   type RawCapture,
   type StyledElement,
   type Viewport,
@@ -16,6 +19,15 @@ export const captureTimeout = 60_000;
 
 /** Tallest and widest screenshot, in CSS pixels. */
 export const screenshotLimit = 16_384;
+
+/** Longest the accessibility tree may take to read, in milliseconds. */
+export const accessibilityTimeout = 10_000;
+
+/**
+ * Time the capture keeps for itself after reading the accessibility tree, in
+ * milliseconds: the tree is not read when less than this is left.
+ */
+export const accessibilityMargin = 1_000;
 
 /** The part of `DOMSnapshot.captureSnapshot` this adapter reads. */
 export interface DomSnapshot {
@@ -46,6 +58,8 @@ export interface DomSnapshot {
 export interface LightElement {
   /** Its index in the snapshot, which lists nodes in document order. */
   readonly position: number;
+  /** Its name, as the snapshot writes it: uppercase for HTML. */
+  readonly name: string;
   /** Its `media` attribute, as written, if it has one. */
   readonly media: string | undefined;
 }
@@ -127,6 +141,7 @@ export function domTreeOf(snapshot: DomSnapshot): {
 
     let node: Built | undefined;
     let media: string | undefined;
+    let name = "";
     switch (type) {
       case 1: {
         const pairs = nodes.attributes?.[index] ?? [];
@@ -134,10 +149,11 @@ export function domTreeOf(snapshot: DomSnapshot): {
         for (let at = 0; at + 1 < pairs.length; at += 2) {
           attributes.push([string(pairs[at]), string(pairs[at + 1])]);
         }
-        media = attributes.find(([name]) => name === "media")?.[1];
+        media = attributes.find(([key]) => key === "media")?.[1];
+        name = string(nodes.nodeName?.[index]);
         node = {
           kind: "element",
-          name: string(nodes.nodeName?.[index]),
+          name,
           attributes,
           children: [],
         };
@@ -164,7 +180,7 @@ export function domTreeOf(snapshot: DomSnapshot): {
       if (node.kind === "element") {
         elementIndices.add(index);
         if (backendNodeId !== undefined) {
-          lightElements.set(backendNodeId, { position: index, media });
+          lightElements.set(backendNodeId, { position: index, name, media });
         }
       }
     }
@@ -184,11 +200,17 @@ const propertyColumns: ReadonlyMap<string, number> = new Map(
  * `blueprintLimits.styledElements` so that a longer list can be reported.
  * A box is the border box in page coordinates, as the browser reports it; a
  * parent is the position in the list of the nearest ancestor listed, or -1.
+ * An element holds text of its own when one of its children is a text node
+ * with more than whitespace. Also returns the position in the list of each
+ * listed element, by snapshot index.
  */
 export function styledElementsOf(
   snapshot: DomSnapshot,
   elementIndices: ReadonlySet<number>,
-): StyledElement[] {
+): {
+  styles: StyledElement[];
+  positions: ReadonlyMap<number, number>;
+} {
   const main = snapshot.documents[0];
   const layout = main?.layout;
   const string = (index: number | undefined) =>
@@ -223,6 +245,17 @@ export function styledElementsOf(
   const positions = new Map(
     kept.map((element, position) => [element.index, position]),
   );
+  // The parents of text nodes with more than whitespace.
+  const nodeTypes = main?.nodes.nodeType ?? [];
+  const textParents = new Set<number>();
+  nodeTypes.forEach((type, index) => {
+    if (
+      (type === 3 || type === 4) &&
+      /\S/.test(string(main?.nodes.nodeValue?.[index]))
+    ) {
+      textParents.add(main?.nodes.parentIndex?.[index] ?? -1);
+    }
+  });
   // The nearest listed ancestor of every node up to the last listed one.
   // Nodes come in document order, so a parent's is known before its
   // children's; an index that does not come first is ignored.
@@ -235,7 +268,7 @@ export function styledElementsOf(
     }
   }
 
-  return kept.map(({ index, values, box }) => {
+  const styles = kept.map(({ index, values, box }): StyledElement => {
     const value = (property: (typeof computedStyleProperties)[number]) =>
       string(values[propertyColumns.get(property) ?? -1]);
     return {
@@ -282,8 +315,117 @@ export function styledElementsOf(
       borderBottomRightRadius: value("border-bottom-right-radius"),
       borderBottomLeftRadius: value("border-bottom-left-radius"),
       boxShadow: value("box-shadow"),
+      backgroundImage: value("background-image"),
+      opacity: value("opacity"),
+      visibility: value("visibility"),
+      colorScheme: value("color-scheme"),
+      ownText: textParents.has(index),
     };
   });
+  return { styles, positions };
+}
+
+/** The part of an `Accessibility.getFullAXTree` node this adapter reads. */
+export interface AxNode {
+  readonly ignored?: boolean;
+  readonly role?: { readonly value?: unknown };
+  readonly name?: {
+    readonly value?: unknown;
+    readonly sources?: readonly {
+      readonly type?: string;
+      readonly value?: unknown;
+      readonly superseded?: boolean;
+    }[];
+  };
+  readonly properties?: readonly {
+    readonly name?: string;
+    readonly value?: { readonly value?: unknown };
+  }[];
+  readonly backendDOMNodeId?: number;
+}
+
+const countedRoles: ReadonlySet<string> = new Set(accessibilityRoles);
+
+/** The kinds of name source of the protocol, as the core names them. */
+const sourceKinds: ReadonlyMap<string, NameSource> = new Map([
+  ["contents", "contents"],
+  ["attribute", "attribute"],
+  ["relatedElement", "related_element"],
+  ["placeholder", "placeholder"],
+]);
+
+/**
+ * Where a node's accessible name came from, or `null` when it has none or
+ * only whitespace: the kind of the first source that gave a value and was
+ * not superseded, `other` when none says. The name itself is dropped here.
+ */
+function nameSourceOf(name: AxNode["name"]): NameSource | null {
+  if (typeof name?.value !== "string" || !/\S/.test(name.value)) {
+    return null;
+  }
+  const used = name.sources?.find(
+    (source) => source.value !== undefined && source.superseded !== true,
+  );
+  return sourceKinds.get(used?.type ?? "") ?? "other";
+}
+
+/**
+ * The nodes of an accessibility tree that are not ignored, have a role among
+ * `accessibilityRoles` and belong to a kept element, joined to it, in
+ * document order: their role, where their name came from, their heading
+ * level, their element's name and its position among the styled elements,
+ * or -1. Names never leave this function.
+ */
+export function accessibleNodesOf(
+  nodes: readonly AxNode[],
+  lightElements: ReadonlyMap<number, LightElement>,
+  positions: ReadonlyMap<number, number>,
+): AccessibleNode[] {
+  const joined: { position: number; node: AccessibleNode }[] = [];
+  for (const node of nodes) {
+    const role = node.role?.value;
+    const element =
+      node.backendDOMNodeId === undefined
+        ? undefined
+        : lightElements.get(node.backendDOMNodeId);
+    if (
+      node.ignored === true ||
+      typeof role !== "string" ||
+      !countedRoles.has(role) ||
+      element === undefined
+    ) {
+      continue;
+    }
+    const level = node.properties?.find((property) => property.name === "level")
+      ?.value?.value;
+    joined.push({
+      position: element.position,
+      node: {
+        role,
+        name: nameSourceOf(node.name),
+        level: typeof level === "number" ? level : null,
+        element: element.name,
+        styled: positions.get(element.position) ?? -1,
+      },
+    });
+  }
+  return joined
+    .toSorted((a, b) => a.position - b.position)
+    .map((entry) => entry.node);
+}
+
+/**
+ * The number of elements of the main document, those of its shadow trees
+ * included, which its accessibility tree also holds.
+ */
+export function elementCountOf(snapshot: DomSnapshot): number {
+  let count = 0;
+  for (const type of snapshot.documents[0]?.nodes.nodeType ?? []) {
+    if (type === 1) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 /** The part of a `CSS.styleSheetAdded` header this adapter reads. */
@@ -341,9 +483,9 @@ export function documentSheets(
  * Collects the page through the Chrome DevTools Protocol, never by running
  * code in it: the main document's DOM snapshot with the computed styles,
  * boxes and parents of its rendered elements and the size of the page, the
- * main frame's style sheets, and a full-page PNG clipped to
- * `screenshotLimit`. Fails with `CaptureTimeoutError` after
- * `captureTimeout`.
+ * main frame's style sheets, a full-page PNG clipped to `screenshotLimit`,
+ * and the nodes of its accessibility tree, without their names. Fails with
+ * `CaptureTimeoutError` after `captureTimeout`.
  */
 export async function collectPage(
   session: CDPSession,
@@ -351,6 +493,7 @@ export async function collectPage(
   viewport: Viewport = desktopViewport,
   timeout: number = captureTimeout,
 ): Promise<RawCapture> {
+  const deadline = Date.now() + timeout;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
@@ -359,7 +502,35 @@ export async function collectPage(
   });
 
   try {
-    return await Promise.race([collect(session, url, viewport), expired]);
+    return await Promise.race([
+      collect(session, url, viewport, deadline),
+      expired,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The main frame's full accessibility tree. Fails after `wait` milliseconds;
+ * the browser may still finish it, unread.
+ */
+async function accessibilityTree(
+  session: CDPSession,
+  wait: number,
+): Promise<AxNode[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new CaptureTimeoutError());
+    }, wait);
+  });
+  try {
+    const tree = await Promise.race([
+      session.send("Accessibility.getFullAXTree"),
+      expired,
+    ]);
+    return tree.nodes;
   } finally {
     clearTimeout(timer);
   }
@@ -369,6 +540,7 @@ async function collect(
   session: CDPSession,
   url: string,
   viewport: Viewport,
+  deadline: number,
 ): Promise<RawCapture> {
   const limitations: CaptureLimitation[] = [];
   const tree = await session.send("Page.getFrameTree");
@@ -379,7 +551,7 @@ async function collect(
   })) as unknown as DomSnapshot;
   const { document, shadowRootsSkipped, lightElements, elementIndices } =
     domTreeOf(snapshot);
-  const styles = styledElementsOf(snapshot, elementIndices);
+  const { styles, positions } = styledElementsOf(snapshot, elementIndices);
   // Read with the boxes, so both describe the same layout.
   const main = snapshot.documents[0];
   const pageSize = {
@@ -437,6 +609,22 @@ async function collect(
     },
   });
 
+  // Last, so that a slow tree delays nothing else, and within the time the
+  // capture has left. On a page too large to read it, shadow trees included,
+  // or when reading it fails, takes too long or gives a reply it cannot
+  // read, it is left out.
+  const wait = Math.min(
+    accessibilityTimeout,
+    deadline - Date.now() - accessibilityMargin,
+  );
+  const accessibility =
+    elementCountOf(snapshot) > blueprintLimits.accessibilityElements ||
+    wait <= 0
+      ? undefined
+      : await accessibilityTree(session, wait)
+          .then((nodes) => accessibleNodesOf(nodes, lightElements, positions))
+          .catch(() => undefined);
+
   return {
     url,
     viewport,
@@ -444,6 +632,7 @@ async function collect(
     document,
     styleSheets,
     styles,
+    accessibility,
     screenshot: new Uint8Array(Buffer.from(shot.data, "base64")),
     limitations,
   };

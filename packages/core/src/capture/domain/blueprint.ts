@@ -9,13 +9,14 @@ import {
 } from "./snapshot.js";
 
 /** The blueprint schema version this code writes. */
-export const blueprintSchemaVersion = 3;
+export const blueprintSchemaVersion = 4;
 
 /**
  * The blueprint schema versions this code reads. A stored blueprint keeps the
- * version it was derived with: version 1 has no layout, version 2 no tokens.
+ * version it was derived with: version 1 has no layout, version 2 no tokens,
+ * version 3 no accessibility.
  */
-export const blueprintSchemaVersions = [1, 2, 3] as const;
+export const blueprintSchemaVersions = [1, 2, 3, 4] as const;
 
 /** Bounds on what a blueprint holds. */
 export const blueprintLimits = {
@@ -67,6 +68,15 @@ export const blueprintLimits = {
   customProperties: 100,
   /** Characters of one custom property name, its `--` included. */
   customPropertyNameLength: 100,
+  /**
+   * Elements of the main document above which the accessibility tree is not
+   * read: on such a page it takes seconds and tens of megabytes.
+   */
+  accessibilityElements: 50_000,
+  /** Nodes of the accessibility tree read. */
+  accessibleNodes: 50_000,
+  /** Examples of each accessibility list. */
+  accessibilityExamples: 20,
   /** Largest coordinate or size of a layout box, in CSS pixels. */
   coordinate: 100_000_000,
   /** Largest stored blueprint, in bytes of JSON. */
@@ -98,6 +108,73 @@ export const landmarkRoles = [
   "search",
 ] as const;
 export type LandmarkRole = (typeof landmarkRoles)[number];
+
+/** Roles of form controls in the accessibility tree. */
+export const formControlRoles = [
+  "textbox",
+  "searchbox",
+  "checkbox",
+  "radio",
+  "combobox",
+  "listbox",
+  "slider",
+  "spinbutton",
+  "switch",
+] as const;
+export type FormControlRole = (typeof formControlRoles)[number];
+
+/** Computed roles counted in the accessibility tree, as Chromium names them. */
+export const accessibilityRoles = [
+  ...landmarkRoles,
+  "heading",
+  "link",
+  "button",
+  "image",
+  ...formControlRoles,
+  "dialog",
+  "list",
+  "table",
+  "tablist",
+  "tab",
+  "menu",
+  "menuitem",
+] as const;
+export type AccessibilityRole = (typeof accessibilityRoles)[number];
+
+/** Roles whose nodes need an accessible name. */
+export const namedRoles = [
+  "link",
+  "button",
+  "image",
+  ...formControlRoles,
+  "dialog",
+  "tab",
+] as const;
+export type NamedRole = (typeof namedRoles)[number];
+
+/** Interactive roles: those of ARIA widgets and of targets. */
+export const widgetRoles = [
+  "link",
+  "button",
+  ...formControlRoles,
+  "tab",
+  "menuitem",
+] as const;
+export type WidgetRole = (typeof widgetRoles)[number];
+
+/**
+ * Where an accessible name came from: the node's contents, an attribute
+ * (`aria-label`, `alt`, `title`, `value`), a related element (`<label>`,
+ * `aria-labelledby`, a caption), a placeholder alone, or another source.
+ */
+export const nameSources = [
+  "contents",
+  "attribute",
+  "related_element",
+  "placeholder",
+  "other",
+] as const;
+export type NameSource = (typeof nameSources)[number];
 
 /** Form field kinds counted: input types, `select` and `textarea`. */
 export const formFieldKinds = [
@@ -147,8 +224,9 @@ export type StyleSampleElement = (typeof styleSampleElements)[number];
 
 /**
  * The computed properties a capture collects, in this order: those of the
- * style summary (`StyleValues`), those of the layout (`LayoutValues`), then
- * those only the tokens read (`TokenValues`).
+ * style summary (`StyleValues`), those of the layout (`LayoutValues`), those
+ * only the tokens read (`TokenValues`), then those only accessibility reads
+ * (`AccessibilityValues`).
  */
 export const computedStyleProperties = [
   "color",
@@ -186,6 +264,10 @@ export const computedStyleProperties = [
   "border-bottom-right-radius",
   "border-bottom-left-radius",
   "box-shadow",
+  "background-image",
+  "opacity",
+  "visibility",
+  "color-scheme",
 ] as const;
 
 /** Computed values of one element, keyed like `computedStyleProperties`. */
@@ -197,6 +279,17 @@ export interface StyleValues {
   readonly fontSize: string;
   readonly fontWeight: string;
   readonly lineHeight: string;
+}
+
+/**
+ * Computed values of one element that only accessibility reads, keyed like
+ * `computedStyleProperties`.
+ */
+export interface AccessibilityValues {
+  readonly backgroundImage: string;
+  readonly opacity: string;
+  readonly visibility: string;
+  readonly colorScheme: string;
 }
 
 /** Computed layout values of one element, keyed like `computedStyleProperties`. */
@@ -288,7 +381,9 @@ export type BlueprintLimitation =
   | "links_truncated"
   | "styles_truncated"
   | "layout_truncated"
-  | "tokens_truncated";
+  | "tokens_truncated"
+  | "accessibility_not_captured"
+  | "accessibility_truncated";
 
 export const blueprintLimitations: readonly BlueprintLimitation[] = [
   ...captureLimitations,
@@ -297,13 +392,21 @@ export const blueprintLimitations: readonly BlueprintLimitation[] = [
   "styles_truncated",
   "layout_truncated",
   "tokens_truncated",
+  "accessibility_not_captured",
+  "accessibility_truncated",
 ];
+
+/** The limitations a blueprint of schema version 3 can hold. */
+const version3Limitations: readonly BlueprintLimitation[] =
+  blueprintLimitations.filter(
+    (limitation) =>
+      limitation !== "accessibility_not_captured" &&
+      limitation !== "accessibility_truncated",
+  );
 
 /** The limitations a blueprint of schema version 2 can hold. */
 const version2Limitations: readonly BlueprintLimitation[] =
-  blueprintLimitations.filter(
-    (limitation) => limitation !== "tokens_truncated",
-  );
+  version3Limitations.filter((limitation) => limitation !== "tokens_truncated");
 
 /** The limitations a blueprint of schema version 1 can hold. */
 const version1Limitations: readonly BlueprintLimitation[] =
@@ -467,6 +570,82 @@ export interface BlueprintTokens {
   readonly customProperties: readonly CustomProperty[];
 }
 
+/** A node without an accessible name, and its element's box if it has one. */
+export interface UnnamedNode {
+  readonly role: NamedRole;
+  /** The name of its element, in lowercase. */
+  readonly element: string;
+  readonly box: LayoutBox | null;
+}
+
+/** Text whose contrast with the background behind it is below the threshold. */
+export interface ContrastExample {
+  /** The name of the element whose own text it is, in lowercase. */
+  readonly element: string;
+  readonly box: LayoutBox;
+  /** The text color and the background behind it, as `#rrggbb`. */
+  readonly color: string;
+  readonly background: string;
+  /** The contrast ratio, rounded down to two decimals. */
+  readonly ratio: number;
+  readonly fontSize: string;
+  readonly fontWeight: string;
+  /** Whether the text is large, so that its threshold is 3:1. */
+  readonly large: boolean;
+}
+
+/** An interactive node whose box is smaller than 24 × 24 CSS pixels. */
+export interface SmallTarget {
+  readonly role: WidgetRole;
+  /** The name of its element, in lowercase. */
+  readonly element: string;
+  readonly box: LayoutBox;
+}
+
+/**
+ * What the browser's accessibility tree exposes of a page, counted, with
+ * estimated text contrast and target sizes. Observations, not a conformance
+ * audit; accessible names themselves are never recorded.
+ */
+export interface BlueprintAccessibility {
+  /** Nodes by computed role. */
+  readonly roles: Readonly<Record<AccessibilityRole, number>>;
+  /** Interactive roles given to `div` and `span` elements, by role. */
+  readonly genericWidgets: Readonly<Record<WidgetRole, number>>;
+  readonly names: {
+    /** Nodes with an accessible name, by role. */
+    readonly named: Readonly<Record<NamedRole, number>>;
+    /** Nodes without one, by role. */
+    readonly unnamed: Readonly<Record<NamedRole, number>>;
+    /** Where the names of the named nodes came from. */
+    readonly sources: Readonly<Record<NameSource, number>>;
+    /** The first unnamed nodes, in document order. */
+    readonly examples: readonly UnnamedNode[];
+  };
+  readonly headings: {
+    /** Headings by level, 1 to 6; the last counts deeper levels too. */
+    readonly levels: readonly number[];
+    /** Headings more than one level below the heading before them. */
+    readonly skipped: number;
+  };
+  readonly contrast: {
+    /** Elements with text of their own whose contrast was estimated. */
+    readonly checked: number;
+    /** Elements with text of their own whose contrast could not be. */
+    readonly unknown: number;
+    /** Checked elements below 4.5:1, or 3:1 for large text. */
+    readonly below: { readonly normal: number; readonly large: number };
+    /** The lowest ratios below the threshold, lowest first. */
+    readonly examples: readonly ContrastExample[];
+  };
+  readonly targets: {
+    /** Interactive nodes smaller than 24 × 24, inline links apart, by role. */
+    readonly small: Readonly<Record<WidgetRole, number>>;
+    /** The first small targets, in document order. */
+    readonly examples: readonly SmallTarget[];
+  };
+}
+
 /** What a blueprint holds whatever its schema version. */
 export interface BlueprintFields {
   readonly kind: "reference";
@@ -549,7 +728,7 @@ export interface BlueprintV2 extends BlueprintFields {
   readonly layout: BlueprintLayout;
 }
 
-/** A blueprint with its layout and tokens, as this code derives it. */
+/** A blueprint derived before accessibility was: it has a layout and tokens. */
 export interface BlueprintV3 extends BlueprintFields {
   readonly schemaVersion: 3;
   readonly layout: BlueprintLayout;
@@ -557,12 +736,24 @@ export interface BlueprintV3 extends BlueprintFields {
 }
 
 /**
+ * A blueprint with its layout, tokens and accessibility, as this code
+ * derives it. `accessibility` is `null` when the accessibility tree was not
+ * read, which `accessibility_not_captured` records.
+ */
+export interface BlueprintV4 extends BlueprintFields {
+  readonly schemaVersion: 4;
+  readonly layout: BlueprintLayout;
+  readonly tokens: BlueprintTokens;
+  readonly accessibility: BlueprintAccessibility | null;
+}
+
+/**
  * A reference blueprint: what one snapshot shows of a page, derived once and
- * never rewritten, of schema version 1, 2 or 3. Plain data, as it is stored
+ * never rewritten, of schema version 1, 2, 3 or 4. Plain data, as it is stored
  * and returned. Every text in it comes from the page, sanitized: it is
  * untrusted data, not instructions.
  */
-export type Blueprint = BlueprintV1 | BlueprintV2 | BlueprintV3;
+export type Blueprint = BlueprintV1 | BlueprintV2 | BlueprintV3 | BlueprintV4;
 
 // ---------------------------------------------------------------------------
 // Validation of stored or received blueprints. Written by hand: the core has
@@ -746,8 +937,64 @@ const tokens = exactly({
       (value as unknown[]).length,
 });
 
+// A contrast ratio: from 1 to 21, with at most two decimals.
+const ratio: Check = (value) =>
+  typeof value === "number" &&
+  value >= 1 &&
+  value <= 21 &&
+  Math.abs(Math.round(value * 100) - value * 100) < 1e-6;
+const hexColor: Check = (value) =>
+  typeof value === "string" && /^#[0-9a-f]{6}$/.test(value);
+const examples = (item: Check) =>
+  list(item, blueprintLimits.accessibilityExamples);
+
+const accessibility = exactly({
+  roles: counts(accessibilityRoles),
+  genericWidgets: counts(widgetRoles),
+  names: exactly({
+    named: counts(namedRoles),
+    unnamed: counts(namedRoles),
+    sources: counts(nameSources),
+    examples: examples(
+      exactly({
+        role: oneOf(namedRoles),
+        element: styleValue,
+        box: (value) => value === null || box(value),
+      }),
+    ),
+  }),
+  headings: exactly({
+    levels: (value) =>
+      Array.isArray(value) && value.length === 6 && value.every(count),
+    skipped: count,
+  }),
+  contrast: exactly({
+    checked: count,
+    unknown: count,
+    below: exactly({ normal: count, large: count }),
+    examples: examples(
+      exactly({
+        element: styleValue,
+        box,
+        color: hexColor,
+        background: hexColor,
+        ratio,
+        fontSize: styleValue,
+        fontWeight: styleValue,
+        large: (value) => typeof value === "boolean",
+      }),
+    ),
+  }),
+  targets: exactly({
+    small: counts(widgetRoles),
+    examples: examples(
+      exactly({ role: oneOf(widgetRoles), element: styleValue, box }),
+    ),
+  }),
+});
+
 // The fields of every schema version but `schemaVersion`, `layout`,
-// `tokens` and `limitations`.
+// `tokens`, `accessibility` and `limitations`.
 const fields: Readonly<Record<string, Check>> = {
   kind: literal("reference"),
   id: uuid,
@@ -861,6 +1108,19 @@ const isVersion3 = exactly({
   layout,
   tokens,
   limitations: list(
+    oneOf(version3Limitations),
+    version3Limitations.length,
+    true,
+  ),
+});
+
+const isVersion4 = exactly({
+  schemaVersion: literal(4),
+  ...fields,
+  layout,
+  tokens,
+  accessibility: (value) => value === null || accessibility(value),
+  limitations: list(
     oneOf(blueprintLimitations),
     blueprintLimitations.length,
     true,
@@ -869,15 +1129,20 @@ const isVersion3 = exactly({
 
 /**
  * Checks that `value` is a blueprint this code can read: exactly the fields
- * of schema version 1, 2 or 3, within their bounds. Raises
+ * of schema version 1, 2, 3 or 4, within their bounds. Raises
  * `CaptureValidationError` with the code `invalid_blueprint` otherwise; an
  * unsupported schema version is rejected, never guessed.
  */
 export function parseBlueprint(value: unknown): Blueprint {
-  if (!isVersion1(value) && !isVersion2(value) && !isVersion3(value)) {
+  if (
+    !isVersion1(value) &&
+    !isVersion2(value) &&
+    !isVersion3(value) &&
+    !isVersion4(value)
+  ) {
     throw new CaptureValidationError(
       "invalid_blueprint",
-      "A blueprint must hold exactly the fields of schema version 1, 2 or 3, within their bounds.",
+      "A blueprint must hold exactly the fields of schema version 1, 2, 3 or 4, within their bounds.",
     );
   }
 

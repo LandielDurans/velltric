@@ -41,6 +41,11 @@ const blockLayout = {
   borderBottomRightRadius: "0px",
   borderBottomLeftRadius: "0px",
   boxShadow: "none",
+  backgroundImage: "none",
+  opacity: "1",
+  visibility: "visible",
+  colorScheme: "normal",
+  ownText: false,
 };
 
 const parser: UrlParser = {
@@ -111,9 +116,7 @@ const valid: Blueprint = deriveBlueprint(
       },
       {
         name: "SECTION",
-        color: "rgb(0, 0, 0)",
         backgroundColor: "rgb(255, 255, 255)",
-        borderColor: "rgb(0, 0, 0)",
         fontFamily: "serif",
         fontSize: "16px",
         fontWeight: "400",
@@ -126,7 +129,50 @@ const valid: Blueprint = deriveBlueprint(
         gridTemplateRows: "200px 200px",
         rowGap: "8px",
         columnGap: "8px",
+        color: "rgb(170, 170, 170)",
+        borderColor: "rgb(0, 0, 0)",
+        ownText: true,
       },
+      {
+        name: "BUTTON",
+        color: "rgb(0, 0, 0)",
+        backgroundColor: "rgb(255, 255, 255)",
+        borderColor: "rgb(0, 0, 0)",
+        fontFamily: "serif",
+        fontSize: "16px",
+        fontWeight: "400",
+        lineHeight: "normal",
+        ...blockLayout,
+        box: { x: 8, y: 68, width: 16, height: 16 },
+        parent: 2,
+        display: "inline-block",
+      },
+    ],
+    accessibility: [
+      { role: "banner", name: null, level: null, element: "HEADER", styled: 1 },
+      {
+        role: "heading",
+        name: "contents",
+        level: 1,
+        element: "H1",
+        styled: -1,
+      },
+      {
+        role: "heading",
+        name: "contents",
+        level: 3,
+        element: "H3",
+        styled: -1,
+      },
+      { role: "button", name: null, level: null, element: "DIV", styled: -1 },
+      {
+        role: "button",
+        name: "attribute",
+        level: null,
+        element: "BUTTON",
+        styled: 3,
+      },
+      { role: "link", name: null, level: null, element: "A", styled: 2 },
     ],
     css: [
       { text: "@media (min-width: 768px) { section { gap: 8px } }" },
@@ -191,9 +237,13 @@ describe("parseBlueprint", () => {
   });
 
   /** `valid` as an older schema version wrote it. */
-  const older = (schemaVersion: 1 | 2): Record<string, unknown> => {
-    const copy = changed(["tokens"], remove) as Record<string, unknown>;
+  const older = (schemaVersion: 1 | 2 | 3): Record<string, unknown> => {
+    const copy = changed(["accessibility"], remove) as Record<string, unknown>;
     copy["schemaVersion"] = schemaVersion;
+    copy["limitations"] = [];
+    if (schemaVersion <= 2) {
+      delete copy["tokens"];
+    }
     if (schemaVersion === 1) {
       delete copy["layout"];
     }
@@ -211,6 +261,32 @@ describe("parseBlueprint", () => {
 
     expect(parseBlueprint(version2)).toBe(version2);
   });
+
+  it("accepts a blueprint of schema version 3, which has no accessibility, as it is", () => {
+    const version3 = older(3);
+
+    expect(parseBlueprint(version3)).toBe(version3);
+  });
+
+  it("accepts a blueprint of schema version 4 whose accessibility tree was not read", () => {
+    const unread = changed(["accessibility"], null) as Record<string, unknown>;
+    unread["limitations"] = ["accessibility_not_captured"];
+
+    expect(parseBlueprint(unread)).toBe(unread);
+  });
+
+  it.each(["accessibility_not_captured", "accessibility_truncated"])(
+    "takes %s only from schema version 4",
+    (limitation) => {
+      const version3 = older(3);
+      version3["limitations"] = [limitation];
+
+      expect(rejection(version3).code).toBe("invalid_blueprint");
+      expect(
+        parseBlueprint(changed(["limitations"], [limitation])),
+      ).toBeDefined();
+    },
+  );
 
   it("takes layout_truncated only from schema version 2", () => {
     const version1 = older(1);
@@ -236,7 +312,7 @@ describe("parseBlueprint", () => {
   });
 
   it("holds a layout with every kind of entry, to check them one by one", () => {
-    expect(valid.schemaVersion).toBe(3);
+    expect(valid.schemaVersion).toBe(4);
     const { layout } = valid;
     expect(layout.regions.map((region) => region.element)).toStrictEqual([
       "header",
@@ -253,11 +329,11 @@ describe("parseBlueprint", () => {
 
   it("holds tokens with every kind of entry, to check them one by one", () => {
     const { tokens } = valid;
-    expect(tokens.colors.text).toHaveLength(1);
+    expect(tokens.colors.text).toHaveLength(2);
     expect(tokens.colors.background).toHaveLength(1);
     expect(tokens.colors.border).toHaveLength(1);
     expect(tokens.typography.map((style) => style.usedBy)).toStrictEqual([
-      ["body"],
+      ["body", "button"],
       [],
     ]);
     expect(tokens.spacing).toHaveLength(2);
@@ -265,6 +341,18 @@ describe("parseBlueprint", () => {
     expect(tokens.borderWidths).toHaveLength(1);
     expect(tokens.shadows).toHaveLength(1);
     expect(tokens.customProperties).toHaveLength(1);
+  });
+
+  it("holds accessibility with every kind of entry, to check them one by one", () => {
+    if (valid.accessibility === null) {
+      throw new Error("Expected accessibility.");
+    }
+    const { names, contrast, targets } = valid.accessibility;
+    expect(names.examples.map((example) => example.box === null)).toStrictEqual(
+      [true, false],
+    );
+    expect(contrast.examples).toHaveLength(1);
+    expect(targets.examples).toHaveLength(1);
   });
 
   it.each(["--a", "--A-b_9", "---", `--${"x".repeat(98)}`])(
@@ -328,11 +416,152 @@ describe("parseBlueprint", () => {
   });
 
   it.each([
-    ["a newer schema version", ["schemaVersion"], 4],
+    ["a newer schema version", ["schemaVersion"], 5],
     ["version 1 with a layout and tokens", ["schemaVersion"], 1],
     ["version 2 with tokens", ["schemaVersion"], 2],
-    ["version 3 without a layout", ["layout"], remove],
-    ["version 3 without tokens", ["tokens"], remove],
+    ["version 3 with accessibility", ["schemaVersion"], 3],
+    ["version 4 without a layout", ["layout"], remove],
+    ["version 4 without tokens", ["tokens"], remove],
+    ["version 4 without accessibility", ["accessibility"], remove],
+    ["accessibility that is not an object", ["accessibility"], []],
+    ["an unknown role", ["accessibility", "roles", "generic"], 1],
+    ["a missing role count", ["accessibility", "roles", "search"], remove],
+    ["a negative role count", ["accessibility", "roles", "link"], -1],
+    [
+      "a generic widget of a role that is not interactive",
+      ["accessibility", "genericWidgets", "heading"],
+      1,
+    ],
+    [
+      "a name count of a role that needs none",
+      ["accessibility", "names", "named", "heading"],
+      1,
+    ],
+    [
+      "a missing unnamed count",
+      ["accessibility", "names", "unnamed", "button"],
+      remove,
+    ],
+    [
+      "an unknown name source",
+      ["accessibility", "names", "sources", "title"],
+      1,
+    ],
+    [
+      "an unnamed example of a role that needs no name",
+      ["accessibility", "names", "examples", 0, "role"],
+      "heading",
+    ],
+    [
+      "an unnamed example without a box",
+      ["accessibility", "names", "examples", 0, "box"],
+      remove,
+    ],
+    [
+      "an unnamed example with a fractional box",
+      ["accessibility", "names", "examples", 1, "box", "x"],
+      0.5,
+    ],
+    [
+      "an unnamed example with a name",
+      ["accessibility", "names", "examples", 0, "name"],
+      "Home",
+    ],
+    [
+      "too many unnamed examples",
+      ["accessibility", "names", "examples"],
+      Array.from({ length: blueprintLimits.accessibilityExamples + 1 }, () => ({
+        role: "button",
+        element: "div",
+        box: null,
+      })),
+    ],
+    [
+      "five heading levels",
+      ["accessibility", "headings", "levels"],
+      [0, 0, 0, 0, 0],
+    ],
+    [
+      "seven heading levels",
+      ["accessibility", "headings", "levels"],
+      [0, 0, 0, 0, 0, 0, 0],
+    ],
+    [
+      "a fractional heading count",
+      ["accessibility", "headings", "levels", 0],
+      0.5,
+    ],
+    ["a negative skip count", ["accessibility", "headings", "skipped"], -1],
+    [
+      "a missing count of large text",
+      ["accessibility", "contrast", "below", "large"],
+      remove,
+    ],
+    [
+      "an unknown count that is not one",
+      ["accessibility", "contrast", "unknown"],
+      "1",
+    ],
+    [
+      "a ratio below 1",
+      ["accessibility", "contrast", "examples", 0, "ratio"],
+      0.99,
+    ],
+    [
+      "a ratio above 21",
+      ["accessibility", "contrast", "examples", 0, "ratio"],
+      21.01,
+    ],
+    [
+      "a ratio with three decimals",
+      ["accessibility", "contrast", "examples", 0, "ratio"],
+      2.321,
+    ],
+    [
+      "a color that is not #rrggbb",
+      ["accessibility", "contrast", "examples", 0, "color"],
+      "rgb(0, 0, 0)",
+    ],
+    [
+      "an uppercase background",
+      ["accessibility", "contrast", "examples", 0, "background"],
+      "#FFFFFF",
+    ],
+    [
+      "a contrast example without a box",
+      ["accessibility", "contrast", "examples", 0, "box"],
+      null,
+    ],
+    [
+      "a size that is not a boolean",
+      ["accessibility", "contrast", "examples", 0, "large"],
+      "no",
+    ],
+    [
+      "a contrast example with text",
+      ["accessibility", "contrast", "examples", 0, "text"],
+      "low",
+    ],
+    [
+      "a small target of a role that is not interactive",
+      ["accessibility", "targets", "small", "image"],
+      1,
+    ],
+    [
+      "a small target without a box",
+      ["accessibility", "targets", "examples", 0, "box"],
+      null,
+    ],
+    [
+      "a small target of an unknown role",
+      ["accessibility", "targets", "examples", 0, "role"],
+      "image",
+    ],
+    [
+      "an element name that is too long",
+      ["accessibility", "targets", "examples", 0, "element"],
+      "x".repeat(blueprintLimits.styleValueLength + 1),
+    ],
     ["a page width of zero", ["layout", "page", "width"], 0],
     [
       "a page beyond the coordinate bound",

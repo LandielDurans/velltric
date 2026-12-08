@@ -1,9 +1,10 @@
 import { ScopeOrigin, type UrlParser } from "../../workspace/index.js";
 import {
+  type AccessibilityValues,
   type BlueprintLimitation,
   blueprintLimits,
   blueprintSchemaVersion,
-  type BlueprintV3,
+  type BlueprintV4,
   type FormFieldKind,
   formFieldKinds,
   type LandmarkElement,
@@ -17,6 +18,10 @@ import {
   type TokenValues,
   type UsageCount,
 } from "./blueprint.js";
+import {
+  type AccessibleNode,
+  deriveAccessibility,
+} from "./derive-accessibility.js";
 import { deriveLayout, type LaidOutElement } from "./derive-layout.js";
 import { deriveTokens } from "./derive-tokens.js";
 import {
@@ -29,10 +34,13 @@ import type { CaptureLimitation, EvidenceKind, Viewport } from "./snapshot.js";
 
 /**
  * Computed styles of one rendered element, its box and its parent, as the
- * browser reports them.
+ * browser reports them, and whether it holds text of its own.
  */
 export interface StyledElement
-  extends StyleValues, LaidOutElement, TokenValues {}
+  extends StyleValues, LaidOutElement, TokenValues, AccessibilityValues {
+  /** Whether it holds a text node with more than whitespace. */
+  readonly ownText: boolean;
+}
 
 /** What a blueprint is derived from: one snapshot and what it observed. */
 export interface BlueprintSource {
@@ -57,6 +65,11 @@ export interface BlueprintSource {
    */
   readonly css:
     readonly { readonly text: string; readonly media?: string }[] | undefined;
+  /**
+   * The accessibility tree's nodes of `accessibilityRoles`, joined to the
+   * elements, in document order; `undefined` when it was not read.
+   */
+  readonly accessibility: readonly AccessibleNode[] | undefined;
   readonly limitations: readonly CaptureLimitation[];
   readonly snapshotId: string;
   readonly evidence: readonly {
@@ -336,8 +349,8 @@ const blockElements: ReadonlySet<string> = new Set([
 
 /**
  * Derives a reference blueprint from one snapshot: the structure of its main
- * document, the computed styles of its rendered elements, their layout and
- * their design tokens.
+ * document, the computed styles of its rendered elements, their layout,
+ * their design tokens and what its accessibility tree exposes.
  * Pure: every value taken from the page is sanitized as evidence is (URLs
  * lose credentials, query string and fragment; texts have their secrets
  * redacted) and bounded by `blueprintLimits`. The tree is walked without
@@ -347,7 +360,7 @@ const blockElements: ReadonlySet<string> = new Set([
 export function deriveBlueprint(
   source: BlueprintSource,
   urlParser: UrlParser,
-): BlueprintV3 {
+): BlueprintV4 {
   const limitations = new Set<BlueprintLimitation>(source.limitations);
   // The origin is read before secrets are redacted: a host that looks like a
   // token must still match itself.
@@ -358,6 +371,8 @@ export function deriveBlueprint(
   let title: string | undefined;
   let titleText = "";
   let language: string | undefined;
+  // The first `color-scheme` meta element's content, which sets the canvas.
+  let pageScheme: string | undefined;
   const headings: OpenHeading[] = [];
   const openHeadings: OpenHeading[] = [];
   let hiddenDepth = 0;
@@ -443,6 +458,13 @@ export function deriveBlueprint(
         if (hiddenContent.has(name)) {
           hiddenDepth += 1;
           pending.push({ close: "hidden" });
+        }
+        if (
+          name === "META" &&
+          pageScheme === undefined &&
+          attribute(node, "name")?.toLowerCase() === "color-scheme"
+        ) {
+          pageScheme = attribute(node, "content");
         }
         if (name === "HTML" && language === undefined) {
           language = pageText(
@@ -662,6 +684,18 @@ export function deriveBlueprint(
   if (tokens.truncated) {
     limitations.add("tokens_truncated");
   }
+  const accessibility = deriveAccessibility({
+    nodes: source.accessibility,
+    elements: styles,
+    pageScheme,
+    clean: value,
+  });
+  if (accessibility.accessibility === null) {
+    limitations.add("accessibility_not_captured");
+  } else if (accessibility.truncated || styles !== source.styles) {
+    // Contrast and targets are read from the same elements.
+    limitations.add("accessibility_truncated");
+  }
 
   return {
     schemaVersion: blueprintSchemaVersion,
@@ -703,6 +737,7 @@ export function deriveBlueprint(
     },
     layout: layout.layout,
     tokens: tokens.tokens,
+    accessibility: accessibility.accessibility,
     coverage: {
       pages: 1,
       viewports: [

@@ -1,7 +1,7 @@
 import {
   BlueprintId,
   blueprintLimits,
-  type BlueprintV3,
+  type BlueprintV4,
   deriveBlueprint,
   type Evidence,
   EvidenceId,
@@ -83,7 +83,7 @@ function evidence(
 }
 
 /** A blueprint of `of`, with identifier number `number`. */
-function blueprint(of: Snapshot, number: number): BlueprintV3 {
+function blueprint(of: Snapshot, number: number): BlueprintV4 {
   return deriveBlueprint(
     {
       id: id(2000 + number),
@@ -103,6 +103,15 @@ function blueprint(of: Snapshot, number: number): BlueprintV3 {
       css: [
         { text: "@media (min-width: 768px) { h1 { color: red } }" },
         { text: ":root { --brand: #123456 }" },
+      ],
+      accessibility: [
+        {
+          role: "heading",
+          name: "contents",
+          level: 1,
+          element: "H1",
+          styled: -1,
+        },
       ],
       limitations: of.limitations,
       snapshotId: of.id.value,
@@ -456,14 +465,18 @@ describe("SqliteSnapshotStore on a file, with raw writes", () => {
   it("reads a blueprint stored with schema version 1 as it was stored", () => {
     const { raw, reopen } = prepared();
     raw.exec(
-      "UPDATE blueprints SET schema_version = 1, content = json_set(json_remove(content, '$.layout', '$.tokens'), '$.schemaVersion', 1)",
+      "UPDATE blueprints SET schema_version = 1, content = json_set(json_remove(content, '$.layout', '$.tokens', '$.accessibility'), '$.schemaVersion', 1)",
     );
     const store = reopen();
 
     const stored = store.findBlueprintOfSnapshot(SnapshotId.from(id(2)));
-    const { layout, tokens, ...fields } = blueprint(snapshot(2), 2);
+    const { layout, tokens, accessibility, ...fields } = blueprint(
+      snapshot(2),
+      2,
+    );
     expect(layout.breakpoints).toHaveLength(1);
     expect(tokens.customProperties).toHaveLength(1);
+    expect(accessibility?.roles.heading).toBe(1);
     expect(stored).toStrictEqual({ ...fields, schemaVersion: 1 });
     expect(store.findLatestBlueprint(ProjectId.from(projectA))).toStrictEqual(
       stored,
@@ -473,14 +486,28 @@ describe("SqliteSnapshotStore on a file, with raw writes", () => {
   it("reads a blueprint stored with schema version 2 as it was stored", () => {
     const { raw, reopen } = prepared();
     raw.exec(
-      "UPDATE blueprints SET schema_version = 2, content = json_set(json_remove(content, '$.tokens'), '$.schemaVersion', 2)",
+      "UPDATE blueprints SET schema_version = 2, content = json_set(json_remove(content, '$.tokens', '$.accessibility'), '$.schemaVersion', 2)",
     );
     const store = reopen();
 
     const stored = store.findBlueprintOfSnapshot(SnapshotId.from(id(2)));
-    const { tokens, ...fields } = blueprint(snapshot(2), 2);
+    const { tokens, accessibility, ...fields } = blueprint(snapshot(2), 2);
     expect(tokens.customProperties).toHaveLength(1);
+    expect(accessibility?.roles.heading).toBe(1);
     expect(stored).toStrictEqual({ ...fields, schemaVersion: 2 });
+  });
+
+  it("reads a blueprint stored with schema version 3 as it was stored", () => {
+    const { raw, reopen } = prepared();
+    raw.exec(
+      "UPDATE blueprints SET schema_version = 3, content = json_set(json_remove(content, '$.accessibility'), '$.schemaVersion', 3)",
+    );
+    const store = reopen();
+
+    const stored = store.findBlueprintOfSnapshot(SnapshotId.from(id(2)));
+    const { accessibility, ...fields } = blueprint(snapshot(2), 2);
+    expect(accessibility?.headings.levels).toStrictEqual([1, 0, 0, 0, 0, 0]);
+    expect(stored).toStrictEqual({ ...fields, schemaVersion: 3 });
   });
 
   it("refuses in the database a blueprint naming another project", () => {

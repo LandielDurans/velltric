@@ -550,12 +550,25 @@ describe("VelltricClient", () => {
     const version3 = await serve(200, JSON.stringify(tokenized));
     expect(await version3.client.getBlueprint("b")).toStrictEqual(tokenized);
 
+    // Schema version 4 adds accessibility, null when the tree was not read.
+    const unread = {
+      ...tokenized,
+      schemaVersion: 4,
+      accessibility: null,
+      limitations: ["accessibility_not_captured"],
+    };
+    const version4 = await serve(200, JSON.stringify(unread));
+    expect(await version4.client.getBlueprint("b")).toStrictEqual(unread);
+
     for (const invalid of [
       { ...blueprint, schemaVersion: 2 },
       { ...laidOut, schemaVersion: 1 },
       { ...laidOut, schemaVersion: 3 },
       { ...tokenized, schemaVersion: 2 },
       { ...tokenized, schemaVersion: 4 },
+      { ...unread, schemaVersion: 3 },
+      { ...unread, schemaVersion: 5 },
+      { ...unread, accessibility: {} },
     ]) {
       const answered = await serve(200, JSON.stringify(invalid));
       expect(await failureOf(answered.client.getBlueprint("b"))).toBeInstanceOf(
@@ -736,7 +749,7 @@ describe("VelltricClient", () => {
           deep: ["mobile", "tablet", "desktop"],
         },
         evidenceKinds: ["screenshot", "dom", "css"],
-        blueprintSchemaVersions: [1, 2, 3],
+        blueprintSchemaVersions: [1, 2, 3, 4],
         viewports: ["mobile", "tablet", "desktop"],
         events: false,
       },

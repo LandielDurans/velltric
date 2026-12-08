@@ -242,7 +242,7 @@ describe("the Foundation's first vertical slice", () => {
       capabilities: {
         scanProfiles: ["quick", "deep", "custom"],
         profileViewports: { deep: ["mobile", "tablet", "desktop"] },
-        blueprintSchemaVersions: [1, 2, 3],
+        blueprintSchemaVersions: [1, 2, 3, 4],
         events: true,
       },
     });
@@ -333,6 +333,7 @@ describe("the Foundation's first vertical slice", () => {
             colors: { text: { value: string }[] };
             customProperties: { name: string; value: string }[];
           };
+          accessibility: Record<string, unknown> | null;
           provenance: {
             snapshotId: string;
             evidence: { id: string; kind: string }[];
@@ -351,8 +352,9 @@ describe("the Foundation's first vertical slice", () => {
       "/app/cart",
     ]);
     expect(blueprint.provenance.snapshotId).toBe(result.snapshotId);
-    // Schema version 3: the layout and tokens of the page at that viewport.
-    expect(blueprint.schemaVersion).toBe(3);
+    // Schema version 4: the layout, tokens and accessibility of the page at
+    // that viewport.
+    expect(blueprint.schemaVersion).toBe(4);
     expect(blueprint.layout.page).toMatchObject({
       width: 1280,
       horizontalOverflow: false,
@@ -377,6 +379,13 @@ describe("the Foundation's first vertical slice", () => {
     expect(blueprint.tokens.customProperties).toStrictEqual([
       { name: "--brand", value: "#2563eb" },
     ]);
+    // The link, the heading and the paragraph hold text, none of it faint.
+    expect(blueprint.accessibility).toMatchObject({
+      roles: { banner: 1, navigation: 1, main: 1, heading: 1, link: 1 },
+      names: { named: { link: 1 }, unnamed: { link: 0 } },
+      headings: { levels: [1, 0, 0, 0, 0, 0], skipped: 0 },
+      contrast: { checked: 3, unknown: 0, below: { normal: 0, large: 0 } },
+    });
     const summary = await mcp.tool("velltric_blueprint_get", {
       projectId,
       format: "markdown",
@@ -392,6 +401,10 @@ describe("the Foundation's first vertical slice", () => {
     );
     expect(markdown).toContain("- min-width 768px, in 1 condition");
     expect(markdown).toContain("- ` --brand `: ` #2563eb `");
+    expect(markdown).toContain(
+      "## Accessibility\n\nObservations from Chromium's accessibility tree",
+    );
+    expect(markdown).toContain("- Named: link 1\n");
     expect(markdown).toContain(`- Blueprint ${blueprint.id},`);
     const dom = blueprint.provenance.evidence.find(
       (item) => item.kind === "dom",

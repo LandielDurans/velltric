@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { UrlParser, UrlParts } from "../../workspace/index.js";
 import { blueprintLimits, parseBlueprint } from "./blueprint.js";
+import type { AccessibleNode } from "./derive-accessibility.js";
 import {
   type BlueprintSource,
   deriveBlueprint,
@@ -84,6 +85,7 @@ function source(
     document,
     styles: [],
     css: [],
+    accessibility: [],
     limitations: [],
     snapshotId: ids.snapshot,
     evidence: [{ id: ids.evidence, kind: "dom", sha256: "a".repeat(64) }],
@@ -128,6 +130,11 @@ const blockLayout = {
   borderBottomRightRadius: "0px",
   borderBottomLeftRadius: "0px",
   boxShadow: "none",
+  backgroundImage: "none",
+  opacity: "1",
+  visibility: "visible",
+  colorScheme: "normal",
+  ownText: false,
 };
 
 /**
@@ -1114,6 +1121,136 @@ describe("deriveBlueprint tokens", () => {
   });
 });
 
+describe("deriveBlueprint accessibility", () => {
+  const node = (role: string, styledAt = -1): AccessibleNode => ({
+    role,
+    name: "contents",
+    level: role === "heading" ? 1 : null,
+    element: "DIV",
+    styled: styledAt,
+  });
+
+  it("derives it from the accessibility tree and the styled elements", () => {
+    const blueprint = derive(page(), {
+      styles: [
+        styled("BODY", { backgroundColor: "rgb(255, 255, 255)" }),
+        styled("BUTTON", {
+          parent: 0,
+          box: { x: 8, y: 8, width: 20, height: 20 },
+          color: "rgb(150, 150, 150)",
+          ownText: true,
+        }),
+      ],
+      accessibility: [node("main"), node("button", 1), node("heading")],
+    });
+
+    expect(blueprint.accessibility?.roles).toMatchObject({
+      main: 1,
+      button: 1,
+      heading: 1,
+    });
+    expect(blueprint.accessibility?.contrast.below.normal).toBe(1);
+    expect(blueprint.accessibility?.targets.small.button).toBe(1);
+    expect(blueprint.limitations).toStrictEqual([]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("reads the canvas from the page's first color-scheme meta element", () => {
+    const meta = (name: string, content: string) =>
+      element("META", [
+        ["NAME", name],
+        ["content", content],
+      ]);
+    const pageWith = (...head: DomNode[]): DomNode => ({
+      kind: "document",
+      children: [element("HTML", [], [element("HEAD", [], head)])],
+    });
+    const contrastOf = (document: DomNode) =>
+      derive(document, {
+        styles: [
+          styled("HTML", { color: "rgb(255, 255, 255)", ownText: true }),
+        ],
+        accessibility: [],
+      }).accessibility?.contrast;
+
+    expect(
+      contrastOf(
+        pageWith(meta("Color-Scheme", "dark"), meta("color-scheme", "light")),
+      ),
+    ).toMatchObject({ checked: 0, unknown: 1 });
+    expect(
+      contrastOf(
+        pageWith(meta("color-scheme", "light"), meta("color-scheme", "dark")),
+      ),
+    ).toMatchObject({ checked: 1, unknown: 0 });
+    expect(contrastOf(pageWith(meta("theme-color", "dark")))).toMatchObject({
+      checked: 1,
+      unknown: 0,
+    });
+    expect(
+      contrastOf(
+        pageWith(
+          element("svg", [], [meta("color-scheme", "dark")]),
+          element("META", [["name", "color-scheme"]]),
+        ),
+      ),
+    ).toMatchObject({ checked: 1, unknown: 0 });
+  });
+
+  it("records accessibility_not_captured when the tree was not read", () => {
+    const blueprint = derive(page(), { accessibility: undefined });
+
+    expect(blueprint.accessibility).toBeNull();
+    expect(blueprint.limitations).toStrictEqual(["accessibility_not_captured"]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("records accessibility_truncated when nodes or styled elements are cut", () => {
+    const nodes = Array.from(
+      { length: blueprintLimits.accessibleNodes + 1 },
+      () => node("link"),
+    );
+    const styles = Array.from(
+      { length: blueprintLimits.styledElements + 1 },
+      () => styled("DIV"),
+    );
+
+    expect(derive(page(), { accessibility: nodes }).limitations).toStrictEqual([
+      "accessibility_truncated",
+    ]);
+    expect(
+      derive(page(), { accessibility: nodes.slice(1) }).limitations,
+    ).toStrictEqual([]);
+    expect(derive(page(), { styles }).limitations).toStrictEqual([
+      "accessibility_truncated",
+      "layout_truncated",
+      "styles_truncated",
+      "tokens_truncated",
+    ]);
+    expect(
+      derive(page(), { styles, accessibility: undefined }).limitations,
+    ).toStrictEqual([
+      "accessibility_not_captured",
+      "layout_truncated",
+      "styles_truncated",
+      "tokens_truncated",
+    ]);
+  });
+
+  it("cleans the element names it lists", () => {
+    const blueprint = derive(page(), {
+      accessibility: [
+        { ...node("button"), name: null, element: `X-${fakeJwt}` },
+      ],
+    });
+
+    expect(JSON.stringify(blueprint)).not.toContain(fakeJwt);
+    expect(blueprint.accessibility?.names.examples[0]?.element).toContain(
+      "[redacted",
+    );
+  });
+});
+
 describe("deriveBlueprint identity, coverage and provenance", () => {
   it("states what it covers, what it does not, and where it comes from", () => {
     const blueprint = derive(page(), {
@@ -1121,7 +1258,7 @@ describe("deriveBlueprint identity, coverage and provenance", () => {
     });
 
     expect(blueprint).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 4,
       kind: "reference",
       id: ids.blueprint,
       projectId: ids.project,

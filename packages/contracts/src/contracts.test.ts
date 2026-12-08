@@ -601,6 +601,100 @@ describe("blueprint contract", () => {
     ...version3,
     tokens: { ...tokens, ...change },
   });
+  const formControls = [
+    "textbox",
+    "searchbox",
+    "checkbox",
+    "radio",
+    "combobox",
+    "listbox",
+    "slider",
+    "spinbutton",
+    "switch",
+  ];
+  const namedRoles = [
+    "link",
+    "button",
+    "image",
+    ...formControls,
+    "dialog",
+    "tab",
+  ];
+  const widgetRoles = ["link", "button", ...formControls, "tab", "menuitem"];
+  const smallBox = { x: 4, y: 8, width: 16, height: 16 };
+  const contrastExample = {
+    element: "p",
+    box: smallBox,
+    color: "#aaaaaa",
+    background: "#ffffff",
+    ratio: 2.32,
+    fontSize: "16px",
+    fontWeight: "400",
+    large: false,
+  };
+  const accessibility = {
+    roles: {
+      ...zero([
+        "banner",
+        "navigation",
+        "complementary",
+        "contentinfo",
+        "form",
+        "region",
+        "search",
+        "heading",
+        "link",
+        "button",
+        "image",
+        ...formControls,
+        "dialog",
+        "list",
+        "table",
+        "tablist",
+        "tab",
+        "menu",
+        "menuitem",
+      ]),
+      main: 1,
+    },
+    genericWidgets: { ...zero(widgetRoles), button: 1 },
+    names: {
+      named: zero(namedRoles),
+      unnamed: { ...zero(namedRoles), link: 1 },
+      sources: zero([
+        "contents",
+        "attribute",
+        "related_element",
+        "placeholder",
+        "other",
+      ]),
+      examples: [
+        { role: "link", element: "a", box: null },
+        { role: "image", element: "img", box: smallBox },
+      ],
+    },
+    headings: { levels: [1, 0, 1, 0, 0, 0], skipped: 1 },
+    contrast: {
+      checked: 3,
+      unknown: 1,
+      below: { normal: 1, large: 0 },
+      examples: [contrastExample],
+    },
+    targets: {
+      small: { ...zero(widgetRoles), button: 1 },
+      examples: [{ role: "button", element: "button", box: smallBox }],
+    },
+  };
+  const version4 = {
+    ...version3,
+    schemaVersion: 4,
+    accessibility,
+    limitations: ["tokens_truncated", "accessibility_truncated"],
+  };
+  const accessible = (change: Record<string, unknown>) => ({
+    ...version4,
+    accessibility: { ...accessibility, ...change },
+  });
   const many = (length: number, item: (index: number) => unknown) =>
     Array.from({ length }, (_, index) => item(index));
 
@@ -609,6 +703,35 @@ describe("blueprint contract", () => {
     expect(blueprintBody.safeParse(version2).success).toBe(true);
     expect(blueprintBody.parse(version2)).toStrictEqual(version2);
     expect(blueprintBody.parse(version3)).toStrictEqual(version3);
+    expect(blueprintBody.parse(version4)).toStrictEqual(version4);
+    expect(
+      blueprintBody.safeParse({
+        ...version4,
+        accessibility: null,
+        limitations: ["accessibility_not_captured"],
+      }).success,
+    ).toBe(true);
+    expect(
+      blueprintBody.safeParse(
+        accessible({
+          names: {
+            ...accessibility.names,
+            examples: many(20, () => accessibility.names.examples[0]),
+          },
+          contrast: {
+            ...accessibility.contrast,
+            examples: [1, 21, 4.49, 2.07].map((ratio) => ({
+              ...contrastExample,
+              ratio,
+            })),
+          },
+          targets: {
+            ...accessibility.targets,
+            examples: many(20, () => accessibility.targets.examples[0]),
+          },
+        }),
+      ).success,
+    ).toBe(true);
     expect(
       blueprintBody.safeParse(
         tokenized({
@@ -696,7 +819,91 @@ describe("blueprint contract", () => {
   });
 
   it.each<[string, unknown]>([
-    ["a newer schema version", { ...version3, schemaVersion: 4 }],
+    ["a newer schema version", { ...version4, schemaVersion: 5 }],
+    ["version 3 with accessibility", { ...version4, schemaVersion: 3 }],
+    [
+      "version 3 with accessibility limitations",
+      { ...version3, limitations: ["accessibility_not_captured"] },
+    ],
+    ["version 4 without accessibility", { ...version3, schemaVersion: 4 }],
+    ["an extra accessibility field", accessible({ landmarks: {} })],
+    [
+      "an unknown role",
+      accessible({ roles: { ...accessibility.roles, generic: 1 } }),
+    ],
+    [
+      "a generic widget that is not interactive",
+      accessible({
+        genericWidgets: { ...accessibility.genericWidgets, image: 1 },
+      }),
+    ],
+    [
+      "an unknown name source",
+      accessible({
+        names: {
+          ...accessibility.names,
+          sources: { ...accessibility.names.sources, title: 1 },
+        },
+      }),
+    ],
+    [
+      "an unnamed example with a name",
+      accessible({
+        names: {
+          ...accessibility.names,
+          examples: [{ role: "link", element: "a", box: null, name: "Home" }],
+        },
+      }),
+    ],
+    [
+      "more than 20 unnamed examples",
+      accessible({
+        names: {
+          ...accessibility.names,
+          examples: many(21, () => accessibility.names.examples[0]),
+        },
+      }),
+    ],
+    [
+      "five heading levels",
+      accessible({ headings: { levels: [0, 0, 0, 0, 0], skipped: 0 } }),
+    ],
+    ...[0.5, 21.5, 2.325].map((ratio): [string, unknown] => [
+      `the ratio ${String(ratio)}`,
+      accessible({
+        contrast: {
+          ...accessibility.contrast,
+          examples: [{ ...contrastExample, ratio }],
+        },
+      }),
+    ]),
+    [
+      "a contrast color that is not #rrggbb",
+      accessible({
+        contrast: {
+          ...accessibility.contrast,
+          examples: [{ ...contrastExample, color: "rgb(0, 0, 0)" }],
+        },
+      }),
+    ],
+    [
+      "a background color in uppercase",
+      accessible({
+        contrast: {
+          ...accessibility.contrast,
+          examples: [{ ...contrastExample, background: "#FFFFFF" }],
+        },
+      }),
+    ],
+    [
+      "a small target without a box",
+      accessible({
+        targets: {
+          ...accessibility.targets,
+          examples: [{ role: "button", element: "button", box: null }],
+        },
+      }),
+    ],
     ["version 2 without a layout", { ...blueprint, schemaVersion: 2 }],
     ["version 2 with tokens", { ...version3, schemaVersion: 2 }],
     ["version 3 without tokens", { ...version2, schemaVersion: 3 }],

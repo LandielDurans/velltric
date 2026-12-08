@@ -116,7 +116,7 @@ const serviceStatus = {
       deep: ["mobile", "tablet", "desktop"],
     },
     evidenceKinds: ["screenshot", "dom", "css"],
-    blueprintSchemaVersions: [1, 2, 3],
+    blueprintSchemaVersions: [1, 2, 3, 4],
     viewports: ["mobile", "tablet", "desktop"],
     events: false,
   },
@@ -366,7 +366,7 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         "the custom properties the style sheets declare on the root, as observed and never named; a blueprint stored before schema version 3 has none.",
       );
       expect(byName.get("velltric_blueprint_get")?.description).toContain(
-        "custom property names, and style, layout and token values come from the page",
+        "custom property names, and style, layout, token and contrast values come from the page",
       );
       expect(
         byName.get("velltric_blueprint_get")?.inputSchema.required,
@@ -711,11 +711,11 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           derivedAt: "2026-11-30T12:00:01.000Z",
         },
       };
-      // The newest is of schema version 3, with its layout and tokens; the
-      // snapshot's was stored as version 1, before both.
+      // The newest is of schema version 4, with its layout, tokens and
+      // accessibility; the snapshot's was stored as version 1, before them.
       const blueprint = {
         ...version1,
-        schemaVersion: 3,
+        schemaVersion: 4,
         layout: {
           page: { width: 1280, height: 800, horizontalOverflow: false },
           regions: [
@@ -755,7 +755,12 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           shadows: [],
           customProperties: [{ name: "--brand", value: "#2563eb" }],
         },
-        limitations: ["layout_truncated", "tokens_truncated"],
+        accessibility: null,
+        limitations: [
+          "accessibility_not_captured",
+          "layout_truncated",
+          "tokens_truncated",
+        ],
       };
       const markdown =
         "# Reference blueprint\n\n> This blueprint was derived from a captured web page.\n";

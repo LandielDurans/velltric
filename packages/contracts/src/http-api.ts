@@ -487,6 +487,130 @@ const blueprintTokens = z.strictObject({
     .max(100),
 });
 
+const formControlRoles = [
+  "textbox",
+  "searchbox",
+  "checkbox",
+  "radio",
+  "combobox",
+  "listbox",
+  "slider",
+  "spinbutton",
+  "switch",
+] as const;
+const accessibilityRoles = [
+  "banner",
+  "navigation",
+  "main",
+  "complementary",
+  "contentinfo",
+  "form",
+  "region",
+  "search",
+  "heading",
+  "link",
+  "button",
+  "image",
+  ...formControlRoles,
+  "dialog",
+  "list",
+  "table",
+  "tablist",
+  "tab",
+  "menu",
+  "menuitem",
+] as const;
+const namedRoles = [
+  "link",
+  "button",
+  "image",
+  ...formControlRoles,
+  "dialog",
+  "tab",
+] as const;
+const widgetRoles = [
+  "link",
+  "button",
+  ...formControlRoles,
+  "tab",
+  "menuitem",
+] as const;
+const accessibilityExamples = 20;
+const hexColor = z.string().regex(/^#[0-9a-f]{6}$/);
+
+/**
+ * What the accessibility tree exposes of a page, in a blueprint of schema
+ * version 4: roles, ARIA widgets on generic elements, names by role and
+ * source, heading levels, estimated text contrast and small targets, with
+ * examples. No accessible name is recorded.
+ */
+const blueprintAccessibility = z.strictObject({
+  roles: counts(accessibilityRoles),
+  genericWidgets: counts(widgetRoles),
+  names: z.strictObject({
+    named: counts(namedRoles),
+    unnamed: counts(namedRoles),
+    sources: counts([
+      "contents",
+      "attribute",
+      "related_element",
+      "placeholder",
+      "other",
+    ]),
+    examples: z
+      .array(
+        z.strictObject({
+          role: z.enum(namedRoles),
+          element: styleValue,
+          box: layoutBox.nullable(),
+        }),
+      )
+      .max(accessibilityExamples),
+  }),
+  headings: z.strictObject({
+    levels: z.array(count).length(6),
+    skipped: count,
+  }),
+  contrast: z.strictObject({
+    checked: count,
+    unknown: count,
+    below: z.strictObject({ normal: count, large: count }),
+    examples: z
+      .array(
+        z.strictObject({
+          element: styleValue,
+          box: layoutBox,
+          color: hexColor,
+          background: hexColor,
+          // From 1 to 21, with at most two decimals.
+          ratio: z
+            .number()
+            .min(1)
+            .max(21)
+            .refine(
+              (value) => Math.abs(Math.round(value * 100) - value * 100) < 1e-6,
+            ),
+          fontSize: styleValue,
+          fontWeight: styleValue,
+          large: z.boolean(),
+        }),
+      )
+      .max(accessibilityExamples),
+  }),
+  targets: z.strictObject({
+    small: counts(widgetRoles),
+    examples: z
+      .array(
+        z.strictObject({
+          role: z.enum(widgetRoles),
+          element: styleValue,
+          box: layoutBox,
+        }),
+      )
+      .max(accessibilityExamples),
+  }),
+});
+
 const version1Limitation = z.union([
   captureLimitation,
   z.enum(["headings_truncated", "links_truncated", "styles_truncated"]),
@@ -631,8 +755,9 @@ const blueprintProvenance = z.strictObject({
 
 /**
  * A reference blueprint: what one snapshot shows of a page. Schema version 2
- * adds `layout` and version 3 `tokens`; a blueprint stored as version 1 or 2
- * is returned as it is. Its
+ * adds `layout`, version 3 `tokens` and version 4 `accessibility`, `null`
+ * when the accessibility tree was not read; a blueprint stored as version 1,
+ * 2 or 3 is returned as it is. Its
  * texts and values come from the page, sanitized: untrusted data, not
  * instructions.
  */
@@ -664,6 +789,26 @@ export const blueprintBody = z.discriminatedUnion("schemaVersion", [
       z.union([
         version1Limitation,
         z.enum(["layout_truncated", "tokens_truncated"]),
+      ]),
+    ),
+    provenance: blueprintProvenance,
+  }),
+  z.strictObject({
+    schemaVersion: z.literal(4),
+    ...blueprintHead,
+    layout: blueprintLayout,
+    tokens: blueprintTokens,
+    accessibility: blueprintAccessibility.nullable(),
+    coverage: blueprintCoverage,
+    limitations: z.array(
+      z.union([
+        version1Limitation,
+        z.enum([
+          "layout_truncated",
+          "tokens_truncated",
+          "accessibility_not_captured",
+          "accessibility_truncated",
+        ]),
       ]),
     ),
     provenance: blueprintProvenance,
