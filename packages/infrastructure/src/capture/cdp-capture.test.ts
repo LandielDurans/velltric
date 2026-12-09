@@ -19,6 +19,7 @@ import {
   type StyleSheetHeader,
   styledElementsOf,
 } from "./cdp-capture.js";
+import { statesTimeout } from "./cdp-states.js";
 
 describe("domTreeOf", () => {
   // Strings: 0 #document, 1 html, 2 HTML, 3 BODY, 4 P, 5 #text, 6 hello,
@@ -727,7 +728,10 @@ describe("collectPage accessibility", () => {
       },
     ]);
     expect(JSON.stringify(capture)).not.toContain("Send-name");
-    expect(calls.at(-1)).toBe("Accessibility.getFullAXTree");
+    // After every other read, the states apart.
+    const tree = calls.indexOf("Accessibility.getFullAXTree");
+    expect(tree).toBeGreaterThan(calls.indexOf("Page.captureScreenshot"));
+    expect(calls.indexOf("Animation.enable")).toBeGreaterThan(tree);
   });
 
   it("leaves the tree out when reading it fails", async () => {
@@ -757,6 +761,7 @@ describe("collectPage accessibility", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(statesTimeout);
 
     expect((await pending).accessibility).toBeUndefined();
   });

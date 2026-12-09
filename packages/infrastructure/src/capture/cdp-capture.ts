@@ -14,6 +14,8 @@ import {
 } from "@velltric/core";
 import type { CDPSession } from "playwright-core";
 
+import { observeStates, statesMargin, statesTimeout } from "./cdp-states.js";
+
 /** Longest a capture may take, in milliseconds. */
 export const captureTimeout = 60_000;
 
@@ -495,7 +497,8 @@ export function documentSheets(
  * code in it: the main document's DOM snapshot with the computed styles,
  * boxes and parents of its rendered elements and the size of the page, the
  * main frame's style sheets, a full-page PNG clipped to `screenshotLimit`,
- * and the nodes of its accessibility tree, without their names. Fails with
+ * the nodes of its accessibility tree, without their names, and what its
+ * interactive elements show with `hover` and `focus` forced. Fails with
  * `CaptureTimeoutError` after `captureTimeout`.
  */
 export async function collectPage(
@@ -636,6 +639,26 @@ async function collect(
           .then((nodes) => accessibleNodesOf(nodes, lightElements, positions))
           .catch(() => undefined);
 
+  // The states come after every other read, which they would change, within
+  // the time the capture has left, and on a page small enough for the
+  // accessibility tree. They are left out when forcing them fails.
+  const statesWait = Math.min(
+    statesTimeout,
+    deadline - Date.now() - statesMargin,
+  );
+  const states =
+    elementCountOf(snapshot) > blueprintLimits.accessibilityElements ||
+    statesWait <= 0
+      ? undefined
+      : await observeStates(
+          session,
+          snapshot,
+          styles,
+          lightElements,
+          positions,
+          statesWait,
+        );
+
   return {
     url,
     viewport,
@@ -644,6 +667,7 @@ async function collect(
     styleSheets,
     styles,
     accessibility,
+    states,
     screenshot: new Uint8Array(Buffer.from(shot.data, "base64")),
     limitations,
   };

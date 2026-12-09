@@ -141,6 +141,13 @@ const blueprint = deriveBlueprint(
       },
     ],
     css: [],
+    states: {
+      targets: 0,
+      focusable: 0,
+      truncated: false,
+      hover: { changed: [], revealed: [] },
+      focus: { changed: [], revealed: [] },
+    },
     accessibility: [],
     limitations: ["frames_not_captured"],
     snapshotId: "01890000-0000-7000-a000-000000000001",
@@ -484,7 +491,9 @@ describe("blueprintMarkdown layout", () => {
   });
 
   it("says that a blueprint of schema version 1 has no layout and no tokens", () => {
-    const { layout, tokens, accessibility, components, ...fields } = blueprint;
+    const { layout, tokens, accessibility, components, states, ...fields } =
+      blueprint;
+    expect(states?.targets).toBe(0);
     const markdown = blueprintMarkdown({ ...fields, schemaVersion: 1 });
 
     expect(layout.page.width).toBe(1280);
@@ -492,7 +501,7 @@ describe("blueprintMarkdown layout", () => {
     expect(accessibility).not.toBeNull();
     expect(components.found).toBe(0);
     expect(markdown).toContain(
-      "## Layout\n\nNot recorded: a blueprint of schema version 1 has no layout.\n\n## Design tokens\n\nNot recorded: a blueprint of schema version 1 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 1 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 1 has no components.\n\n## Provenance",
+      "## Layout\n\nNot recorded: a blueprint of schema version 1 has no layout.\n\n## Design tokens\n\nNot recorded: a blueprint of schema version 1 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 1 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 1 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 1 has no states.\n\n## Provenance",
     );
     expect(markdown).toContain(", schema version 1, revision 1");
   });
@@ -632,7 +641,8 @@ describe("blueprintMarkdown tokens", () => {
   });
 
   it("says that a blueprint of schema version 2 has no tokens", () => {
-    const { tokens, accessibility, components, ...fields } = blueprint;
+    const { tokens, accessibility, components, states, ...fields } = blueprint;
+    expect(states?.targets).toBe(0);
     const markdown = blueprintMarkdown({ ...fields, schemaVersion: 2 });
 
     expect(tokens.typography).toHaveLength(1);
@@ -640,7 +650,7 @@ describe("blueprintMarkdown tokens", () => {
     expect(components.items).toHaveLength(0);
     expect(markdown).toContain("## Layout\n\n- Page: 1280 × 800");
     expect(markdown).toContain(
-      "## Design tokens\n\nNot recorded: a blueprint of schema version 2 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 2 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 2 has no components.\n\n## Provenance",
+      "## Design tokens\n\nNot recorded: a blueprint of schema version 2 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 2 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 2 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 2 has no states.\n\n## Provenance",
     );
   });
 });
@@ -816,14 +826,15 @@ describe("blueprintMarkdown accessibility", () => {
   });
 
   it("says that a blueprint of schema version 3 has no accessibility", () => {
-    const { accessibility, components, ...fields } = blueprint;
+    const { accessibility, components, states, ...fields } = blueprint;
+    expect(states?.targets).toBe(0);
     const markdown = blueprintMarkdown({ ...fields, schemaVersion: 3 });
 
     expect(accessibility).not.toBeNull();
     expect(components.found).toBe(0);
     expect(markdown).toContain("## Design tokens\n\nValues used");
     expect(markdown).toContain(
-      "## Accessibility\n\nNot recorded: a blueprint of schema version 3 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 3 has no components.\n\n## Provenance",
+      "## Accessibility\n\nNot recorded: a blueprint of schema version 3 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 3 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 3 has no states.\n\n## Provenance",
     );
   });
 });
@@ -919,7 +930,7 @@ describe("blueprintMarkdown components", () => {
         "  - at (4, 8), 300 × 200",
         "  - at (4, 8), 300 × 200",
         "",
-        "## Provenance",
+        "## States",
       ].join("\n"),
     );
   });
@@ -935,18 +946,19 @@ describe("blueprintMarkdown components", () => {
   it("says when none were found, and that the derived blueprint has none", () => {
     expect(blueprint.components).toStrictEqual({ found: 0, items: [] });
     expect(blueprintMarkdown(blueprint)).toContain(
-      "## Components\n\nInferred from structures the page repeats, by element names: not components of its source.\n\n- None found\n\n## Provenance",
+      "## Components\n\nInferred from structures the page repeats, by element names: not components of its source.\n\n- None found\n\n## States",
     );
   });
 
   it("says that a blueprint of schema version 4 has no components", () => {
-    const { components, ...fields } = blueprint;
+    const { components, states, ...fields } = blueprint;
+    expect(states?.targets).toBe(0);
     const markdown = blueprintMarkdown({ ...fields, schemaVersion: 4 });
 
     expect(components.items).toHaveLength(0);
     expect(markdown).toContain("## Accessibility\n\nObservations");
     expect(markdown).toContain(
-      "## Components\n\nNot recorded: a blueprint of schema version 4 has no components.\n\n## Provenance",
+      "## Components\n\nNot recorded: a blueprint of schema version 4 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 4 has no states.\n\n## Provenance",
     );
   });
 
@@ -954,5 +966,110 @@ describe("blueprintMarkdown components", () => {
     expect(markdown).toContain(
       "class names, custom property names, component outlines,",
     );
+  });
+});
+
+describe("blueprintMarkdown states", () => {
+  const box = { x: 4, y: 8, width: 300, height: 200 };
+  const markdown = blueprintMarkdown({
+    ...blueprint,
+    states: {
+      targets: 12,
+      focusable: 9,
+      hover: {
+        changed: 5,
+        groups: [
+          {
+            element: "a",
+            role: "link",
+            component: null,
+            elements: 2,
+            boxes: [box, { ...box, x: 312 }],
+            changes: [
+              { property: "color", from: "#1133cc", to: "#0a2299" },
+              {
+                property: "text-decoration-line",
+                from: "none",
+                to: "underline",
+              },
+            ],
+          },
+          {
+            element: "x-<b>`evil`</b>",
+            role: null,
+            component: "component-2",
+            elements: 1,
+            boxes: [box],
+            changes: [
+              {
+                property: "background-image",
+                from: "none",
+                to: "[x](https://evil.example) <img src=x>",
+              },
+            ],
+          },
+        ],
+        revealed: { elements: 3, boxes: [box, { ...box, y: 208 }] },
+      },
+      focus: {
+        changed: 0,
+        groups: [],
+        revealed: { elements: 0, boxes: [] },
+      },
+    },
+  });
+  const lines = markdown.split("\n");
+
+  it("writes the States section between Components and Provenance", () => {
+    const at = (line: string) => lines.indexOf(line);
+
+    expect(at("## States")).toBeGreaterThan(at("## Components"));
+    expect(at("## States")).toBeLessThan(at("## Provenance"));
+    expect(markdown).toContain(
+      [
+        "## States",
+        "",
+        "Forced by the browser on the page's interactive elements, with no input event and no script: not reached by a person. Hover is forced on the elements and their ancestors, focus with focus-visible on those that take focus.",
+        "",
+        "- Targets: 12 interactive elements, 9 focusable",
+        "",
+        "### Hover",
+        "",
+        "- Changed: 5 elements, the 2 groups below",
+        "- ` a `, 2 elements, role link:",
+        "  - color: ` #1133cc ` to ` #0a2299 `",
+        "  - text-decoration-line: ` none ` to ` underline `",
+        "  - First boxes: at (4, 8), 300 × 200; at (312, 8), 300 × 200",
+        "- `` x-<b>`evil`</b> ``, 1 element, roots of component-2:",
+        "  - background-image: ` none ` to ` [x](https://evil.example) <img src=x> `",
+        "  - First boxes: at (4, 8), 300 × 200",
+        "- Revealed: 3 elements rendered only in this state, the first at (4, 8), 300 × 200; at (4, 208), 300 × 200",
+        "",
+        "### Focus",
+        "",
+        "- Changed: none",
+        "- Revealed: none",
+        "",
+        "## Provenance",
+      ].join("\n"),
+    );
+  });
+
+  it("lets no value become a link or HTML", () => {
+    for (const line of lines) {
+      const markup = outsideCode(line);
+      expect(markup).not.toMatch(/<[a-z/!]/i);
+      expect(markup).not.toMatch(/\]\(/);
+    }
+  });
+
+  it("says when the states were not captured", () => {
+    expect(blueprintMarkdown({ ...blueprint, states: null })).toContain(
+      "## States\n\nNot recorded: the states were not captured.\n\n## Provenance",
+    );
+  });
+
+  it("names state values in its notice", () => {
+    expect(markdown).toContain("token, contrast and state values come from");
   });
 });

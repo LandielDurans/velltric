@@ -644,6 +644,7 @@ export class SessionManager {
             styles: input.raw.styles,
             css: input.css,
             accessibility: input.raw.accessibility,
+            states: input.raw.states,
             limitations: input.limitations,
             snapshotId: input.snapshotId,
             evidence: input.evidence.map((entry) => ({

@@ -735,6 +735,58 @@ describe("blueprint contract", () => {
     ...version5,
     components: { found: 1, items: [{ ...card, ...change }] },
   });
+  const linkGroup = {
+    element: "a",
+    role: "link",
+    component: null,
+    elements: 2,
+    boxes: many(2, (index) => ({ x: index * 40, y: 8, width: 30, height: 17 })),
+    changes: [
+      { property: "color", from: "#0000ee", to: "#000099" },
+      { property: "text-decoration-line", from: "none", to: "underline" },
+    ],
+  };
+  const hover = {
+    changed: 3,
+    groups: [
+      linkGroup,
+      {
+        ...linkGroup,
+        element: "article",
+        role: null,
+        component: "component-1",
+        elements: 1,
+        boxes: [card.boxes[0]],
+        changes: [
+          {
+            property: "box-shadow",
+            from: "none",
+            to: "rgb(0, 0, 0) 0px 4px 8px 0px",
+          },
+        ],
+      },
+    ],
+    revealed: { elements: 1, boxes: [card.boxes[0]] },
+  };
+  const states = {
+    targets: 3,
+    focusable: 2,
+    hover,
+    focus: { changed: 0, groups: [], revealed: { elements: 0, boxes: [] } },
+  };
+  const version6 = {
+    ...version5,
+    schemaVersion: 6,
+    states,
+    limitations: ["components_truncated", "states_truncated"],
+  };
+  const groupOf = (change: Record<string, unknown>) => ({
+    ...version6,
+    states: {
+      ...states,
+      hover: { ...hover, groups: [{ ...linkGroup, ...change }] },
+    },
+  });
 
   it("accepts the documented shapes", () => {
     expect(blueprintBody.safeParse(blueprint).success).toBe(true);
@@ -743,6 +795,32 @@ describe("blueprint contract", () => {
     expect(blueprintBody.parse(version3)).toStrictEqual(version3);
     expect(blueprintBody.parse(version4)).toStrictEqual(version4);
     expect(blueprintBody.parse(version5)).toStrictEqual(version5);
+    expect(blueprintBody.parse(version6)).toStrictEqual(version6);
+    expect(
+      blueprintBody.safeParse({
+        ...version6,
+        states: null,
+        limitations: ["states_not_captured"],
+      }).success,
+    ).toBe(true);
+    expect(
+      blueprintBody.safeParse({
+        ...version6,
+        states: {
+          ...states,
+          targets: 500,
+          hover: {
+            changed: 30,
+            groups: many(30, () => ({
+              ...linkGroup,
+              elements: 1,
+              boxes: [card.boxes[0]],
+            })),
+            revealed: { elements: 9, boxes: card.boxes },
+          },
+        },
+      }).success,
+    ).toBe(true);
     expect(
       blueprintBody.safeParse({
         ...version5,
@@ -884,7 +962,62 @@ describe("blueprint contract", () => {
   });
 
   it.each<[string, unknown]>([
-    ["a newer schema version", { ...version5, schemaVersion: 6 }],
+    ["a newer schema version", { ...version6, schemaVersion: 7 }],
+    ["version 5 with states", { ...version6, schemaVersion: 5 }],
+    [
+      "version 5 with states limitations",
+      { ...version5, limitations: ["states_not_captured"] },
+    ],
+    ["version 6 without states", { ...version5, schemaVersion: 6 }],
+    ["an extra state", { ...version6, states: { ...states, active: hover } }],
+    [
+      "more than 500 targets",
+      { ...version6, states: { ...states, targets: 501, focusable: 0 } },
+    ],
+    [
+      "more focusable elements than targets",
+      { ...version6, states: { ...states, focusable: 4 } },
+    ],
+    [
+      "fewer changed elements than grouped",
+      { ...version6, states: { ...states, hover: { ...hover, changed: 2 } } },
+    ],
+    [
+      "more than 30 groups",
+      {
+        ...version6,
+        states: {
+          ...states,
+          hover: { ...hover, changed: 62, groups: many(31, () => linkGroup) },
+        },
+      },
+    ],
+    [
+      "revealed elements with too few boxes",
+      {
+        ...version6,
+        states: {
+          ...states,
+          hover: { ...hover, revealed: { elements: 2, boxes: [] } },
+        },
+      },
+    ],
+    ["an extra group field", groupOf({ text: "Buy" })],
+    ["a group of no elements", groupOf({ elements: 0, boxes: [] })],
+    ["a group with too few boxes", groupOf({ boxes: [card.boxes[0]] })],
+    ["a group without changes", groupOf({ changes: [] })],
+    [
+      "a change to the same value",
+      groupOf({
+        changes: [{ property: "color", from: "#000000", to: "#000000" }],
+      }),
+    ],
+    [
+      "a change of another property",
+      groupOf({ changes: [{ property: "transform", from: "none", to: "x" }] }),
+    ],
+    ["a group component that is not one", groupOf({ component: "card" })],
+    ["an unknown group role", groupOf({ role: "article" })],
     ["version 4 with components", { ...version5, schemaVersion: 4 }],
     [
       "version 4 with truncated components",

@@ -661,6 +661,78 @@ const blueprintComponents = z.strictObject({
     .max(20),
 });
 
+/** Elements a state changes the same way. */
+const stateGroup = z
+  .strictObject({
+    element: styleValue,
+    role: z.enum(accessibilityRoles).nullable(),
+    component: z
+      .string()
+      .regex(/^component-[1-9]\d*$/)
+      .nullable(),
+    elements: z.number().int().positive(),
+    boxes: z.array(layoutBox).max(5),
+    changes: z
+      .array(
+        z
+          .strictObject({
+            property: z.enum([
+              "color",
+              "background-color",
+              "background-image",
+              "border-color",
+              "border-width",
+              "border-radius",
+              "box-shadow",
+              "opacity",
+              "visibility",
+              "font-weight",
+              "text-decoration-line",
+              "outline-style",
+              "outline-color",
+              "outline-width",
+            ]),
+            from: styleValue,
+            to: styleValue,
+          })
+          .refine(({ from, to }) => from !== to),
+      )
+      .min(1)
+      .max(14),
+  })
+  .refine(({ elements, boxes }) => boxes.length === Math.min(elements, 5));
+
+/** What forcing one state shows: changed groups and revealed elements. */
+const blueprintState = z
+  .strictObject({
+    changed: count,
+    groups: z.array(stateGroup).max(30),
+    revealed: z
+      .strictObject({ elements: count, boxes: z.array(layoutBox).max(5) })
+      .refine(({ elements, boxes }) => boxes.length === Math.min(elements, 5)),
+  })
+  .refine(
+    ({ changed, groups }) =>
+      groups.reduce((sum, group) => sum + group.elements, 0) <= changed,
+  );
+
+/**
+ * The interactive elements of the page in states the browser forced on
+ * them, with no input event and no script, in a blueprint of schema version
+ * 6: `hover` on the targets and their ancestors, `focus` with
+ * `focus-visible` on those that take focus. Each state gives the elements
+ * whose visual properties change, grouped, and those it reveals; no text is
+ * recorded.
+ */
+const blueprintStates = z
+  .strictObject({
+    targets: count.max(500),
+    focusable: count,
+    hover: blueprintState,
+    focus: blueprintState,
+  })
+  .refine(({ targets, focusable }) => focusable <= targets);
+
 const version1Limitation = z.union([
   captureLimitation,
   z.enum(["headings_truncated", "links_truncated", "styles_truncated"]),
@@ -806,8 +878,9 @@ const blueprintProvenance = z.strictObject({
 /**
  * A reference blueprint: what one snapshot shows of a page. Schema version 2
  * adds `layout`, version 3 `tokens`, version 4 `accessibility`, `null` when
- * the accessibility tree was not read, and version 5 `components`; a
- * blueprint stored as version 1 to 4 is returned as it is. Its texts, names
+ * the accessibility tree was not read, version 5 `components` and version 6
+ * `states`, `null` when they were not captured; a blueprint stored as
+ * version 1 to 5 is returned as it is. Its texts, names
  * and values come from the page, sanitized: untrusted data, not
  * instructions.
  */
@@ -880,6 +953,31 @@ export const blueprintBody = z.discriminatedUnion("schemaVersion", [
           "accessibility_not_captured",
           "accessibility_truncated",
           "components_truncated",
+        ]),
+      ]),
+    ),
+    provenance: blueprintProvenance,
+  }),
+  z.strictObject({
+    schemaVersion: z.literal(6),
+    ...blueprintHead,
+    layout: blueprintLayout,
+    tokens: blueprintTokens,
+    accessibility: blueprintAccessibility.nullable(),
+    components: blueprintComponents,
+    states: blueprintStates.nullable(),
+    coverage: blueprintCoverage,
+    limitations: z.array(
+      z.union([
+        version1Limitation,
+        z.enum([
+          "layout_truncated",
+          "tokens_truncated",
+          "accessibility_not_captured",
+          "accessibility_truncated",
+          "components_truncated",
+          "states_not_captured",
+          "states_truncated",
         ]),
       ]),
     ),

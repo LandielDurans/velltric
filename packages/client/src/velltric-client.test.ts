@@ -569,6 +569,16 @@ describe("VelltricClient", () => {
     const version5 = await serve(200, JSON.stringify(repeated));
     expect(await version5.client.getBlueprint("b")).toStrictEqual(repeated);
 
+    // Schema version 6 adds the states, null when they were not captured.
+    const stateless = {
+      ...repeated,
+      schemaVersion: 6,
+      states: null,
+      limitations: ["accessibility_not_captured", "states_not_captured"],
+    };
+    const version6 = await serve(200, JSON.stringify(stateless));
+    expect(await version6.client.getBlueprint("b")).toStrictEqual(stateless);
+
     for (const invalid of [
       { ...blueprint, schemaVersion: 2 },
       { ...laidOut, schemaVersion: 1 },
@@ -580,6 +590,9 @@ describe("VelltricClient", () => {
       { ...unread, accessibility: {} },
       { ...repeated, schemaVersion: 4 },
       { ...repeated, schemaVersion: 6 },
+      { ...stateless, schemaVersion: 5 },
+      { ...stateless, schemaVersion: 7 },
+      { ...stateless, states: {} },
       { ...repeated, components: { found: 0 } },
       { ...repeated, components: { found: 0, items: [{}] } },
     ]) {
@@ -762,7 +775,7 @@ describe("VelltricClient", () => {
           deep: ["mobile", "tablet", "desktop"],
         },
         evidenceKinds: ["screenshot", "dom", "css"],
-        blueprintSchemaVersions: [1, 2, 3, 4, 5],
+        blueprintSchemaVersions: [1, 2, 3, 4, 5, 6],
         viewports: ["mobile", "tablet", "desktop"],
         events: false,
       },

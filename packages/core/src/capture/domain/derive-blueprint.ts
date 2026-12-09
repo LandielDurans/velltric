@@ -4,7 +4,7 @@ import {
   type BlueprintLimitation,
   blueprintLimits,
   blueprintSchemaVersion,
-  type BlueprintV5,
+  type BlueprintV6,
   type FormFieldKind,
   formFieldKinds,
   type LandmarkElement,
@@ -24,6 +24,7 @@ import {
 } from "./derive-accessibility.js";
 import { deriveComponents } from "./derive-components.js";
 import { deriveLayout, type LaidOutElement } from "./derive-layout.js";
+import { deriveStates, type StatesCapture } from "./derive-states.js";
 import { deriveTokens } from "./derive-tokens.js";
 import {
   type DomNode,
@@ -73,6 +74,11 @@ export interface BlueprintSource {
    * elements, in document order; `undefined` when it was not read.
    */
   readonly accessibility: readonly AccessibleNode[] | undefined;
+  /**
+   * What forcing the states on the interactive elements showed, joined to
+   * the elements; `undefined` when the states were not captured.
+   */
+  readonly states: StatesCapture | undefined;
   readonly limitations: readonly CaptureLimitation[];
   readonly snapshotId: string;
   readonly evidence: readonly {
@@ -353,8 +359,9 @@ const blockElements: ReadonlySet<string> = new Set([
 /**
  * Derives a reference blueprint from one snapshot: the structure of its main
  * document, the computed styles of its rendered elements, their layout,
- * their design tokens, what its accessibility tree exposes and the
- * structures it repeats.
+ * their design tokens, what its accessibility tree exposes, the
+ * structures it repeats and what its interactive elements show when hovered
+ * or focused.
  * Pure: every value taken from the page is sanitized as evidence is (URLs
  * lose credentials, query string and fragment; texts have their secrets
  * redacted) and bounded by `blueprintLimits`. The tree is walked without
@@ -365,7 +372,7 @@ const blockElements: ReadonlySet<string> = new Set([
 export function deriveBlueprint(
   source: BlueprintSource,
   urlParser: UrlParser,
-): BlueprintV5 {
+): BlueprintV6 {
   const limitations = new Set<BlueprintLimitation>(source.limitations);
   // The origin is read before secrets are redacted: a host that looks like a
   // token must still match itself.
@@ -709,6 +716,18 @@ export function deriveBlueprint(
   if (components.truncated || styles !== source.styles) {
     limitations.add("components_truncated");
   }
+  const states = deriveStates({
+    states: source.states,
+    elements: styles,
+    nodes: source.accessibility,
+    components: components.roots,
+    clean: value,
+  });
+  if (states.states === null) {
+    limitations.add("states_not_captured");
+  } else if (states.truncated || styles !== source.styles) {
+    limitations.add("states_truncated");
+  }
 
   return {
     schemaVersion: blueprintSchemaVersion,
@@ -752,6 +771,7 @@ export function deriveBlueprint(
     tokens: tokens.tokens,
     accessibility: accessibility.accessibility,
     components: components.components,
+    states: states.states,
     coverage: {
       pages: 1,
       viewports: [
