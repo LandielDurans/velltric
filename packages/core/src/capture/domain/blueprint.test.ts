@@ -31,6 +31,22 @@ const blockLayout = {
   paddingRight: "0px",
   paddingBottom: "0px",
   paddingLeft: "0px",
+  letterSpacing: "normal",
+  borderTopWidth: "0px",
+  borderRightWidth: "0px",
+  borderBottomWidth: "0px",
+  borderLeftWidth: "0px",
+  borderTopLeftRadius: "0px",
+  borderTopRightRadius: "0px",
+  borderBottomRightRadius: "0px",
+  borderBottomLeftRadius: "0px",
+  boxShadow: "none",
+  backgroundImage: "none",
+  opacity: "1",
+  visibility: "visible",
+  colorScheme: "normal",
+  classes: "",
+  ownText: false,
 };
 
 const parser: UrlParser = {
@@ -91,12 +107,17 @@ const valid: Blueprint = deriveBlueprint(
         display: "flex",
         position: "sticky",
         paddingLeft: "24px",
+        letterSpacing: "0.5px",
+        borderBottomWidth: "1px",
+        borderTopLeftRadius: "8px",
+        borderTopRightRadius: "8px",
+        borderBottomRightRadius: "8px",
+        borderBottomLeftRadius: "8px",
+        boxShadow: "rgba(0, 0, 0, 0.2) 0px 1px 2px 0px",
       },
       {
         name: "SECTION",
-        color: "rgb(0, 0, 0)",
         backgroundColor: "rgb(255, 255, 255)",
-        borderColor: "rgb(0, 0, 0)",
         fontFamily: "serif",
         fontSize: "16px",
         fontWeight: "400",
@@ -109,9 +130,88 @@ const valid: Blueprint = deriveBlueprint(
         gridTemplateRows: "200px 200px",
         rowGap: "8px",
         columnGap: "8px",
+        color: "rgb(170, 170, 170)",
+        borderColor: "rgb(0, 0, 0)",
+        ownText: true,
       },
+      {
+        name: "BUTTON",
+        color: "rgb(0, 0, 0)",
+        backgroundColor: "rgb(255, 255, 255)",
+        borderColor: "rgb(0, 0, 0)",
+        fontFamily: "serif",
+        fontSize: "16px",
+        fontWeight: "400",
+        lineHeight: "normal",
+        ...blockLayout,
+        box: { x: 8, y: 68, width: 16, height: 16 },
+        parent: 2,
+        display: "inline-block",
+      },
+      // Three cards in the grid: a component.
+      ...[0, 1, 2].flatMap((index) => {
+        const x = 308 * index;
+        return [
+          {
+            name: "ARTICLE",
+            color: "rgb(0, 0, 0)",
+            backgroundColor: "rgb(255, 255, 255)",
+            borderColor: "rgb(0, 0, 0)",
+            fontFamily: "serif",
+            fontSize: "16px",
+            fontWeight: "400",
+            lineHeight: "normal",
+            ...blockLayout,
+            box: { x, y: 260, width: 300, height: 200 + index },
+            parent: 2,
+            classes: ["card a", "card", "b card"][index] ?? "",
+          },
+          {
+            name: "IMG",
+            color: "rgb(0, 0, 0)",
+            backgroundColor: "rgba(0, 0, 0, 0)",
+            borderColor: "rgb(0, 0, 0)",
+            fontFamily: "serif",
+            fontSize: "16px",
+            fontWeight: "400",
+            lineHeight: "normal",
+            ...blockLayout,
+            box: { x, y: 260, width: 300, height: 100 },
+            parent: 4 + 2 * index,
+          },
+        ];
+      }),
     ],
-    css: ["@media (min-width: 768px) { section { gap: 8px } }"],
+    accessibility: [
+      { role: "banner", name: null, level: null, element: "HEADER", styled: 1 },
+      {
+        role: "heading",
+        name: "contents",
+        level: 1,
+        element: "H1",
+        styled: -1,
+      },
+      {
+        role: "heading",
+        name: "contents",
+        level: 3,
+        element: "H3",
+        styled: -1,
+      },
+      { role: "button", name: null, level: null, element: "DIV", styled: -1 },
+      {
+        role: "button",
+        name: "attribute",
+        level: null,
+        element: "BUTTON",
+        styled: 3,
+      },
+      { role: "link", name: null, level: null, element: "A", styled: 2 },
+    ],
+    css: [
+      { text: "@media (min-width: 768px) { section { gap: 8px } }" },
+      { text: ":root { --brand: #123456 }" },
+    ],
     limitations: ["frames_not_captured"],
     snapshotId: "01890000-0000-7000-a000-000000000001",
     evidence: [
@@ -170,26 +270,104 @@ describe("parseBlueprint", () => {
     );
   });
 
+  /** `valid` as an older schema version wrote it. */
+  const older = (schemaVersion: 1 | 2 | 3 | 4): Record<string, unknown> => {
+    const copy = changed(["components"], remove) as Record<string, unknown>;
+    copy["schemaVersion"] = schemaVersion;
+    copy["limitations"] = [];
+    if (schemaVersion <= 3) {
+      delete copy["accessibility"];
+    }
+    if (schemaVersion <= 2) {
+      delete copy["tokens"];
+    }
+    if (schemaVersion === 1) {
+      delete copy["layout"];
+    }
+    return copy;
+  };
+
   it("accepts a blueprint of schema version 1, which has no layout, as it is", () => {
-    const version1 = changed(["layout"], remove) as Record<string, unknown>;
-    version1["schemaVersion"] = 1;
+    const version1 = older(1);
 
     expect(parseBlueprint(version1)).toBe(version1);
   });
 
-  it("takes layout_truncated only in a blueprint of schema version 2", () => {
-    const version1 = changed(["layout"], remove) as Record<string, unknown>;
-    version1["schemaVersion"] = 1;
+  it("accepts a blueprint of schema version 2, which has no tokens, as it is", () => {
+    const version2 = older(2);
+
+    expect(parseBlueprint(version2)).toBe(version2);
+  });
+
+  it("accepts a blueprint of schema version 3, which has no accessibility, as it is", () => {
+    const version3 = older(3);
+
+    expect(parseBlueprint(version3)).toBe(version3);
+  });
+
+  it("accepts a blueprint of schema version 4, which has no components, as it is", () => {
+    const version4 = older(4);
+
+    expect(parseBlueprint(version4)).toBe(version4);
+    version4["accessibility"] = null;
+    expect(parseBlueprint(version4)).toBe(version4);
+  });
+
+  it("accepts a blueprint whose accessibility tree was not read", () => {
+    const unread = changed(["accessibility"], null) as Record<string, unknown>;
+    unread["limitations"] = ["accessibility_not_captured"];
+
+    expect(parseBlueprint(unread)).toBe(unread);
+  });
+
+  it("takes components_truncated only from schema version 5", () => {
+    const version4 = older(4);
+    version4["limitations"] = ["components_truncated"];
+
+    expect(rejection(version4).code).toBe("invalid_blueprint");
+    expect(
+      parseBlueprint(changed(["limitations"], ["components_truncated"])),
+    ).toBeDefined();
+  });
+
+  it.each(["accessibility_not_captured", "accessibility_truncated"])(
+    "takes %s only from schema version 4",
+    (limitation) => {
+      const version3 = older(3);
+      version3["limitations"] = [limitation];
+
+      expect(rejection(version3).code).toBe("invalid_blueprint");
+      expect(
+        parseBlueprint(changed(["limitations"], [limitation])),
+      ).toBeDefined();
+    },
+  );
+
+  it("takes layout_truncated only from schema version 2", () => {
+    const version1 = older(1);
     version1["limitations"] = ["layout_truncated"];
+    const version2 = older(2);
+    version2["limitations"] = ["layout_truncated"];
 
     expect(rejection(version1).code).toBe("invalid_blueprint");
+    expect(parseBlueprint(version2)).toBe(version2);
     expect(
       parseBlueprint(changed(["limitations"], ["layout_truncated"])),
     ).toBeDefined();
   });
 
+  it("takes tokens_truncated only from schema version 3", () => {
+    const version2 = older(2);
+    version2["limitations"] = ["tokens_truncated"];
+
+    expect(rejection(version2).code).toBe("invalid_blueprint");
+    expect(
+      parseBlueprint(changed(["limitations"], ["tokens_truncated"])),
+    ).toBeDefined();
+  });
+
   it("holds a layout with every kind of entry, to check them one by one", () => {
-    expect(valid.schemaVersion).toBe(2);
+    expect(valid.schemaVersion).toBe(5);
     const { layout } = valid;
     expect(layout.regions.map((region) => region.element)).toStrictEqual([
       "header",
@@ -202,6 +380,160 @@ describe("parseBlueprint", () => {
     expect(layout.spacing.padding).toHaveLength(1);
     expect(layout.spacing.gap).toHaveLength(1);
     expect(layout.breakpoints).toHaveLength(1);
+  });
+
+  it("holds tokens with every kind of entry, to check them one by one", () => {
+    const { tokens } = valid;
+    expect(tokens.colors.text).toHaveLength(2);
+    expect(tokens.colors.background).toHaveLength(1);
+    expect(tokens.colors.border).toHaveLength(1);
+    expect(tokens.typography.map((style) => style.usedBy)).toStrictEqual([
+      ["body", "button"],
+      [],
+    ]);
+    expect(tokens.spacing).toHaveLength(2);
+    expect(tokens.radii).toHaveLength(1);
+    expect(tokens.borderWidths).toHaveLength(1);
+    expect(tokens.shadows).toHaveLength(1);
+    expect(tokens.customProperties).toHaveLength(1);
+  });
+
+  it("holds accessibility with every kind of entry, to check them one by one", () => {
+    if (valid.accessibility === null) {
+      throw new Error("Expected accessibility.");
+    }
+    const { names, contrast, targets } = valid.accessibility;
+    expect(names.examples.map((example) => example.box === null)).toStrictEqual(
+      [true, false],
+    );
+    expect(contrast.examples).toHaveLength(1);
+    expect(targets.examples).toHaveLength(1);
+  });
+
+  it("holds a component with every field, to check them one by one", () => {
+    expect(valid.components).toStrictEqual({
+      found: 1,
+      items: [
+        {
+          id: "component-1",
+          element: "article",
+          role: null,
+          outline: "article > (img)",
+          classes: ["card"],
+          instances: 3,
+          elements: { min: 2, max: 2 },
+          parents: { total: 1, grid: 1, flex: 0, other: 0 },
+          width: { min: 300, max: 300 },
+          height: { min: 200, max: 202 },
+          boxes: [0, 1, 2].map((index) => ({
+            x: 308 * index,
+            y: 260,
+            width: 300,
+            height: 200 + index,
+          })),
+          styles: {
+            backgroundColor: "#ffffff",
+            color: "#000000",
+            fontSize: "16px",
+            fontWeight: "400",
+            padding: "0px",
+            borderWidth: "0px",
+            borderRadius: "0px",
+            boxShadow: "none",
+          },
+        },
+      ],
+    });
+  });
+
+  it.each(["card", "Card-1_x", "a", `a${"b".repeat(31)}`, "x12y34"])(
+    "accepts the class name %s",
+    (name) => {
+      expect(
+        parseBlueprint(changed(["components", "items", 0, "classes"], [name])),
+      ).toBeDefined();
+    },
+  );
+
+  it.each([
+    "",
+    "1card",
+    "-card",
+    "_card",
+    "card name",
+    "card:hover",
+    "carté",
+    `a${"b".repeat(32)}`,
+    "user-48213",
+    "x123",
+    1,
+  ])("rejects the class name %j", (name) => {
+    expect(
+      rejection(changed(["components", "items", 0, "classes"], [name])).code,
+    ).toBe("invalid_blueprint");
+  });
+
+  it("rejects a component of two instances, even with as many boxes", () => {
+    const [first] = valid.components.items;
+    if (first === undefined) {
+      throw new Error("Expected a component.");
+    }
+    const withInstances = (instances: number) =>
+      changed(["components", "items", 0], {
+        ...first,
+        instances,
+        boxes: first.boxes.slice(0, instances),
+      });
+
+    expect(() => parseBlueprint(withInstances(3))).not.toThrow();
+    expect(rejection(withInstances(2)).code).toBe("invalid_blueprint");
+  });
+
+  it("accepts as many components as its bound", () => {
+    const [first] = valid.components.items;
+    const items = Array.from(
+      { length: blueprintLimits.components },
+      (_, index) => ({ ...first, id: `component-${String(index + 1)}` }),
+    );
+
+    expect(
+      parseBlueprint(changed(["components"], { found: items.length, items })),
+    ).toBeDefined();
+  });
+
+  it.each([
+    ["no components", { found: 0, items: [] }],
+    ["more found than listed", { found: 30, items: [] }],
+  ])("accepts %s", (_description, components) => {
+    expect(parseBlueprint(changed(["components"], components))).toBeDefined();
+  });
+
+  it.each(["--a", "--A-b_9", "---", `--${"x".repeat(98)}`])(
+    "accepts the custom property name %s",
+    (name) => {
+      expect(
+        parseBlueprint(
+          changed(["tokens", "customProperties", 0, "name"], name),
+        ),
+      ).toBeDefined();
+    },
+  );
+
+  it.each([
+    "--",
+    "-a",
+    "a",
+    "--é",
+    "--a b",
+    "--a:b",
+    "--a\\:b",
+    `--${"x".repeat(99)}`,
+    "",
+    1,
+  ])("rejects the custom property name %j", (name) => {
+    expect(
+      rejection(changed(["tokens", "customProperties", 0, "name"], name)).code,
+    ).toBe("invalid_blueprint");
   });
 
   it.each(["0.5em", "0.0001px", "767.98px", "99999.9999rem", "48em", "1px"])(
@@ -237,9 +569,230 @@ describe("parseBlueprint", () => {
   });
 
   it.each([
-    ["a newer schema version", ["schemaVersion"], 3],
-    ["version 1 with a layout", ["schemaVersion"], 1],
-    ["version 2 without a layout", ["layout"], remove],
+    ["a newer schema version", ["schemaVersion"], 6],
+    ["version 1 with a layout and tokens", ["schemaVersion"], 1],
+    ["version 2 with tokens", ["schemaVersion"], 2],
+    ["version 3 with accessibility", ["schemaVersion"], 3],
+    ["version 4 with components", ["schemaVersion"], 4],
+    ["version 5 without a layout", ["layout"], remove],
+    ["version 5 without tokens", ["tokens"], remove],
+    ["version 5 without accessibility", ["accessibility"], remove],
+    ["version 5 without components", ["components"], remove],
+    ["components that are null", ["components"], null],
+    ["components without a count", ["components", "found"], remove],
+    ["fewer found than listed", ["components", "found"], 0],
+    [
+      "too many components",
+      ["components", "items"],
+      Array.from({ length: blueprintLimits.components + 1 }, (_, index) => ({
+        ...valid.components.items[0],
+        id: `component-${String(index + 1)}`,
+      })),
+    ],
+    ["an extra component field", ["components", "items", 0, "name"], "Card"],
+    [
+      "a component numbered out of rank",
+      ["components", "items", 0, "id"],
+      "component-2",
+    ],
+    ["a component without an id", ["components", "items", 0, "id"], remove],
+    [
+      "an unknown component role",
+      ["components", "items", 0, "role"],
+      "generic",
+    ],
+    [
+      "an outline too long",
+      ["components", "items", 0, "outline"],
+      "x".repeat(blueprintLimits.outlineLength + 1),
+    ],
+    [
+      "too many class names",
+      ["components", "items", 0, "classes"],
+      ["a", "b", "c", "d"],
+    ],
+    ["repeated class names", ["components", "items", 0, "classes"], ["a", "a"]],
+    ["two instances", ["components", "items", 0, "instances"], 2],
+    [
+      "one element per instance",
+      ["components", "items", 0, "elements", "min"],
+      1,
+    ],
+    [
+      "elements whose least is above their greatest",
+      ["components", "items", 0, "elements", "min"],
+      3,
+    ],
+    [
+      "a width whose least is above its greatest",
+      ["components", "items", 0, "width", "min"],
+      301,
+    ],
+    ["a negative height", ["components", "items", 0, "height", "min"], -1],
+    [
+      "parents that do not add up",
+      ["components", "items", 0, "parents", "total"],
+      2,
+    ],
+    [
+      "more parents than instances",
+      ["components", "items", 0, "parents"],
+      { total: 4, grid: 4, flex: 0, other: 0 },
+    ],
+    [
+      "fewer boxes than instances allow",
+      ["components", "items", 0, "boxes"],
+      [],
+    ],
+    [
+      "a component style that is not text",
+      ["components", "items", 0, "styles", "padding"],
+      0,
+    ],
+    [
+      "an unknown component style",
+      ["components", "items", 0, "styles", "margin"],
+      "0px",
+    ],
+    ["accessibility that is not an object", ["accessibility"], []],
+    ["an unknown role", ["accessibility", "roles", "generic"], 1],
+    ["a missing role count", ["accessibility", "roles", "search"], remove],
+    ["a negative role count", ["accessibility", "roles", "link"], -1],
+    [
+      "a generic widget of a role that is not interactive",
+      ["accessibility", "genericWidgets", "heading"],
+      1,
+    ],
+    [
+      "a name count of a role that needs none",
+      ["accessibility", "names", "named", "heading"],
+      1,
+    ],
+    [
+      "a missing unnamed count",
+      ["accessibility", "names", "unnamed", "button"],
+      remove,
+    ],
+    [
+      "an unknown name source",
+      ["accessibility", "names", "sources", "title"],
+      1,
+    ],
+    [
+      "an unnamed example of a role that needs no name",
+      ["accessibility", "names", "examples", 0, "role"],
+      "heading",
+    ],
+    [
+      "an unnamed example without a box",
+      ["accessibility", "names", "examples", 0, "box"],
+      remove,
+    ],
+    [
+      "an unnamed example with a fractional box",
+      ["accessibility", "names", "examples", 1, "box", "x"],
+      0.5,
+    ],
+    [
+      "an unnamed example with a name",
+      ["accessibility", "names", "examples", 0, "name"],
+      "Home",
+    ],
+    [
+      "too many unnamed examples",
+      ["accessibility", "names", "examples"],
+      Array.from({ length: blueprintLimits.accessibilityExamples + 1 }, () => ({
+        role: "button",
+        element: "div",
+        box: null,
+      })),
+    ],
+    [
+      "five heading levels",
+      ["accessibility", "headings", "levels"],
+      [0, 0, 0, 0, 0],
+    ],
+    [
+      "seven heading levels",
+      ["accessibility", "headings", "levels"],
+      [0, 0, 0, 0, 0, 0, 0],
+    ],
+    [
+      "a fractional heading count",
+      ["accessibility", "headings", "levels", 0],
+      0.5,
+    ],
+    ["a negative skip count", ["accessibility", "headings", "skipped"], -1],
+    [
+      "a missing count of large text",
+      ["accessibility", "contrast", "below", "large"],
+      remove,
+    ],
+    [
+      "an unknown count that is not one",
+      ["accessibility", "contrast", "unknown"],
+      "1",
+    ],
+    [
+      "a ratio below 1",
+      ["accessibility", "contrast", "examples", 0, "ratio"],
+      0.99,
+    ],
+    [
+      "a ratio above 21",
+      ["accessibility", "contrast", "examples", 0, "ratio"],
+      21.01,
+    ],
+    [
+      "a ratio with three decimals",
+      ["accessibility", "contrast", "examples", 0, "ratio"],
+      2.321,
+    ],
+    [
+      "a color that is not #rrggbb",
+      ["accessibility", "contrast", "examples", 0, "color"],
+      "rgb(0, 0, 0)",
+    ],
+    [
+      "an uppercase background",
+      ["accessibility", "contrast", "examples", 0, "background"],
+      "#FFFFFF",
+    ],
+    [
+      "a contrast example without a box",
+      ["accessibility", "contrast", "examples", 0, "box"],
+      null,
+    ],
+    [
+      "a size that is not a boolean",
+      ["accessibility", "contrast", "examples", 0, "large"],
+      "no",
+    ],
+    [
+      "a contrast example with text",
+      ["accessibility", "contrast", "examples", 0, "text"],
+      "low",
+    ],
+    [
+      "a small target of a role that is not interactive",
+      ["accessibility", "targets", "small", "image"],
+      1,
+    ],
+    [
+      "a small target without a box",
+      ["accessibility", "targets", "examples", 0, "box"],
+      null,
+    ],
+    [
+      "a small target of an unknown role",
+      ["accessibility", "targets", "examples", 0, "role"],
+      "image",
+    ],
+    [
+      "an element name that is too long",
+      ["accessibility", "targets", "examples", 0, "element"],
+      "x".repeat(blueprintLimits.styleValueLength + 1),
+    ],
     ["a page width of zero", ["layout", "page", "width"], 0],
     [
       "a page beyond the coordinate bound",
@@ -355,6 +908,126 @@ describe("parseBlueprint", () => {
         conditions: 1,
       })),
     ],
+    ["an unknown palette role", ["tokens", "colors", "accent"], []],
+    ["a missing palette role", ["tokens", "colors", "border"], remove],
+    ["an unused color", ["tokens", "colors", "text", 0, "elements"], 0],
+    [
+      "too many colors of a role",
+      ["tokens", "colors", "background"],
+      Array.from({ length: blueprintLimits.paletteColors + 1 }, (_, index) => ({
+        value: `#00000${String(index % 10)}`,
+        elements: 1,
+      })),
+    ],
+    [
+      "a text style no element uses",
+      ["tokens", "typography", 0, "elements"],
+      0,
+    ],
+    [
+      "a text style used by an unknown element",
+      ["tokens", "typography", 0, "usedBy"],
+      ["div"],
+    ],
+    [
+      "a text style used twice by one element",
+      ["tokens", "typography", 0, "usedBy"],
+      ["body", "body"],
+    ],
+    [
+      "a text style without letter spacing",
+      ["tokens", "typography", 0, "letterSpacing"],
+      remove,
+    ],
+    [
+      "a text style value beyond the bound",
+      ["tokens", "typography", 0, "fontFamily"],
+      "x".repeat(blueprintLimits.styleValueLength + 1),
+    ],
+    [
+      "too many text styles",
+      ["tokens", "typography"],
+      Array.from(
+        { length: blueprintLimits.textStyles + 1 },
+        () => valid.tokens.typography[0],
+      ),
+    ],
+    ["an unused spacing step", ["tokens", "spacing", 0, "uses"], 0],
+    [
+      "too many spacing steps",
+      ["tokens", "spacing"],
+      Array.from({ length: blueprintLimits.spacingScale + 1 }, (_, index) => ({
+        value: `${String(index + 1)}px`,
+        uses: 1,
+      })),
+    ],
+    [
+      "a radius counted by uses",
+      ["tokens", "radii", 0],
+      { value: "8px", uses: 1 },
+    ],
+    [
+      "too many radii",
+      ["tokens", "radii"],
+      Array.from({ length: blueprintLimits.radii + 1 }, () => ({
+        value: "8px",
+        elements: 1,
+      })),
+    ],
+    [
+      "a border width counted by elements",
+      ["tokens", "borderWidths", 0],
+      { value: "1px", elements: 1 },
+    ],
+    [
+      "too many border widths",
+      ["tokens", "borderWidths"],
+      Array.from({ length: blueprintLimits.borderWidths + 1 }, () => ({
+        value: "1px",
+        uses: 1,
+      })),
+    ],
+    ["an unused shadow", ["tokens", "shadows", 0, "elements"], 0],
+    [
+      "too many shadows",
+      ["tokens", "shadows"],
+      Array.from({ length: blueprintLimits.shadows + 1 }, () => ({
+        value: "none",
+        elements: 1,
+      })),
+    ],
+    [
+      "a custom property value beyond the bound",
+      ["tokens", "customProperties", 0, "value"],
+      "x".repeat(blueprintLimits.styleValueLength + 1),
+    ],
+    [
+      "a custom property without a value",
+      ["tokens", "customProperties", 0, "value"],
+      remove,
+    ],
+    [
+      "a custom property listed twice",
+      ["tokens", "customProperties"],
+      [
+        { name: "--a", value: "1" },
+        { name: "--a", value: "2" },
+      ],
+    ],
+    [
+      "too many custom properties",
+      ["tokens", "customProperties"],
+      Array.from(
+        { length: blueprintLimits.customProperties + 1 },
+        (_, index) => ({ name: `--p${String(index)}`, value: "1" }),
+      ),
+    ],
+    [
+      "custom properties that are not a list",
+      ["tokens", "customProperties"],
+      {},
+    ],
+    ["an extra token list", ["tokens", "fonts"], []],
     ["another kind", ["kind"], "composite"],
     ["another revision", ["revision"], 2],
     ["an extra field", ["extra"], true],

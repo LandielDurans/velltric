@@ -566,11 +566,273 @@ describe("blueprint contract", () => {
     ...version2,
     layout: { ...layout, ...change },
   });
+  const textStyle = {
+    fontFamily: "Inter, sans-serif",
+    fontSize: "16px",
+    fontWeight: "400",
+    lineHeight: "24px",
+    letterSpacing: "normal",
+    elements: 9,
+    usedBy: ["body", "p"],
+  };
+  const tokens = {
+    colors: {
+      text: [{ value: "#111827", elements: 9 }],
+      background: [{ value: "oklch(0.5 0.1 200)", elements: 1 }],
+      border: [],
+    },
+    typography: [textStyle],
+    spacing: [
+      { value: "8px", uses: 2 },
+      { value: "16px", uses: 8 },
+    ],
+    radii: [{ value: "8px 8px 0px 0px", elements: 1 }],
+    borderWidths: [{ value: "1px", uses: 4 }],
+    shadows: [{ value: "rgba(0, 0, 0, 0.05) 0px 1px 2px 0px", elements: 1 }],
+    customProperties: [{ name: "--color-brand", value: "#2563eb" }],
+  };
+  const version3 = {
+    ...version2,
+    schemaVersion: 3,
+    tokens,
+    limitations: ["layout_truncated", "tokens_truncated"],
+  };
+  const tokenized = (change: Record<string, unknown>) => ({
+    ...version3,
+    tokens: { ...tokens, ...change },
+  });
+  const formControls = [
+    "textbox",
+    "searchbox",
+    "checkbox",
+    "radio",
+    "combobox",
+    "listbox",
+    "slider",
+    "spinbutton",
+    "switch",
+  ];
+  const namedRoles = [
+    "link",
+    "button",
+    "image",
+    ...formControls,
+    "dialog",
+    "tab",
+  ];
+  const widgetRoles = ["link", "button", ...formControls, "tab", "menuitem"];
+  const smallBox = { x: 4, y: 8, width: 16, height: 16 };
+  const contrastExample = {
+    element: "p",
+    box: smallBox,
+    color: "#aaaaaa",
+    background: "#ffffff",
+    ratio: 2.32,
+    fontSize: "16px",
+    fontWeight: "400",
+    large: false,
+  };
+  const accessibility = {
+    roles: {
+      ...zero([
+        "banner",
+        "navigation",
+        "complementary",
+        "contentinfo",
+        "form",
+        "region",
+        "search",
+        "heading",
+        "link",
+        "button",
+        "image",
+        ...formControls,
+        "dialog",
+        "list",
+        "table",
+        "tablist",
+        "tab",
+        "menu",
+        "menuitem",
+      ]),
+      main: 1,
+    },
+    genericWidgets: { ...zero(widgetRoles), button: 1 },
+    names: {
+      named: zero(namedRoles),
+      unnamed: { ...zero(namedRoles), link: 1 },
+      sources: zero([
+        "contents",
+        "attribute",
+        "related_element",
+        "placeholder",
+        "other",
+      ]),
+      examples: [
+        { role: "link", element: "a", box: null },
+        { role: "image", element: "img", box: smallBox },
+      ],
+    },
+    headings: { levels: [1, 0, 1, 0, 0, 0], skipped: 1 },
+    contrast: {
+      checked: 3,
+      unknown: 1,
+      below: { normal: 1, large: 0 },
+      examples: [contrastExample],
+    },
+    targets: {
+      small: { ...zero(widgetRoles), button: 1 },
+      examples: [{ role: "button", element: "button", box: smallBox }],
+    },
+  };
+  const version4 = {
+    ...version3,
+    schemaVersion: 4,
+    accessibility,
+    limitations: ["tokens_truncated", "accessibility_truncated"],
+  };
+  const accessible = (change: Record<string, unknown>) => ({
+    ...version4,
+    accessibility: { ...accessibility, ...change },
+  });
+  const many = (length: number, item: (index: number) => unknown) =>
+    Array.from({ length }, (_, index) => item(index));
+  const card = {
+    id: "component-1",
+    element: "article",
+    role: null,
+    outline: "article > (img, h3, p+)",
+    classes: ["card", "card_wide", "Card-2"],
+    instances: 6,
+    elements: { min: 4, max: 6 },
+    parents: { total: 2, grid: 1, flex: 0, other: 1 },
+    width: { min: 200, max: 200 },
+    height: { min: 150, max: 180 },
+    boxes: many(5, (index) => ({
+      x: index * 210,
+      y: 50,
+      width: 200,
+      height: 150,
+    })),
+    styles: {
+      backgroundColor: "#fafafa",
+      color: null,
+      fontSize: "16px",
+      fontWeight: "400",
+      padding: "8px 16px",
+      borderWidth: "1px",
+      borderRadius: "8px",
+      boxShadow: "none",
+    },
+  };
+  const version5 = {
+    ...version4,
+    schemaVersion: 5,
+    components: { found: 21, items: [card] },
+    limitations: ["accessibility_truncated", "components_truncated"],
+  };
+  const componentOf = (change: Record<string, unknown>) => ({
+    ...version5,
+    components: { found: 1, items: [{ ...card, ...change }] },
+  });
 
   it("accepts the documented shapes", () => {
     expect(blueprintBody.safeParse(blueprint).success).toBe(true);
     expect(blueprintBody.safeParse(version2).success).toBe(true);
     expect(blueprintBody.parse(version2)).toStrictEqual(version2);
+    expect(blueprintBody.parse(version3)).toStrictEqual(version3);
+    expect(blueprintBody.parse(version4)).toStrictEqual(version4);
+    expect(blueprintBody.parse(version5)).toStrictEqual(version5);
+    expect(
+      blueprintBody.safeParse({
+        ...version5,
+        accessibility: null,
+        components: { found: 0, items: [] },
+        limitations: [],
+      }).success,
+    ).toBe(true);
+    expect(
+      blueprintBody.safeParse({
+        ...version5,
+        components: {
+          found: 20,
+          items: many(20, (index) => ({
+            ...card,
+            id: `component-${String(index + 1)}`,
+            role: "region",
+            outline: "x".repeat(200),
+            classes: ["a", "b12", `c${"d".repeat(31)}`],
+            instances: 3,
+            elements: { min: 2, max: 2 },
+            boxes: many(3, () => card.boxes[0]),
+          })),
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      blueprintBody.safeParse({
+        ...version4,
+        accessibility: null,
+        limitations: ["accessibility_not_captured"],
+      }).success,
+    ).toBe(true);
+    expect(
+      blueprintBody.safeParse(
+        accessible({
+          names: {
+            ...accessibility.names,
+            examples: many(20, () => accessibility.names.examples[0]),
+          },
+          contrast: {
+            ...accessibility.contrast,
+            examples: [1, 21, 4.49, 2.07].map((ratio) => ({
+              ...contrastExample,
+              ratio,
+            })),
+          },
+          targets: {
+            ...accessibility.targets,
+            examples: many(20, () => accessibility.targets.examples[0]),
+          },
+        }),
+      ).success,
+    ).toBe(true);
+    expect(
+      blueprintBody.safeParse(
+        tokenized({
+          colors: {
+            text: many(16, () => tokens.colors.text[0]),
+            background: many(16, () => tokens.colors.text[0]),
+            border: many(16, () => tokens.colors.text[0]),
+          },
+          typography: many(12, () => ({
+            ...textStyle,
+            usedBy: [
+              "body",
+              "h1",
+              "h2",
+              "h3",
+              "h4",
+              "h5",
+              "h6",
+              "p",
+              "a",
+              "button",
+              "li",
+              "label",
+            ],
+          })),
+          spacing: many(16, () => tokens.spacing[0]),
+          radii: many(12, () => tokens.radii[0]),
+          borderWidths: many(8, () => tokens.borderWidths[0]),
+          shadows: many(8, () => tokens.shadows[0]),
+          customProperties: many(100, (index) => ({
+            name: `--p${String(index)}`,
+            value: "x".repeat(200),
+          })),
+        }),
+      ).success,
+    ).toBe(true);
     expect(
       blueprintBody.safeParse(
         laidOut({
@@ -622,8 +884,241 @@ describe("blueprint contract", () => {
   });
 
   it.each<[string, unknown]>([
-    ["a newer schema version", { ...version2, schemaVersion: 3 }],
+    ["a newer schema version", { ...version5, schemaVersion: 6 }],
+    ["version 4 with components", { ...version5, schemaVersion: 4 }],
+    [
+      "version 4 with truncated components",
+      { ...version4, limitations: ["components_truncated"] },
+    ],
+    ["version 5 without components", { ...version4, schemaVersion: 5 }],
+    ["null components", { ...version5, components: null }],
+    ["an extra components field", { ...version5, components: { items: [] } }],
+    ["an extra component field", componentOf({ text: "Buy" })],
+    ["a component without an outline", componentOf({ outline: undefined })],
+    ["a component identifier not by rank", componentOf({ id: "card" })],
+    ["a component identifier of zero", componentOf({ id: "component-0" })],
+    ["an unknown component role", componentOf({ role: "article" })],
+    [
+      "an outline over 200 characters",
+      componentOf({ outline: "x".repeat(201) }),
+    ],
+    ...[
+      "2col",
+      "-card",
+      "card main",
+      "card.main",
+      "carté",
+      `c${"d".repeat(32)}`,
+      "user-48213",
+      "",
+    ].map((name): [string, unknown] => [
+      `the class name ${JSON.stringify(name)}`,
+      componentOf({ classes: [name] }),
+    ]),
+    ["four class names", componentOf({ classes: ["a", "b", "c", "d"] })],
+    ["two instances", componentOf({ instances: 2 })],
+    ["one element", componentOf({ elements: { min: 1, max: 2 } })],
+    [
+      "fewer elements at most than least",
+      componentOf({ elements: { min: 5, max: 4 } }),
+    ],
+    [
+      "a narrower widest instance",
+      componentOf({ width: { min: 200, max: 100 } }),
+    ],
+    ["a negative height", componentOf({ height: { min: -1, max: 1 } })],
+    [
+      "an unknown parent display",
+      componentOf({
+        parents: { total: 1, grid: 0, flex: 0, other: 0, table: 1 },
+      }),
+    ],
+    ["six boxes", componentOf({ boxes: many(6, () => card.boxes[0]) })],
+    [
+      "a component style missing",
+      componentOf({ styles: { ...card.styles, boxShadow: undefined } }),
+    ],
+    [
+      "an extra component style",
+      componentOf({ styles: { ...card.styles, margin: "0px" } }),
+    ],
+    [
+      "a style over 200 characters",
+      componentOf({ styles: { ...card.styles, padding: "x".repeat(201) } }),
+    ],
+    [
+      "more than 20 components",
+      { ...version5, components: { found: 21, items: many(21, () => card) } },
+    ],
+    ["version 3 with accessibility", { ...version4, schemaVersion: 3 }],
+    [
+      "version 3 with accessibility limitations",
+      { ...version3, limitations: ["accessibility_not_captured"] },
+    ],
+    ["version 4 without accessibility", { ...version3, schemaVersion: 4 }],
+    ["an extra accessibility field", accessible({ landmarks: {} })],
+    [
+      "an unknown role",
+      accessible({ roles: { ...accessibility.roles, generic: 1 } }),
+    ],
+    [
+      "a generic widget that is not interactive",
+      accessible({
+        genericWidgets: { ...accessibility.genericWidgets, image: 1 },
+      }),
+    ],
+    [
+      "an unknown name source",
+      accessible({
+        names: {
+          ...accessibility.names,
+          sources: { ...accessibility.names.sources, title: 1 },
+        },
+      }),
+    ],
+    [
+      "an unnamed example with a name",
+      accessible({
+        names: {
+          ...accessibility.names,
+          examples: [{ role: "link", element: "a", box: null, name: "Home" }],
+        },
+      }),
+    ],
+    [
+      "more than 20 unnamed examples",
+      accessible({
+        names: {
+          ...accessibility.names,
+          examples: many(21, () => accessibility.names.examples[0]),
+        },
+      }),
+    ],
+    [
+      "five heading levels",
+      accessible({ headings: { levels: [0, 0, 0, 0, 0], skipped: 0 } }),
+    ],
+    ...[0.5, 21.5, 2.325].map((ratio): [string, unknown] => [
+      `the ratio ${String(ratio)}`,
+      accessible({
+        contrast: {
+          ...accessibility.contrast,
+          examples: [{ ...contrastExample, ratio }],
+        },
+      }),
+    ]),
+    [
+      "a contrast color that is not #rrggbb",
+      accessible({
+        contrast: {
+          ...accessibility.contrast,
+          examples: [{ ...contrastExample, color: "rgb(0, 0, 0)" }],
+        },
+      }),
+    ],
+    [
+      "a background color in uppercase",
+      accessible({
+        contrast: {
+          ...accessibility.contrast,
+          examples: [{ ...contrastExample, background: "#FFFFFF" }],
+        },
+      }),
+    ],
+    [
+      "a small target without a box",
+      accessible({
+        targets: {
+          ...accessibility.targets,
+          examples: [{ role: "button", element: "button", box: null }],
+        },
+      }),
+    ],
     ["version 2 without a layout", { ...blueprint, schemaVersion: 2 }],
+    ["version 2 with tokens", { ...version3, schemaVersion: 2 }],
+    ["version 3 without tokens", { ...version2, schemaVersion: 3 }],
+    [
+      "version 2 with truncated tokens",
+      { ...version2, limitations: ["tokens_truncated"] },
+    ],
+    ["an extra token list", tokenized({ fonts: [] })],
+    [
+      "an unknown palette role",
+      tokenized({ colors: { ...tokens.colors, accent: [] } }),
+    ],
+    [
+      "more than 16 colors of a role",
+      tokenized({
+        colors: {
+          ...tokens.colors,
+          border: many(17, () => tokens.colors.text[0]),
+        },
+      }),
+    ],
+    [
+      "a text style used by an unknown element",
+      tokenized({ typography: [{ ...textStyle, usedBy: ["div"] }] }),
+    ],
+    [
+      "a text style without letter spacing",
+      tokenized({
+        typography: [
+          {
+            fontFamily: "a",
+            fontSize: "b",
+            fontWeight: "c",
+            lineHeight: "d",
+            elements: 1,
+            usedBy: [],
+          },
+        ],
+      }),
+    ],
+    [
+      "more than 12 text styles",
+      tokenized({ typography: many(13, () => textStyle) }),
+    ],
+    [
+      "more than 16 spacing steps",
+      tokenized({ spacing: many(17, () => tokens.spacing[0]) }),
+    ],
+    [
+      "more than 12 radii",
+      tokenized({ radii: many(13, () => tokens.radii[0]) }),
+    ],
+    [
+      "more than 8 border widths",
+      tokenized({ borderWidths: many(9, () => tokens.borderWidths[0]) }),
+    ],
+    [
+      "more than 8 shadows",
+      tokenized({ shadows: many(9, () => tokens.shadows[0]) }),
+    ],
+    [
+      "a shadow used by no element",
+      tokenized({ shadows: [{ value: "none", elements: 0 }] }),
+    ],
+    [
+      "more than 100 custom properties",
+      tokenized({
+        customProperties: many(101, (index) => ({
+          name: `--p${String(index)}`,
+          value: "1",
+        })),
+      }),
+    ],
+    ...["brand", "--", "--a b", "--é", `--${"x".repeat(99)}`].map(
+      (name): [string, unknown] => [
+        `the custom property name ${name}`,
+        tokenized({ customProperties: [{ name, value: "1" }] }),
+      ],
+    ),
+    [
+      "a custom property value beyond 200 characters",
+      tokenized({
+        customProperties: [{ name: "--a", value: "x".repeat(201) }],
+      }),
+    ],
     ["version 1 with a layout", { ...version2, schemaVersion: 1 }],
     [
       "version 1 with a truncated layout",

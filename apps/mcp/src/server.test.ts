@@ -116,7 +116,7 @@ const serviceStatus = {
       deep: ["mobile", "tablet", "desktop"],
     },
     evidenceKinds: ["screenshot", "dom", "css"],
-    blueprintSchemaVersions: [1, 2],
+    blueprintSchemaVersions: [1, 2, 3, 4, 5],
     viewports: ["mobile", "tablet", "desktop"],
     events: false,
   },
@@ -361,6 +361,15 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
       );
       expect(byName.get("velltric_blueprint_get")?.description).toContain(
         "the breakpoints the style sheets declare; a blueprint stored as schema version 1, before layout, has none.",
+      );
+      expect(byName.get("velltric_blueprint_get")?.description).toContain(
+        "the custom properties the style sheets declare on the root, as observed and never named; a blueprint stored before schema version 3 has none.",
+      );
+      expect(byName.get("velltric_blueprint_get")?.description).toContain(
+        "class names, custom property names, component outlines, and style, layout, token and contrast values come from the page",
+      );
+      expect(byName.get("velltric_blueprint_get")?.description).toContain(
+        "they are not the page's source components, record no text, and a blueprint stored before schema version 5 has none.",
       );
       expect(
         byName.get("velltric_blueprint_get")?.inputSchema.required,
@@ -705,11 +714,12 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           derivedAt: "2026-11-30T12:00:01.000Z",
         },
       };
-      // The newest is of schema version 2, with its layout; the snapshot's
-      // was stored as version 1, before layout.
+      // The newest is of schema version 5, with its layout, tokens,
+      // accessibility and components; the snapshot's was stored as version
+      // 1, before them.
       const blueprint = {
         ...version1,
-        schemaVersion: 2,
+        schemaVersion: 5,
         layout: {
           page: { width: 1280, height: 800, horizontalOverflow: false },
           regions: [
@@ -736,7 +746,58 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           spacing: { margin: [], padding: [], gap: [] },
           breakpoints: [],
         },
-        limitations: ["layout_truncated"],
+        tokens: {
+          colors: {
+            text: [{ value: "#000000", elements: 2 }],
+            background: [],
+            border: [],
+          },
+          typography: [],
+          spacing: [],
+          radii: [{ value: "4px", elements: 1 }],
+          borderWidths: [],
+          shadows: [],
+          customProperties: [{ name: "--brand", value: "#2563eb" }],
+        },
+        accessibility: null,
+        components: {
+          found: 1,
+          items: [
+            {
+              id: "component-1",
+              element: "li",
+              role: null,
+              outline: "li > (a)",
+              classes: ["item"],
+              instances: 3,
+              elements: { min: 2, max: 2 },
+              parents: { total: 1, grid: 0, flex: 1, other: 0 },
+              width: { min: 80, max: 120 },
+              height: { min: 24, max: 24 },
+              boxes: [
+                { x: 0, y: 0, width: 80, height: 24 },
+                { x: 90, y: 0, width: 120, height: 24 },
+                { x: 220, y: 0, width: 100, height: 24 },
+              ],
+              styles: {
+                backgroundColor: null,
+                color: "#000000",
+                fontSize: "16px",
+                fontWeight: "400",
+                padding: "0px",
+                borderWidth: "0px",
+                borderRadius: "0px",
+                boxShadow: "none",
+              },
+            },
+          ],
+        },
+        limitations: [
+          "accessibility_not_captured",
+          "layout_truncated",
+          "tokens_truncated",
+          "components_truncated",
+        ],
       };
       const markdown =
         "# Reference blueprint\n\n> This blueprint was derived from a captured web page.\n";

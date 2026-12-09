@@ -1,4 +1,5 @@
 import type { ScopeDecision } from "../../workspace/index.js";
+import type { AccessibleNode } from "../domain/derive-accessibility.js";
 import type { StyledElement } from "../domain/derive-blueprint.js";
 import type { DomNode } from "../domain/sanitize.js";
 import type { CaptureLimitation, Viewport } from "../domain/snapshot.js";
@@ -72,6 +73,12 @@ export interface RawCapture {
   readonly styleSheets: readonly {
     readonly sourceUrl: string;
     readonly text: string;
+    /**
+     * The media the sheet applies to, as its owner's `media` attribute
+     * writes it, or `not all` when the sheet is disabled; absent when it
+     * applies to every medium.
+     */
+    readonly media?: string;
   }[];
   /**
    * Computed styles (`computedStyleProperties`), boxes and parents of the
@@ -79,6 +86,15 @@ export interface RawCapture {
    * order, bounded.
    */
   readonly styles: readonly StyledElement[];
+  /**
+   * The nodes of the main frame's accessibility tree with a role among
+   * `accessibilityRoles`, joined to the kept elements by their backend node
+   * identifiers, in document order, without their names; `undefined` when
+   * the tree was not read: on a page of more than
+   * `blueprintLimits.accessibilityElements` elements, or when reading it
+   * failed or took too long.
+   */
+  readonly accessibility: readonly AccessibleNode[] | undefined;
   /** The full page as PNG, clipped to a bounded height. */
   readonly screenshot: Uint8Array;
   /** What the adapter could not collect: clipping, shadow roots. */

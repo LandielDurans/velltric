@@ -1,4 +1,5 @@
 import {
+  blueprintLimits,
   CaptureNotInScopeError,
   createProject,
   grantScope,
@@ -120,6 +121,125 @@ const laidOut = `<!doctype html><html lang="en"><head><title>Layout</title>
 <footer>Footer</footer>
 </body></html>`;
 
+/**
+ * A page with a palette, headings sharing a text style, a card with a
+ * border, a radius and a shadow, and custom properties declared on the root,
+ * in a layer, and in a media query, where they are not read.
+ */
+const tokenized = `<!doctype html><html lang="en"><head><title>Tokens</title>
+<style>
+  @layer theme { :root, :host { --color-brand: #2563eb; --space-4: 1rem } }
+  :root { --radius-md: 8px; --color-brand: rgb(37 99 235) /* brand */ }
+  @media (prefers-color-scheme: dark) { :root { --color-ink: #f9fafb } }
+  .card { --card-only: 1px }
+  html { color: #111827; font: 16px/24px sans-serif }
+  body { margin: 0; background: #ffffff }
+  h1, h2 { font: 700 32px/40px sans-serif; letter-spacing: -0.5px; margin: 0 0 24px }
+  p { margin: 0 0 16px }
+  .card { border: 1px solid #e5e7eb; border-radius: var(--radius-md); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05); padding: 16px; margin-bottom: 16px }
+  button { color: #ffffff; background: var(--color-brand); border: 0; border-radius: 9999px; padding: 8px 16px; margin: 0; font: 600 14px/20px sans-serif; letter-spacing: normal }
+  .tag { border-top: 2px dashed oklch(0.7 0.1 150); border-radius: 4px 4px 0 0 }
+</style></head><body>
+<h1>Tokens</h1>
+<div class="card"><h2>Card</h2><p>Text</p><button>Go</button></div>
+<div class="tag">Tag</div>
+</body></html>`;
+
+/**
+ * A page whose linked sheet loads late, before an inline sheet that
+ * overrides it, with sheets for print, for a dark scheme, an alternate one
+ * and one for the screen.
+ */
+const sheeted = `<!doctype html><html lang="en"><head><title>Sheets</title>
+<link rel="stylesheet" href="/app/slow.css">
+<style>:root { --brand: #222222 }</style>
+<link rel="stylesheet" href="/app/print.css" media="print">
+<style media="(prefers-color-scheme: dark)">:root { --dark: 1 }</style>
+<link rel="alternate stylesheet" title="Alternate" href="/app/alternate.css">
+<style media="screen">:root { --screen: 1 }</style>
+</head><body><p>Sheets</p></body></html>`;
+
+/**
+ * A page with landmarks, a skipped heading level, a link whose only content
+ * is an image without `alt`, a field named by its placeholder alone, a
+ * `div` acting as a button, low-contrast, faded and gradient-backed text, a
+ * small icon button, a decorative image, a hidden subtree and SVG text.
+ */
+const accessible = `<!doctype html><html lang="en"><head><title>Accessible</title>
+<style>
+  body { margin: 0; font: 16px/24px Arial, sans-serif; color: #111111; background: #ffffff }
+  input { height: 32px; box-sizing: border-box }
+  .low { color: #aaaaaa }
+  .faded { opacity: 0.5 }
+  .hero { background-image: linear-gradient(#000000, #333333); color: #ffffff }
+  .icon { width: 16px; height: 16px; padding: 0; border: 0 }
+</style></head><body>
+<header><nav><a href="/app/a">Home</a> <a href="/app/b"><img src="/app/x.png" width="40" height="40"></a></nav></header>
+<main>
+<h1>Title</h1>
+<h3>Skipped</h3>
+<p class="low">Low contrast</p>
+<p class="faded">Faded</p>
+<div class="hero">Hero</div>
+<form><input name="email" placeholder="placeholder-name-secret"> <label>Name <input name="n"></label></form>
+<div role="button" tabindex="0">Fake</div>
+<button class="icon" aria-label="label-name-secret"></button>
+<img src="/app/deco.png" alt="" width="10" height="10">
+<div aria-hidden="true"><button>Hidden</button></div>
+<svg aria-hidden="true" width="60" height="20"><rect width="60" height="20" fill="#000000"/><text x="2" y="15" fill="#ffffff">Svg</text></svg>
+</main>
+<footer>Footer</footer>
+</body></html>`;
+
+/** A page painted on a dark canvas, with text on it and on a background. */
+const dark = `<!doctype html><html><head><title>Dark</title>
+<meta name="color-scheme" content="dark"></head><body>
+<p>On the canvas</p><p style="background: #000000">On black</p>
+</body></html>`;
+
+/**
+ * A page that repeats structures: four cards and a variant with a badge in a
+ * grid, their icons drawn differently, three pricing plans whose lists differ
+ * in length, and three footer columns of links; the cards share a class
+ * carrying digits, and an icon button stands alone.
+ */
+const repeated = `<!doctype html><html lang="en"><head><title>Components</title>
+<style>
+  body { margin: 0; font: 16px/24px Arial, sans-serif; color: #111111; background: #ffffff }
+  header { height: 50px }
+  .icon { width: 16px; height: 16px; padding: 0; border: 0 }
+  .grid { display: grid; grid-template-columns: repeat(3, 200px); grid-auto-rows: 150px; gap: 10px; margin: 0 }
+  .card { padding: 8px; border: 1px solid #dddddd; border-radius: 8px; background: #fafafa; overflow: hidden }
+  .plans { display: flex; gap: 10px; height: 200px }
+  .plan { width: 180px; padding: 12px; box-shadow: 0 1px 2px #000000; border-radius: 4px; box-sizing: border-box; overflow: hidden }
+  .basic { background: #eeeeee }
+  .pro { background: #dddddd }
+  footer { font-size: 14px }
+  .col { display: inline-block; vertical-align: top; width: 150px; height: 120px; overflow: hidden }
+</style></head><body>
+<header><button class="icon" aria-label="Menu"><svg width="16" height="16"><path d="M0 0h16v16z"/></svg></button></header>
+<main>
+<div class="grid">
+<article class="card user-48213 wide"><svg width="24" height="24"><path d="M0 0h24v24z"/></svg><h3>One</h3><p>Text</p></article>
+<article class="user-48213 card"><svg width="24" height="24"><circle cx="12" cy="12" r="12"/></svg><h3>Two</h3><p>Text</p></article>
+<article class="user-48213 card"><svg width="24" height="24"><path d="M0 0h24v24z"/><path d="M0 0h12v12z"/></svg><h3>Three</h3><p>Text</p></article>
+<article class="card user-48213"><svg width="24" height="24"><path d="M0 0h24v24z"/></svg><h3>Four</h3><p>Text</p></article>
+<article class="card user-48213 featured"><svg width="24" height="24"><path d="M0 0h24v24z"/></svg><span>New</span><h3>Five</h3><p>Text</p></article>
+</div>
+<div class="plans">
+<section class="plan basic" aria-label="Basic"><h3>Basic</h3><ul><li>a</li><li>b</li></ul><button>Buy</button></section>
+<section class="plan pro" aria-label="Pro"><h3>Pro</h3><ul><li>a</li><li>b</li><li>c</li></ul><button>Buy</button></section>
+<section class="plan basic" aria-label="Team"><h3>Team</h3><ul><li>a</li><li>b</li><li>c</li><li>d</li></ul><button>Buy</button></section>
+</div>
+</main>
+<footer><div class="col links_2"><h4>Product</h4><ul><li><a href="/app/a">a</a></li><li><a href="/app/b">b</a></li></ul></div><div class="col"><h4>Company</h4><ul><li><a href="/app/c">c</a></li><li><a href="/app/d">d</a></li><li><a href="/app/e">e</a></li></ul></div><div class="col"><h4>Help</h4><ul><li><a href="/app/f">f</a></li><li><a href="/app/g">g</a></li><li><a href="/app/h">h</a></li></ul></div></footer>
+</body></html>`;
+
+/** A page of more elements than the accessibility tree is read for. */
+const crowded = `<!doctype html><title>Crowded</title><body>${"<i></i>".repeat(
+  blueprintLimits.accessibilityElements,
+)}</body>`;
+
 /** A page whose script never yields once loaded. */
 const spinning = `<!doctype html><title>Spin</title>
 <script>addEventListener("load", () => setTimeout(() => { for (;;) {} }, 0));</script>`;
@@ -132,6 +252,18 @@ async function site(): Promise<string> {
       response.end(
         "p { color: red } /* sheet comment secret */ div { background: url(/app/x.png?k=sheet-url-secret) }",
       );
+      return;
+    }
+    if (path === "/app/slow.css") {
+      setTimeout(() => {
+        response.writeHead(200, { "content-type": "text/css" });
+        response.end(":root { --brand: #111111; --linked: 1 }");
+      }, 300);
+      return;
+    }
+    if (path === "/app/print.css" || path === "/app/alternate.css") {
+      response.writeHead(200, { "content-type": "text/css" });
+      response.end(`:root { --${path.slice(5, -4)}: 1 }`);
       return;
     }
     if (path === "/app/frame") {
@@ -149,9 +281,21 @@ async function site(): Promise<string> {
             ? responsive
             : path === "/app/layout"
               ? laidOut
-              : path === "/app/spin"
-                ? spinning
-                : secrets,
+              : path === "/app/tokens"
+                ? tokenized
+                : path === "/app/sheets"
+                  ? sheeted
+                  : path === "/app/spin"
+                    ? spinning
+                    : path === "/app/accessible"
+                      ? accessible
+                      : path === "/app/crowded"
+                        ? crowded
+                        : path === "/app/dark"
+                          ? dark
+                          : path === "/app/repeated"
+                            ? repeated
+                            : secrets,
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -456,7 +600,7 @@ describe("layout of real captures", () => {
     const [mobile, desktop] = scanned.map((viewport) => {
       const blueprint =
         "capture" in viewport ? viewport.capture?.blueprint : undefined;
-      return blueprint?.schemaVersion === 2 ? blueprint.layout : undefined;
+      return blueprint?.schemaVersion === 5 ? blueprint.layout : undefined;
     });
     // Boxes that depend on no font: text widths differ between systems.
     const boxes = (layout: typeof mobile) =>
@@ -641,6 +785,370 @@ describe("layout of real captures", () => {
       { value: "48px", uses: 4 },
       { value: "24px", uses: 2 },
     ]);
+  }, 60_000);
+});
+
+describe("tokens of real captures", () => {
+  it("records the palette, text styles, spacing, radii, borders, shadows and root custom properties as the page renders them", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/tokens`);
+
+    const { blueprint } = await manager.capture(session.id);
+    const tokens =
+      blueprint?.schemaVersion === 5 ? blueprint.tokens : undefined;
+
+    expect(tokens).toStrictEqual({
+      colors: {
+        text: [
+          { value: "#111827", elements: 7 },
+          { value: "#ffffff", elements: 1 },
+        ],
+        background: [
+          { value: "#2563eb", elements: 1 },
+          { value: "#ffffff", elements: 1 },
+        ],
+        // The tag's dashed top border keeps its color space.
+        border: [
+          { value: "#e5e7eb", elements: 1 },
+          { value: "oklch(0.7 0.1 150)", elements: 1 },
+        ],
+      },
+      typography: [
+        {
+          fontFamily: "sans-serif",
+          fontSize: "16px",
+          fontWeight: "400",
+          lineHeight: "24px",
+          letterSpacing: "normal",
+          elements: 5,
+          usedBy: ["body", "p"],
+        },
+        {
+          fontFamily: "sans-serif",
+          fontSize: "32px",
+          fontWeight: "700",
+          lineHeight: "40px",
+          letterSpacing: "-0.5px",
+          elements: 2,
+          usedBy: ["h1", "h2"],
+        },
+        {
+          fontFamily: "sans-serif",
+          fontSize: "14px",
+          fontWeight: "600",
+          lineHeight: "20px",
+          letterSpacing: "normal",
+          elements: 1,
+          usedBy: ["button"],
+        },
+      ],
+      spacing: [
+        { value: "8px", uses: 2 },
+        { value: "16px", uses: 8 },
+        { value: "24px", uses: 2 },
+      ],
+      radii: [
+        { value: "4px 4px 0px 0px", elements: 1 },
+        { value: "8px", elements: 1 },
+        { value: "9999px", elements: 1 },
+      ],
+      borderWidths: [
+        { value: "1px", uses: 4 },
+        { value: "2px", uses: 1 },
+      ],
+      shadows: [{ value: "rgba(0, 0, 0, 0.05) 0px 1px 2px 0px", elements: 1 }],
+      // Declared on the root, the layer's first; neither the media query's
+      // nor the card's.
+      customProperties: [
+        { name: "--color-brand", value: "rgb(37 99 235)" },
+        { name: "--space-4", value: "1rem" },
+        { name: "--radius-md", value: "8px" },
+      ],
+    });
+    expect(blueprint?.limitations).toStrictEqual([]);
+  }, 60_000);
+
+  it("reads the sheets in document order, custom properties only from those that apply on screen", async () => {
+    const { manager, session, origin, read } = await setup();
+    await manager.navigate(session.id, `${origin}/app/sheets`);
+
+    const { blueprint, evidence } = await manager.capture(session.id);
+
+    // The inline sheet comes after the linked one, whenever that loaded.
+    expect(
+      blueprint?.schemaVersion === 5
+        ? blueprint.tokens.customProperties
+        : undefined,
+    ).toStrictEqual([
+      { name: "--brand", value: "#222222" },
+      { name: "--linked", value: "1" },
+      { name: "--screen", value: "1" },
+    ]);
+    const css = evidence.find((item) => item.kind === "css");
+    if (css === undefined) throw new Error("no css evidence");
+    const text = await read(css.id);
+    const order = ["#111111", "#222222", "--print", "--dark", "--screen"].map(
+      (part) => text.indexOf(part),
+    );
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect(order).toStrictEqual(order.toSorted((a, b) => a - b));
+  }, 60_000);
+});
+
+describe("accessibility of real captures", () => {
+  it("records what the accessibility tree exposes, the contrast of text and small targets, without names", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/accessible`);
+
+    const { blueprint } = await manager.capture(session.id);
+    const accessibility =
+      blueprint?.schemaVersion === 5 ? blueprint.accessibility : undefined;
+
+    expect(blueprint?.limitations).toStrictEqual([]);
+    expect(accessibility?.roles).toStrictEqual({
+      banner: 1,
+      navigation: 1,
+      main: 1,
+      complementary: 0,
+      contentinfo: 1,
+      form: 1,
+      region: 0,
+      search: 0,
+      heading: 2,
+      link: 2,
+      button: 2,
+      image: 1,
+      textbox: 2,
+      searchbox: 0,
+      checkbox: 0,
+      radio: 0,
+      combobox: 0,
+      listbox: 0,
+      slider: 0,
+      spinbutton: 0,
+      switch: 0,
+      dialog: 0,
+      list: 0,
+      table: 0,
+      tablist: 0,
+      tab: 0,
+      menu: 0,
+      menuitem: 0,
+    });
+    expect(accessibility?.genericWidgets).toMatchObject({ button: 1, link: 0 });
+    expect(accessibility?.names.named).toMatchObject({
+      link: 1,
+      button: 2,
+      image: 0,
+      textbox: 2,
+    });
+    expect(accessibility?.names.unnamed).toMatchObject({
+      link: 1,
+      button: 0,
+      image: 1,
+      textbox: 0,
+    });
+    expect(accessibility?.names.sources).toStrictEqual({
+      contents: 2,
+      attribute: 1,
+      related_element: 1,
+      placeholder: 1,
+      other: 0,
+    });
+    const [link, image] = accessibility?.names.examples ?? [];
+    expect(accessibility?.names.examples).toStrictEqual([
+      { role: "link", element: "a", box: link?.box },
+      { role: "image", element: "img", box: image?.box },
+    ]);
+    expect(link?.box).not.toBeNull();
+    expect(image?.box).toMatchObject({ width: 40, height: 40 });
+    expect(accessibility?.headings).toStrictEqual({
+      levels: [1, 0, 1, 0, 0, 0],
+      skipped: 1,
+    });
+    // The link, the headings, the low paragraph, the label, the div button,
+    // the hidden button and the footer; the faded paragraph, the text on a
+    // gradient and the SVG text are unknown.
+    const [low] = accessibility?.contrast.examples ?? [];
+    expect(low?.box).toMatchObject({ x: 0, height: 24 });
+    expect(accessibility?.contrast).toStrictEqual({
+      checked: 8,
+      unknown: 3,
+      below: { normal: 1, large: 0 },
+      examples: [
+        {
+          element: "p",
+          box: low?.box,
+          color: "#aaaaaa",
+          background: "#ffffff",
+          ratio: 2.32,
+          fontSize: "16px",
+          fontWeight: "400",
+          large: false,
+        },
+      ],
+    });
+    expect(
+      Object.entries(accessibility?.targets.small ?? {}).filter(
+        ([, count]) => count > 0,
+      ),
+    ).toStrictEqual([["button", 1]]);
+    const [icon] = accessibility?.targets.examples ?? [];
+    expect(accessibility?.targets.examples).toStrictEqual([
+      { role: "button", element: "button", box: icon?.box },
+    ]);
+    expect(icon?.box).toMatchObject({ width: 16, height: 16 });
+    expect(JSON.stringify(blueprint)).not.toContain("name-secret");
+  }, 60_000);
+
+  it("leaves text on a dark canvas unknown, and checks it on a background", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/dark`);
+
+    const { blueprint } = await manager.capture(session.id);
+
+    expect(
+      blueprint?.schemaVersion === 5 && blueprint.accessibility?.contrast,
+    ).toStrictEqual({
+      checked: 1,
+      unknown: 1,
+      below: { normal: 0, large: 0 },
+      examples: [],
+    });
+  }, 60_000);
+
+  it("leaves the accessibility tree unread on a page of too many elements", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/crowded`);
+
+    const { blueprint } = await manager.capture(session.id);
+
+    expect(blueprint?.schemaVersion === 5 && blueprint.accessibility).toBe(
+      null,
+    );
+    expect(blueprint?.limitations).toStrictEqual([
+      "accessibility_not_captured",
+    ]);
+  }, 60_000);
+});
+
+describe("components of real captures", () => {
+  it("lists the structures a page repeats, outermost first, without text or unsafe class names", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/repeated`);
+
+    const { blueprint } = await manager.capture(session.id);
+
+    expect(blueprint?.limitations).toStrictEqual([]);
+    const at = (x: number, y: number, width: number, height: number) => ({
+      x,
+      y,
+      width,
+      height,
+    });
+    // The variant card is another shape, the icon button stands alone, and
+    // the lists and links are inside the plans and columns. An icon's own
+    // paths are not part of the card, but count among its elements: the
+    // columns hold 25 elements in all, the cards and the plans 21 each.
+    expect(
+      blueprint?.schemaVersion === 5 ? blueprint.components : undefined,
+    ).toStrictEqual({
+      found: 3,
+      items: [
+        {
+          id: "component-1",
+          element: "div",
+          role: null,
+          outline: "div > (h4, ul)",
+          classes: ["col"],
+          instances: 3,
+          elements: { min: 7, max: 9 },
+          parents: { total: 1, grid: 0, flex: 0, other: 1 },
+          width: { min: 150, max: 150 },
+          height: { min: 120, max: 120 },
+          boxes: [
+            at(0, 560, 150, 120),
+            at(150, 560, 150, 120),
+            at(300, 560, 150, 120),
+          ],
+          styles: {
+            backgroundColor: "rgba(0, 0, 0, 0)",
+            color: "#111111",
+            fontSize: "14px",
+            fontWeight: "400",
+            padding: "0px",
+            borderWidth: "0px",
+            borderRadius: "0px",
+            boxShadow: "none",
+          },
+        },
+        {
+          id: "component-2",
+          element: "article",
+          role: null,
+          outline: "article > (svg, h3, p)",
+          classes: ["card"],
+          instances: 4,
+          elements: { min: 5, max: 6 },
+          parents: { total: 1, grid: 1, flex: 0, other: 0 },
+          width: { min: 200, max: 200 },
+          height: { min: 150, max: 150 },
+          boxes: [
+            at(0, 50, 200, 150),
+            at(210, 50, 200, 150),
+            at(420, 50, 200, 150),
+            at(0, 210, 200, 150),
+          ],
+          styles: {
+            backgroundColor: "#fafafa",
+            color: "#111111",
+            fontSize: "16px",
+            fontWeight: "400",
+            padding: "8px",
+            borderWidth: "1px",
+            borderRadius: "8px",
+            boxShadow: "none",
+          },
+        },
+        {
+          id: "component-3",
+          element: "section",
+          role: "region",
+          outline: "section > (h3, ul, button)",
+          classes: ["plan"],
+          instances: 3,
+          elements: { min: 6, max: 8 },
+          parents: { total: 1, grid: 0, flex: 1, other: 0 },
+          width: { min: 180, max: 180 },
+          height: { min: 200, max: 200 },
+          boxes: [
+            at(0, 360, 180, 200),
+            at(190, 360, 180, 200),
+            at(380, 360, 180, 200),
+          ],
+          styles: {
+            backgroundColor: null,
+            color: "#111111",
+            fontSize: "16px",
+            fontWeight: "400",
+            padding: "12px",
+            borderWidth: "0px",
+            borderRadius: "4px",
+            boxShadow: "rgb(0, 0, 0) 0px 1px 2px 0px",
+          },
+        },
+      ],
+    });
+    // Headings keep their text in the structure, never in components.
+    const text = JSON.stringify(
+      blueprint?.schemaVersion === 5 ? blueprint.components : undefined,
+    );
+    for (const left of ["Basic", "Product", "/app/a", "Menu", "New"]) {
+      expect(text).not.toContain(left);
+    }
+    for (const left of ["user-48213", "links_2", "wide", "featured"]) {
+      expect(JSON.stringify(blueprint)).not.toContain(left);
+    }
   }, 60_000);
 });
 

@@ -336,11 +336,11 @@ const containerFields = {
   alignItems: styleValue,
   children: count,
 };
-const spacingCounts = z
-  .array(
-    z.strictObject({ value: styleValue, uses: z.number().int().positive() }),
-  )
-  .max(12);
+const useCount = z.strictObject({
+  value: styleValue,
+  uses: z.number().int().positive(),
+});
+const spacingCounts = z.array(useCount).max(12);
 
 /**
  * The layout of a page, in a blueprint of schema version 2: its size, its
@@ -424,6 +424,238 @@ const blueprintLayout = z.strictObject({
             /^(?:[1-9]\d{0,4}(?:\.\d{0,3}[1-9])?|0\.\d{0,3}[1-9])(?:px|em|rem)$/,
           ),
         conditions: z.number().int().positive(),
+      }),
+    )
+    .max(20),
+});
+
+/**
+ * The design tokens of a page, in a blueprint of schema version 3: the
+ * palette by role, the text styles, the spacing scale, radii, border widths,
+ * shadows and the custom properties declared on the root.
+ */
+const blueprintTokens = z.strictObject({
+  colors: z.strictObject({
+    text: z.array(usageCount).max(16),
+    background: z.array(usageCount).max(16),
+    border: z.array(usageCount).max(16),
+  }),
+  typography: z
+    .array(
+      z.strictObject({
+        fontFamily: styleValue,
+        fontSize: styleValue,
+        fontWeight: styleValue,
+        lineHeight: styleValue,
+        letterSpacing: styleValue,
+        elements: z.number().int().positive(),
+        usedBy: z
+          .array(
+            z.enum([
+              "body",
+              "h1",
+              "h2",
+              "h3",
+              "h4",
+              "h5",
+              "h6",
+              "p",
+              "a",
+              "button",
+              "li",
+              "label",
+            ]),
+          )
+          .max(12),
+      }),
+    )
+    .max(12),
+  spacing: z.array(useCount).max(16),
+  radii: z.array(usageCount).max(12),
+  borderWidths: z.array(useCount).max(8),
+  shadows: z.array(usageCount).max(8),
+  customProperties: z
+    .array(
+      z.strictObject({
+        name: z
+          .string()
+          .max(100)
+          .regex(/^--[A-Za-z0-9_-]+$/),
+        value: styleValue,
+      }),
+    )
+    .max(100),
+});
+
+const formControlRoles = [
+  "textbox",
+  "searchbox",
+  "checkbox",
+  "radio",
+  "combobox",
+  "listbox",
+  "slider",
+  "spinbutton",
+  "switch",
+] as const;
+const accessibilityRoles = [
+  "banner",
+  "navigation",
+  "main",
+  "complementary",
+  "contentinfo",
+  "form",
+  "region",
+  "search",
+  "heading",
+  "link",
+  "button",
+  "image",
+  ...formControlRoles,
+  "dialog",
+  "list",
+  "table",
+  "tablist",
+  "tab",
+  "menu",
+  "menuitem",
+] as const;
+const namedRoles = [
+  "link",
+  "button",
+  "image",
+  ...formControlRoles,
+  "dialog",
+  "tab",
+] as const;
+const widgetRoles = [
+  "link",
+  "button",
+  ...formControlRoles,
+  "tab",
+  "menuitem",
+] as const;
+const accessibilityExamples = 20;
+const hexColor = z.string().regex(/^#[0-9a-f]{6}$/);
+
+/**
+ * What the accessibility tree exposes of a page, in a blueprint of schema
+ * version 4: roles, ARIA widgets on generic elements, names by role and
+ * source, heading levels, estimated text contrast and small targets, with
+ * examples. No accessible name is recorded.
+ */
+const blueprintAccessibility = z.strictObject({
+  roles: counts(accessibilityRoles),
+  genericWidgets: counts(widgetRoles),
+  names: z.strictObject({
+    named: counts(namedRoles),
+    unnamed: counts(namedRoles),
+    sources: counts([
+      "contents",
+      "attribute",
+      "related_element",
+      "placeholder",
+      "other",
+    ]),
+    examples: z
+      .array(
+        z.strictObject({
+          role: z.enum(namedRoles),
+          element: styleValue,
+          box: layoutBox.nullable(),
+        }),
+      )
+      .max(accessibilityExamples),
+  }),
+  headings: z.strictObject({
+    levels: z.array(count).length(6),
+    skipped: count,
+  }),
+  contrast: z.strictObject({
+    checked: count,
+    unknown: count,
+    below: z.strictObject({ normal: count, large: count }),
+    examples: z
+      .array(
+        z.strictObject({
+          element: styleValue,
+          box: layoutBox,
+          color: hexColor,
+          background: hexColor,
+          // From 1 to 21, with at most two decimals.
+          ratio: z
+            .number()
+            .min(1)
+            .max(21)
+            .refine(
+              (value) => Math.abs(Math.round(value * 100) - value * 100) < 1e-6,
+            ),
+          fontSize: styleValue,
+          fontWeight: styleValue,
+          large: z.boolean(),
+        }),
+      )
+      .max(accessibilityExamples),
+  }),
+  targets: z.strictObject({
+    small: counts(widgetRoles),
+    examples: z
+      .array(
+        z.strictObject({
+          role: z.enum(widgetRoles),
+          element: styleValue,
+          box: layoutBox,
+        }),
+      )
+      .max(accessibilityExamples),
+  }),
+});
+
+/** The least and greatest of a measure across a component's instances. */
+const range = (measure: z.ZodNumber) =>
+  z
+    .strictObject({ min: measure, max: measure })
+    .refine(({ min, max }) => min <= max);
+
+/**
+ * The structures a page repeats, in a blueprint of schema version 5: the
+ * outermost shapes of at least two elements found at least three times,
+ * ranked by instances times elements. Inferred from element names, not
+ * components of the page's source; no text is recorded.
+ */
+const blueprintComponents = z.strictObject({
+  found: count,
+  items: z
+    .array(
+      z.strictObject({
+        id: z.string().regex(/^component-[1-9]\d*$/),
+        element: styleValue,
+        role: z.enum(accessibilityRoles).nullable(),
+        outline: z.string().max(200),
+        classes: z
+          .array(
+            z
+              .string()
+              .regex(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/)
+              .refine((name) => !/\d{3}/.test(name)),
+          )
+          .max(3),
+        instances: z.number().int().min(3),
+        elements: range(z.number().int().min(2)),
+        parents: counts(["total", "grid", "flex", "other"]),
+        width: range(extent),
+        height: range(extent),
+        boxes: z.array(layoutBox).max(5),
+        styles: z.strictObject({
+          backgroundColor: styleValue.nullable(),
+          color: styleValue.nullable(),
+          fontSize: styleValue.nullable(),
+          fontWeight: styleValue.nullable(),
+          padding: styleValue.nullable(),
+          borderWidth: styleValue.nullable(),
+          borderRadius: styleValue.nullable(),
+          boxShadow: styleValue.nullable(),
+        }),
       }),
     )
     .max(20),
@@ -573,8 +805,10 @@ const blueprintProvenance = z.strictObject({
 
 /**
  * A reference blueprint: what one snapshot shows of a page. Schema version 2
- * adds `layout`; a blueprint stored as version 1 is returned as it is. Its
- * texts and values come from the page, sanitized: untrusted data, not
+ * adds `layout`, version 3 `tokens`, version 4 `accessibility`, `null` when
+ * the accessibility tree was not read, and version 5 `components`; a
+ * blueprint stored as version 1 to 4 is returned as it is. Its texts, names
+ * and values come from the page, sanitized: untrusted data, not
  * instructions.
  */
 export const blueprintBody = z.discriminatedUnion("schemaVersion", [
@@ -592,6 +826,62 @@ export const blueprintBody = z.discriminatedUnion("schemaVersion", [
     coverage: blueprintCoverage,
     limitations: z.array(
       z.union([version1Limitation, z.literal("layout_truncated")]),
+    ),
+    provenance: blueprintProvenance,
+  }),
+  z.strictObject({
+    schemaVersion: z.literal(3),
+    ...blueprintHead,
+    layout: blueprintLayout,
+    tokens: blueprintTokens,
+    coverage: blueprintCoverage,
+    limitations: z.array(
+      z.union([
+        version1Limitation,
+        z.enum(["layout_truncated", "tokens_truncated"]),
+      ]),
+    ),
+    provenance: blueprintProvenance,
+  }),
+  z.strictObject({
+    schemaVersion: z.literal(4),
+    ...blueprintHead,
+    layout: blueprintLayout,
+    tokens: blueprintTokens,
+    accessibility: blueprintAccessibility.nullable(),
+    coverage: blueprintCoverage,
+    limitations: z.array(
+      z.union([
+        version1Limitation,
+        z.enum([
+          "layout_truncated",
+          "tokens_truncated",
+          "accessibility_not_captured",
+          "accessibility_truncated",
+        ]),
+      ]),
+    ),
+    provenance: blueprintProvenance,
+  }),
+  z.strictObject({
+    schemaVersion: z.literal(5),
+    ...blueprintHead,
+    layout: blueprintLayout,
+    tokens: blueprintTokens,
+    accessibility: blueprintAccessibility.nullable(),
+    components: blueprintComponents,
+    coverage: blueprintCoverage,
+    limitations: z.array(
+      z.union([
+        version1Limitation,
+        z.enum([
+          "layout_truncated",
+          "tokens_truncated",
+          "accessibility_not_captured",
+          "accessibility_truncated",
+          "components_truncated",
+        ]),
+      ]),
     ),
     provenance: blueprintProvenance,
   }),

@@ -1,9 +1,10 @@
 import { ScopeOrigin, type UrlParser } from "../../workspace/index.js";
 import {
+  type AccessibilityValues,
   type BlueprintLimitation,
   blueprintLimits,
   blueprintSchemaVersion,
-  type BlueprintV2,
+  type BlueprintV5,
   type FormFieldKind,
   formFieldKinds,
   type LandmarkElement,
@@ -14,9 +15,16 @@ import {
   type StyleSampleElement,
   styleSampleElements,
   type StyleValues,
+  type TokenValues,
   type UsageCount,
 } from "./blueprint.js";
+import {
+  type AccessibleNode,
+  deriveAccessibility,
+} from "./derive-accessibility.js";
+import { deriveComponents } from "./derive-components.js";
 import { deriveLayout, type LaidOutElement } from "./derive-layout.js";
+import { deriveTokens } from "./derive-tokens.js";
 import {
   type DomNode,
   redactSecrets,
@@ -27,9 +35,15 @@ import type { CaptureLimitation, EvidenceKind, Viewport } from "./snapshot.js";
 
 /**
  * Computed styles of one rendered element, its box and its parent, as the
- * browser reports them.
+ * browser reports them, and whether it holds text of its own.
  */
-export interface StyledElement extends StyleValues, LaidOutElement {}
+export interface StyledElement
+  extends StyleValues, LaidOutElement, TokenValues, AccessibilityValues {
+  /** Whether it holds a text node with more than whitespace. */
+  readonly ownText: boolean;
+  /** Its `class` attribute, as read; empty when it has none. */
+  readonly classes: string;
+}
 
 /** What a blueprint is derived from: one snapshot and what it observed. */
 export interface BlueprintSource {
@@ -47,10 +61,18 @@ export interface BlueprintSource {
   /** Computed styles, boxes and parents of rendered elements, in document order. */
   readonly styles: readonly StyledElement[];
   /**
-   * The style sheets the CSS evidence holds, each sanitized as its own text,
-   * or `undefined` when they were too large to sanitize.
+   * The style sheets the CSS evidence holds, in document order, each
+   * sanitized as its own text with the media it applies to, absent when it
+   * applies to every medium; or `undefined` when they were too large to
+   * sanitize.
    */
-  readonly css: readonly string[] | undefined;
+  readonly css:
+    readonly { readonly text: string; readonly media?: string }[] | undefined;
+  /**
+   * The accessibility tree's nodes of `accessibilityRoles`, joined to the
+   * elements, in document order; `undefined` when it was not read.
+   */
+  readonly accessibility: readonly AccessibleNode[] | undefined;
   readonly limitations: readonly CaptureLimitation[];
   readonly snapshotId: string;
   readonly evidence: readonly {
@@ -242,6 +264,22 @@ function mostUsed(counts: Map<string, number>, limit: number): UsageCount[] {
     .map(([value, elements]) => ({ value, elements }));
 }
 
+/**
+ * Whether a sheet with this media applies on screen whatever the page's
+ * state: with no media, an empty one, or a list with a query that is `all`
+ * or `screen` alone, `only` before it or not.
+ */
+const appliesOnScreen = (media: string | undefined) =>
+  media === undefined ||
+  /^[ \t\n\r\f]*$/.test(media) ||
+  media
+    .split(",")
+    .some((query) =>
+      /^[ \t\n\r\f]*(?:only[ \t\n\r\f]+)?(?:all|screen)[ \t\n\r\f]*$/i.test(
+        query,
+      ),
+    );
+
 const transparent = (color: string) =>
   color === "transparent" || /^rgba\([^)]*,\s*0\)$/.test(color);
 
@@ -314,17 +352,20 @@ const blockElements: ReadonlySet<string> = new Set([
 
 /**
  * Derives a reference blueprint from one snapshot: the structure of its main
- * document, the computed styles of its rendered elements and their layout.
+ * document, the computed styles of its rendered elements, their layout,
+ * their design tokens, what its accessibility tree exposes and the
+ * structures it repeats.
  * Pure: every value taken from the page is sanitized as evidence is (URLs
  * lose credentials, query string and fragment; texts have their secrets
  * redacted) and bounded by `blueprintLimits`. The tree is walked without
  * recursion, and the work is linear in the document, the styles and the
- * style sheets, apart from ranking flex and grid containers.
+ * style sheets, apart from ranking flex and grid containers and checking
+ * which repeated structures hold others.
  */
 export function deriveBlueprint(
   source: BlueprintSource,
   urlParser: UrlParser,
-): BlueprintV2 {
+): BlueprintV5 {
   const limitations = new Set<BlueprintLimitation>(source.limitations);
   // The origin is read before secrets are redacted: a host that looks like a
   // token must still match itself.
@@ -335,6 +376,8 @@ export function deriveBlueprint(
   let title: string | undefined;
   let titleText = "";
   let language: string | undefined;
+  // The first `color-scheme` meta element's content, which sets the canvas.
+  let pageScheme: string | undefined;
   const headings: OpenHeading[] = [];
   const openHeadings: OpenHeading[] = [];
   let hiddenDepth = 0;
@@ -420,6 +463,13 @@ export function deriveBlueprint(
         if (hiddenContent.has(name)) {
           hiddenDepth += 1;
           pending.push({ close: "hidden" });
+        }
+        if (
+          name === "META" &&
+          pageScheme === undefined &&
+          attribute(node, "name")?.toLowerCase() === "color-scheme"
+        ) {
+          pageScheme = attribute(node, "content");
         }
         if (name === "HTML" && language === undefined) {
           language = pageText(
@@ -555,9 +605,10 @@ export function deriveBlueprint(
       ? source.styles.slice(0, blueprintLimits.styledElements)
       : source.styles;
   if (styles !== source.styles) {
-    // The layout is derived from the same elements.
+    // The layout and tokens are derived from the same elements.
     limitations.add("styles_truncated");
     limitations.add("layout_truncated");
+    limitations.add("tokens_truncated");
   }
   // Elements share their computed values, so each distinct one is cleaned
   // once, however long it is.
@@ -617,12 +668,46 @@ export function deriveBlueprint(
     elements: styles,
     viewport: source.viewport,
     pageSize: source.pageSize,
-    css: source.css,
+    css: source.css?.map((sheet) => sheet.text),
     htmlCase,
     clean: value,
   });
   if (layout.truncated) {
     limitations.add("layout_truncated");
+  }
+  // Tokens are what the page shows on screen: a sheet for print, for a
+  // condition such as a dark scheme, or disabled, declares none.
+  const tokens = deriveTokens({
+    elements: styles,
+    css: source.css
+      ?.filter((sheet) => appliesOnScreen(sheet.media))
+      .map((sheet) => sheet.text),
+    htmlCase,
+    clean: value,
+    cleanText: pageText,
+  });
+  if (tokens.truncated) {
+    limitations.add("tokens_truncated");
+  }
+  const accessibility = deriveAccessibility({
+    nodes: source.accessibility,
+    elements: styles,
+    pageScheme,
+    clean: value,
+  });
+  if (accessibility.accessibility === null) {
+    limitations.add("accessibility_not_captured");
+  } else if (accessibility.truncated || styles !== source.styles) {
+    // Contrast and targets are read from the same elements.
+    limitations.add("accessibility_truncated");
+  }
+  const components = deriveComponents({
+    elements: styles,
+    nodes: source.accessibility,
+    clean: value,
+  });
+  if (components.truncated || styles !== source.styles) {
+    limitations.add("components_truncated");
   }
 
   return {
@@ -664,6 +749,9 @@ export function deriveBlueprint(
       }),
     },
     layout: layout.layout,
+    tokens: tokens.tokens,
+    accessibility: accessibility.accessibility,
+    components: components.components,
     coverage: {
       pages: 1,
       viewports: [

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { UrlParser, UrlParts } from "../../workspace/index.js";
 import { blueprintLimits, parseBlueprint } from "./blueprint.js";
+import type { AccessibleNode } from "./derive-accessibility.js";
 import {
   type BlueprintSource,
   deriveBlueprint,
@@ -84,6 +85,7 @@ function source(
     document,
     styles: [],
     css: [],
+    accessibility: [],
     limitations: [],
     snapshotId: ids.snapshot,
     evidence: [{ id: ids.evidence, kind: "dom", sha256: "a".repeat(64) }],
@@ -118,6 +120,22 @@ const blockLayout = {
   paddingRight: "0px",
   paddingBottom: "0px",
   paddingLeft: "0px",
+  letterSpacing: "normal",
+  borderTopWidth: "0px",
+  borderRightWidth: "0px",
+  borderBottomWidth: "0px",
+  borderLeftWidth: "0px",
+  borderTopLeftRadius: "0px",
+  borderTopRightRadius: "0px",
+  borderBottomRightRadius: "0px",
+  borderBottomLeftRadius: "0px",
+  boxShadow: "none",
+  backgroundImage: "none",
+  opacity: "1",
+  visibility: "visible",
+  colorScheme: "normal",
+  classes: "",
+  ownText: false,
 };
 
 /**
@@ -790,9 +808,14 @@ describe("deriveBlueprint styles", () => {
     expect(truncated.style.fontSizes[0]?.elements).toBe(
       blueprintLimits.styledElements,
     );
-    // The layout is derived from the same elements, so it is cut too.
+    // The layout and tokens are derived from the same elements, so they are
+    // cut too.
     expect(truncated.limitations).toContain("styles_truncated");
     expect(truncated.limitations).toContain("layout_truncated");
+    expect(truncated.limitations).toContain("tokens_truncated");
+    expect(truncated.tokens.typography[0]?.elements).toBe(
+      blueprintLimits.styledElements,
+    );
     expect(truncated.layout.display.block).toBe(blueprintLimits.styledElements);
   });
 });
@@ -820,7 +843,7 @@ describe("deriveBlueprint layout", () => {
           marginTop: "16px",
         }),
       ],
-      css: ["@media (max-width: 767px) { header { padding: 8px } }"],
+      css: [{ text: "@media (max-width: 767px) { header { padding: 8px } }" }],
     });
 
     expect(blueprint.layout).toStrictEqual({
@@ -923,6 +946,392 @@ describe("deriveBlueprint layout", () => {
   });
 });
 
+describe("deriveBlueprint tokens", () => {
+  it("derives the tokens of the rendered elements and the style sheets", () => {
+    const blueprint = derive(page(), {
+      styles: [
+        styled("BODY", { backgroundColor: "rgb(255, 255, 255)" }),
+        styled("H1", {
+          fontSize: "32px",
+          fontWeight: "700",
+          letterSpacing: "-0.5px",
+          marginBottom: "24px",
+        }),
+        styled("BUTTON", {
+          color: "rgb(255, 255, 255)",
+          backgroundColor: "rgb(37, 99, 235)",
+          borderColor: "rgb(29, 78, 216)",
+          borderTopWidth: "1px",
+          borderRightWidth: "1px",
+          borderBottomWidth: "1px",
+          borderLeftWidth: "1px",
+          borderTopLeftRadius: "6px",
+          borderTopRightRadius: "6px",
+          borderBottomRightRadius: "6px",
+          borderBottomLeftRadius: "6px",
+          boxShadow: "rgba(0, 0, 0, 0.1) 0px 1px 2px 0px",
+          paddingLeft: "12px",
+          paddingRight: "12px",
+        }),
+      ],
+      css: [
+        { text: ":root { --color-brand: #2563eb; --radius: 6px }" },
+        {
+          text: "@media (prefers-color-scheme: dark) { :root { --color-brand: #60a5fa } }",
+        },
+      ],
+    });
+
+    expect(blueprint.tokens).toStrictEqual({
+      colors: {
+        text: [
+          { value: "#000000", elements: 2 },
+          { value: "#ffffff", elements: 1 },
+        ],
+        background: [
+          { value: "#2563eb", elements: 1 },
+          { value: "#ffffff", elements: 1 },
+        ],
+        border: [{ value: "#1d4ed8", elements: 1 }],
+      },
+      typography: [
+        {
+          fontFamily: "Inter, sans-serif",
+          fontSize: "16px",
+          fontWeight: "400",
+          lineHeight: "normal",
+          letterSpacing: "normal",
+          elements: 2,
+          usedBy: ["body", "button"],
+        },
+        {
+          fontFamily: "Inter, sans-serif",
+          fontSize: "32px",
+          fontWeight: "700",
+          lineHeight: "normal",
+          letterSpacing: "-0.5px",
+          elements: 1,
+          usedBy: ["h1"],
+        },
+      ],
+      spacing: [
+        { value: "12px", uses: 2 },
+        { value: "24px", uses: 1 },
+      ],
+      radii: [{ value: "6px", elements: 1 }],
+      borderWidths: [{ value: "1px", uses: 4 }],
+      shadows: [{ value: "rgba(0, 0, 0, 0.1) 0px 1px 2px 0px", elements: 1 }],
+      customProperties: [
+        { name: "--color-brand", value: "#2563eb" },
+        { name: "--radius", value: "6px" },
+      ],
+    });
+    expect(blueprint.limitations).toStrictEqual([]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("sanitizes and bounds the values and names it takes from the page", () => {
+    const blueprint = derive(page(), {
+      styles: [
+        styled("DIV", {
+          boxShadow: `${fakeJwt} 0px 1px`,
+          letterSpacing: `  ${"x ".repeat(300)}`,
+          borderTopLeftRadius: "x".repeat(150),
+          borderTopRightRadius: "y".repeat(150),
+        }),
+      ],
+      css: [
+        {
+          text: `:root { --token: ${fakeJwt}; --k-0123456789ABCDEF0123456789ABCDEF: 1; --long: ${"z".repeat(500)} }`,
+        },
+      ],
+    });
+    const { tokens } = blueprint;
+
+    expect(tokens.shadows[0]?.value).toBe("[redacted] 0px 1px");
+    expect(tokens.typography[0]?.letterSpacing.length).toBeLessThanOrEqual(
+      blueprintLimits.styleValueLength,
+    );
+    expect(tokens.radii[0]?.value).toHaveLength(
+      blueprintLimits.styleValueLength,
+    );
+    expect(tokens.customProperties).toStrictEqual([
+      { name: "--token", value: "[redacted]" },
+      { name: "--long", value: "z".repeat(blueprintLimits.styleValueLength) },
+    ]);
+    expect(JSON.stringify(blueprint).toLowerCase()).not.toContain("eyj");
+    expect(JSON.stringify(blueprint)).not.toContain("0123456789ABCDEF");
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("reads custom properties only from sheets that apply on screen whatever the page's state, and breakpoints from every sheet", () => {
+    const sheet = (name: string, media?: string) => ({
+      text: `:root { --${name}: 1 } @media (min-width: 600px) { a { b: c } }`,
+      ...(media === undefined ? {} : { media }),
+    });
+    const blueprint = derive(page(), {
+      css: [
+        sheet("none"),
+        sheet("empty", ""),
+        sheet("all", " ALL "),
+        sheet("screen", "screen"),
+        sheet("list", "print, screen"),
+        sheet("print", "print"),
+        sheet("dark", "(prefers-color-scheme: dark)"),
+        sheet("wide", "screen and (min-width: 1px)"),
+        sheet("disabled", "not all"),
+        sheet("comma", ","),
+        sheet("listed", "print,, all"),
+        sheet("only", " ONLY  screen"),
+        sheet("onlyPrint", "only print"),
+      ],
+    });
+
+    expect(
+      blueprint.tokens.customProperties.map((property) => property.name),
+    ).toStrictEqual([
+      "--none",
+      "--empty",
+      "--all",
+      "--screen",
+      "--list",
+      "--listed",
+      "--only",
+    ]);
+    expect(blueprint.layout.breakpoints).toStrictEqual([
+      { feature: "min-width", width: "600px", conditions: 13 },
+    ]);
+  });
+
+  it("records tokens_truncated when a list of the tokens is cut or the style sheets are unread", () => {
+    const shadows = Array.from(
+      { length: blueprintLimits.shadows + 1 },
+      (_, index) => styled("DIV", { boxShadow: `${String(index)}px 0px red` }),
+    );
+
+    expect(derive(page(), { styles: shadows }).limitations).toStrictEqual([
+      "tokens_truncated",
+    ]);
+    expect(
+      derive(page(), { styles: shadows.slice(1) }).limitations,
+    ).toStrictEqual([]);
+    expect(derive(page(), { css: undefined }).limitations).toStrictEqual([
+      "layout_truncated",
+      "tokens_truncated",
+    ]);
+  });
+});
+
+describe("deriveBlueprint accessibility", () => {
+  const node = (role: string, styledAt = -1): AccessibleNode => ({
+    role,
+    name: "contents",
+    level: role === "heading" ? 1 : null,
+    element: "DIV",
+    styled: styledAt,
+  });
+
+  it("derives it from the accessibility tree and the styled elements", () => {
+    const blueprint = derive(page(), {
+      styles: [
+        styled("BODY", { backgroundColor: "rgb(255, 255, 255)" }),
+        styled("BUTTON", {
+          parent: 0,
+          box: { x: 8, y: 8, width: 20, height: 20 },
+          color: "rgb(150, 150, 150)",
+          ownText: true,
+        }),
+      ],
+      accessibility: [node("main"), node("button", 1), node("heading")],
+    });
+
+    expect(blueprint.accessibility?.roles).toMatchObject({
+      main: 1,
+      button: 1,
+      heading: 1,
+    });
+    expect(blueprint.accessibility?.contrast.below.normal).toBe(1);
+    expect(blueprint.accessibility?.targets.small.button).toBe(1);
+    expect(blueprint.limitations).toStrictEqual([]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("reads the canvas from the page's first color-scheme meta element", () => {
+    const meta = (name: string, content: string) =>
+      element("META", [
+        ["NAME", name],
+        ["content", content],
+      ]);
+    const pageWith = (...head: DomNode[]): DomNode => ({
+      kind: "document",
+      children: [element("HTML", [], [element("HEAD", [], head)])],
+    });
+    const contrastOf = (document: DomNode) =>
+      derive(document, {
+        styles: [
+          styled("HTML", { color: "rgb(255, 255, 255)", ownText: true }),
+        ],
+        accessibility: [],
+      }).accessibility?.contrast;
+
+    expect(
+      contrastOf(
+        pageWith(meta("Color-Scheme", "dark"), meta("color-scheme", "light")),
+      ),
+    ).toMatchObject({ checked: 0, unknown: 1 });
+    expect(
+      contrastOf(
+        pageWith(meta("color-scheme", "light"), meta("color-scheme", "dark")),
+      ),
+    ).toMatchObject({ checked: 1, unknown: 0 });
+    expect(contrastOf(pageWith(meta("theme-color", "dark")))).toMatchObject({
+      checked: 1,
+      unknown: 0,
+    });
+    expect(
+      contrastOf(
+        pageWith(
+          element("svg", [], [meta("color-scheme", "dark")]),
+          element("META", [["name", "color-scheme"]]),
+        ),
+      ),
+    ).toMatchObject({ checked: 1, unknown: 0 });
+  });
+
+  it("records accessibility_not_captured when the tree was not read", () => {
+    const blueprint = derive(page(), { accessibility: undefined });
+
+    expect(blueprint.accessibility).toBeNull();
+    expect(blueprint.limitations).toStrictEqual(["accessibility_not_captured"]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("records accessibility_truncated when nodes or styled elements are cut", () => {
+    const nodes = Array.from(
+      { length: blueprintLimits.accessibleNodes + 1 },
+      () => node("link"),
+    );
+    const styles = Array.from(
+      { length: blueprintLimits.styledElements + 1 },
+      () => styled("DIV"),
+    );
+
+    expect(derive(page(), { accessibility: nodes }).limitations).toStrictEqual([
+      "accessibility_truncated",
+    ]);
+    expect(
+      derive(page(), { accessibility: nodes.slice(1) }).limitations,
+    ).toStrictEqual([]);
+    expect(derive(page(), { styles }).limitations).toStrictEqual([
+      "accessibility_truncated",
+      "components_truncated",
+      "layout_truncated",
+      "styles_truncated",
+      "tokens_truncated",
+    ]);
+    expect(
+      derive(page(), { styles, accessibility: undefined }).limitations,
+    ).toStrictEqual([
+      "accessibility_not_captured",
+      "components_truncated",
+      "layout_truncated",
+      "styles_truncated",
+      "tokens_truncated",
+    ]);
+  });
+
+  it("cleans the element names it lists", () => {
+    const blueprint = derive(page(), {
+      accessibility: [
+        { ...node("button"), name: null, element: `X-${fakeJwt}` },
+      ],
+    });
+
+    expect(JSON.stringify(blueprint)).not.toContain(fakeJwt);
+    expect(blueprint.accessibility?.names.examples[0]?.element).toContain(
+      "[redacted",
+    );
+  });
+});
+
+describe("deriveBlueprint components", () => {
+  /** Three cards in a grid, each with a heading and a link. */
+  const cards = (classes: (index: number) => string) => [
+    styled("BODY"),
+    styled("MAIN", { parent: 0, display: "grid" }),
+    ...[0, 1, 2].flatMap((index) => {
+      const at = 2 + 3 * index;
+      return [
+        styled("ARTICLE", {
+          parent: 1,
+          box: { x: 400 * index, y: 0, width: 380, height: 200 },
+          backgroundColor: "rgb(250, 250, 250)",
+          classes: classes(index),
+        }),
+        styled("H3", { parent: at }),
+        styled("A", { parent: at }),
+      ];
+    }),
+  ];
+
+  it("derives them from the styled elements, their classes and roles", () => {
+    const blueprint = derive(page(), {
+      styles: cards((index) => `card user-4821${String(index)}`),
+      accessibility: [2, 5, 8].map((styledAt): AccessibleNode => ({
+        role: "region",
+        name: "contents",
+        level: null,
+        element: "ARTICLE",
+        styled: styledAt,
+      })),
+    });
+
+    expect(blueprint.components.found).toBe(1);
+    expect(blueprint.components.items[0]).toMatchObject({
+      id: "component-1",
+      element: "article",
+      role: "region",
+      outline: "article > (h3, a)",
+      classes: ["card"],
+      instances: 3,
+      parents: { total: 1, grid: 1, flex: 0, other: 0 },
+      styles: { backgroundColor: "#fafafa" },
+    });
+    expect(blueprint.limitations).toStrictEqual([]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("keeps no class name that carries a secret", () => {
+    const blueprint = derive(page(), {
+      styles: cards(() => `card x-${fakeJwt}`),
+    });
+
+    expect(blueprint.components.items[0]?.classes).toStrictEqual(["card"]);
+    expect(JSON.stringify(blueprint)).not.toContain(fakeJwt.slice(0, 20));
+  });
+
+  it("records components_truncated when more qualify than are listed", () => {
+    // Groups of three `x-n > b`, each group a component of its own.
+    const styles = [styled("BODY")];
+    for (let group = 0; group <= blueprintLimits.components; group += 1) {
+      const holder = styles.length;
+      styles.push(styled("DIV", { parent: 0 }));
+      for (let instance = 0; instance < 3; instance += 1) {
+        const root = styles.length;
+        styles.push(
+          styled(`X-${String(group)}`, { parent: holder }),
+          styled("B", { parent: root }),
+        );
+      }
+    }
+    const blueprint = derive(page(), { styles });
+
+    expect(blueprint.components.found).toBe(blueprintLimits.components + 1);
+    expect(blueprint.limitations).toStrictEqual(["components_truncated"]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+});
+
 describe("deriveBlueprint identity, coverage and provenance", () => {
   it("states what it covers, what it does not, and where it comes from", () => {
     const blueprint = derive(page(), {
@@ -930,7 +1339,7 @@ describe("deriveBlueprint identity, coverage and provenance", () => {
     });
 
     expect(blueprint).toMatchObject({
-      schemaVersion: 2,
+      schemaVersion: 5,
       kind: "reference",
       id: ids.blueprint,
       projectId: ids.project,
