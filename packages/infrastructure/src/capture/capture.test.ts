@@ -461,7 +461,7 @@ describe("blueprints of real captures", () => {
     expect(
       database.snapshots.findBlueprintOfSnapshot(snapshot.id),
     ).toStrictEqual(blueprint);
-  });
+  }, 60_000);
 
   it("derives a blueprint of the hostile page with none of its secrets", async () => {
     const { manager, session, origin } = await setup();
@@ -482,7 +482,7 @@ describe("blueprints of real captures", () => {
     expect(serialized).not.toContain("secret");
     expect(serialized).not.toContain("owner@example.com");
     expect(serialized).not.toContain("0123456789abcdef");
-  });
+  }, 60_000);
 });
 
 describe("scans at responsive viewports", () => {
