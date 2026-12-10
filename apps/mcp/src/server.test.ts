@@ -116,7 +116,7 @@ const serviceStatus = {
       deep: ["mobile", "tablet", "desktop"],
     },
     evidenceKinds: ["screenshot", "dom", "css"],
-    blueprintSchemaVersions: [1, 2, 3, 4, 5],
+    blueprintSchemaVersions: [1, 2, 3, 4, 5, 6],
     viewports: ["mobile", "tablet", "desktop"],
     events: false,
   },
@@ -366,7 +366,13 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         "the custom properties the style sheets declare on the root, as observed and never named; a blueprint stored before schema version 3 has none.",
       );
       expect(byName.get("velltric_blueprint_get")?.description).toContain(
-        "class names, custom property names, component outlines, and style, layout, token and contrast values come from the page",
+        "class names, custom property names, component outlines, and style, layout, token, contrast and state values come from the page",
+      );
+      expect(byName.get("velltric_blueprint_get")?.description).toContain(
+        "The states are hover and focus, forced by the browser on the page's interactive elements with no input event and no script",
+      );
+      expect(byName.get("velltric_blueprint_get")?.description).toContain(
+        "the section is null when the states were not captured, and a blueprint stored before schema version 6 has none.",
       );
       expect(byName.get("velltric_blueprint_get")?.description).toContain(
         "they are not the page's source components, record no text, and a blueprint stored before schema version 5 has none.",
@@ -714,12 +720,12 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           derivedAt: "2026-11-30T12:00:01.000Z",
         },
       };
-      // The newest is of schema version 5, with its layout, tokens,
-      // accessibility and components; the snapshot's was stored as version
-      // 1, before them.
+      // The newest is of schema version 6, with its layout, tokens,
+      // accessibility, components and states; the snapshot's was stored as
+      // version 1, before them.
       const blueprint = {
         ...version1,
-        schemaVersion: 5,
+        schemaVersion: 6,
         layout: {
           page: { width: 1280, height: 800, horizontalOverflow: false },
           regions: [
@@ -792,11 +798,41 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
             },
           ],
         },
+        states: {
+          targets: 3,
+          focusable: 3,
+          hover: {
+            changed: 3,
+            groups: [
+              {
+                element: "a",
+                role: null,
+                component: null,
+                elements: 3,
+                boxes: [
+                  { x: 0, y: 0, width: 30, height: 24 },
+                  { x: 90, y: 0, width: 40, height: 24 },
+                  { x: 220, y: 0, width: 35, height: 24 },
+                ],
+                changes: [
+                  { property: "color", from: "#000000", to: "#2563eb" },
+                ],
+              },
+            ],
+            revealed: { elements: 0, boxes: [] },
+          },
+          focus: {
+            changed: 0,
+            groups: [],
+            revealed: { elements: 0, boxes: [] },
+          },
+        },
         limitations: [
           "accessibility_not_captured",
           "layout_truncated",
           "tokens_truncated",
           "components_truncated",
+          "states_truncated",
         ],
       };
       const markdown =

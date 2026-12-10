@@ -179,6 +179,8 @@ class Coverage {
  */
 export function deriveComponents(source: ComponentSource): {
   components: BlueprintComponents;
+  /** The listed components' instance roots, by element index, to their ids. */
+  roots: ReadonlyMap<number, string>;
   /** Whether components beyond `blueprintLimits.components` were left out. */
   truncated: boolean;
 } {
@@ -310,10 +312,15 @@ export function deriveComponents(source: ComponentSource): {
     }
   }
 
+  const rootIds = new Map<number, string>();
   const items = ranked
     .slice(0, blueprintLimits.components)
     .map(({ shape }, rank): BlueprintComponent => {
+      const id = `component-${String(rank + 1)}`;
       const instances = shape.instances.toReversed();
+      for (const index of instances) {
+        rootIds.set(index, id);
+      }
       const roots = instances.flatMap((index) => {
         const element = elements[index];
         return element === undefined ? [] : [element];
@@ -387,7 +394,7 @@ export function deriveComponents(source: ComponentSource): {
       };
 
       return {
-        id: `component-${String(rank + 1)}`,
+        id,
         element: elementName(shape.name),
         role: role === null || role === "" ? null : (role as AccessibilityRole),
         outline,
@@ -406,6 +413,7 @@ export function deriveComponents(source: ComponentSource): {
 
   return {
     components: { found: kept.length, items },
+    roots: rootIds,
     truncated: kept.length > blueprintLimits.components,
   };
 }

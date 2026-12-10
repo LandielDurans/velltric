@@ -5,6 +5,8 @@ import {
   type Blueprint,
   blueprintLimits,
   parseBlueprint,
+  stateProperties,
+  type StateProperty,
 } from "./blueprint.js";
 import { CaptureValidationError } from "./capture-validation-error.js";
 import { deriveBlueprint } from "./derive-blueprint.js";
@@ -48,6 +50,27 @@ const blockLayout = {
   classes: "",
   ownText: false,
 };
+
+/** Values of `stateProperties` of an element in the default state, changed. */
+const stateValues = (changes: Partial<Record<StateProperty, string>>) =>
+  stateProperties.map(
+    (property) =>
+      changes[property] ??
+      {
+        color: "rgb(0, 0, 0)",
+        "background-color": "rgb(255, 255, 255)",
+        "background-image": "none",
+        "border-color": "rgb(0, 0, 0)",
+        "box-shadow": "none",
+        opacity: "1",
+        visibility: "visible",
+        "font-weight": "400",
+        "text-decoration-line": "none",
+        "outline-style": "none",
+        "outline-color": "rgb(0, 0, 0)",
+      }[property as string] ??
+      "0px",
+  );
 
 const parser: UrlParser = {
   parse: (text) =>
@@ -182,6 +205,42 @@ const valid: Blueprint = deriveBlueprint(
         ];
       }),
     ],
+    states: {
+      targets: 4,
+      focusable: 1,
+      truncated: false,
+      hover: {
+        changed: [
+          {
+            styled: 3,
+            before: stateValues({}),
+            after: stateValues({ color: "rgb(0, 0, 255)" }),
+          },
+          ...[4, 6, 8].map((styled) => ({
+            styled,
+            before: stateValues({}),
+            after: stateValues({
+              "box-shadow": "rgba(0, 0, 0, 0.3) 0px 4px 8px 0px",
+            }),
+          })),
+        ],
+        revealed: [{ x: 8, y: 84, width: 120, height: 40 }],
+      },
+      focus: {
+        changed: [
+          {
+            styled: 3,
+            before: stateValues({}),
+            after: stateValues({
+              "outline-style": "solid",
+              "outline-color": "rgb(0, 0, 255)",
+              "outline-width": "3px",
+            }),
+          },
+        ],
+        revealed: [],
+      },
+    },
     accessibility: [
       { role: "banner", name: null, level: null, element: "HEADER", styled: 1 },
       {
@@ -262,6 +321,19 @@ function rejection(value: unknown): CaptureValidationError {
   throw new Error("Expected a rejection.");
 }
 
+if (valid.states === null) {
+  throw new Error("Expected states.");
+}
+const { states } = valid;
+const firstGroup = ["states", "hover", "groups", 0] as const;
+const buttonPath = ["states", "hover", "groups", 1] as const;
+const focusPath = ["states", "focus", "groups", 0] as const;
+const [, buttonGroup] = states.hover.groups;
+const [focusGroup] = states.focus.groups;
+if (buttonGroup === undefined || focusGroup === undefined) {
+  throw new Error("Expected state groups.");
+}
+
 describe("parseBlueprint", () => {
   it("accepts a derived blueprint and its JSON round trip", () => {
     expect(parseBlueprint(valid)).toBe(valid);
@@ -271,10 +343,13 @@ describe("parseBlueprint", () => {
   });
 
   /** `valid` as an older schema version wrote it. */
-  const older = (schemaVersion: 1 | 2 | 3 | 4): Record<string, unknown> => {
-    const copy = changed(["components"], remove) as Record<string, unknown>;
+  const older = (schemaVersion: 1 | 2 | 3 | 4 | 5): Record<string, unknown> => {
+    const copy = changed(["states"], remove) as Record<string, unknown>;
     copy["schemaVersion"] = schemaVersion;
     copy["limitations"] = [];
+    if (schemaVersion <= 4) {
+      delete copy["components"];
+    }
     if (schemaVersion <= 3) {
       delete copy["accessibility"];
     }
@@ -312,6 +387,32 @@ describe("parseBlueprint", () => {
     version4["accessibility"] = null;
     expect(parseBlueprint(version4)).toBe(version4);
   });
+
+  it("accepts a blueprint of schema version 5, which has no states, as it is", () => {
+    const version5 = older(5);
+
+    expect(parseBlueprint(version5)).toBe(version5);
+  });
+
+  it("accepts a blueprint whose states were not captured", () => {
+    const uncaptured = changed(["states"], null) as Record<string, unknown>;
+    uncaptured["limitations"] = ["states_not_captured"];
+
+    expect(parseBlueprint(uncaptured)).toBe(uncaptured);
+  });
+
+  it.each(["states_not_captured", "states_truncated"])(
+    "takes %s only from schema version 6",
+    (limitation) => {
+      const version5 = older(5);
+      version5["limitations"] = [limitation];
+
+      expect(rejection(version5).code).toBe("invalid_blueprint");
+      expect(
+        parseBlueprint(changed(["limitations"], [limitation])),
+      ).toBeDefined();
+    },
+  );
 
   it("accepts a blueprint whose accessibility tree was not read", () => {
     const unread = changed(["accessibility"], null) as Record<string, unknown>;
@@ -367,7 +468,7 @@ describe("parseBlueprint", () => {
   });
 
   it("holds a layout with every kind of entry, to check them one by one", () => {
-    expect(valid.schemaVersion).toBe(5);
+    expect(valid.schemaVersion).toBe(6);
     const { layout } = valid;
     expect(layout.regions.map((region) => region.element)).toStrictEqual([
       "header",
@@ -408,6 +509,96 @@ describe("parseBlueprint", () => {
     );
     expect(contrast.examples).toHaveLength(1);
     expect(targets.examples).toHaveLength(1);
+  });
+
+  it("holds states with every field, to check them one by one", () => {
+    const button = { x: 8, y: 68, width: 16, height: 16 };
+    expect(valid.states).toStrictEqual({
+      targets: 4,
+      focusable: 1,
+      hover: {
+        changed: 4,
+        groups: [
+          {
+            element: "article",
+            role: null,
+            component: "component-1",
+            elements: 3,
+            boxes: [0, 1, 2].map((index) => ({
+              x: 308 * index,
+              y: 260,
+              width: 300,
+              height: 200 + index,
+            })),
+            changes: [
+              {
+                property: "box-shadow",
+                from: "none",
+                to: "rgba(0, 0, 0, 0.3) 0px 4px 8px 0px",
+              },
+            ],
+          },
+          {
+            element: "button",
+            role: "button",
+            component: null,
+            elements: 1,
+            boxes: [button],
+            changes: [{ property: "color", from: "#000000", to: "#0000ff" }],
+          },
+        ],
+        revealed: {
+          elements: 1,
+          boxes: [{ x: 8, y: 84, width: 120, height: 40 }],
+        },
+      },
+      focus: {
+        changed: 1,
+        groups: [
+          {
+            element: "button",
+            role: "button",
+            component: null,
+            elements: 1,
+            boxes: [button],
+            changes: [
+              { property: "outline-style", from: "none", to: "solid" },
+              { property: "outline-color", from: "#000000", to: "#0000ff" },
+              { property: "outline-width", from: "0px", to: "3px" },
+            ],
+          },
+        ],
+        revealed: { elements: 0, boxes: [] },
+      },
+    });
+  });
+
+  it("accepts as many state groups and targets as their bounds", () => {
+    const hover = ["states", "hover"];
+    const groups = Array.from({ length: blueprintLimits.stateGroups }, () => ({
+      element: "a",
+      role: null,
+      component: null,
+      elements: 1,
+      boxes: [{ x: 0, y: 0, width: 1, height: 1 }],
+      changes: [{ property: "opacity", from: "1", to: "0.5" }],
+    }));
+
+    expect(
+      parseBlueprint(
+        changed(hover, {
+          changed: groups.length,
+          groups,
+          revealed: { elements: 0, boxes: [] },
+        }),
+      ),
+    ).toBeDefined();
+    expect(
+      parseBlueprint(
+        changed(["states", "targets"], blueprintLimits.stateTargets),
+      ),
+    ).toBeDefined();
+    expect(parseBlueprint(changed(["states", "focusable"], 4))).toBeDefined();
   });
 
   it("holds a component with every field, to check them one by one", () => {
@@ -569,16 +760,87 @@ describe("parseBlueprint", () => {
   });
 
   it.each([
-    ["a newer schema version", ["schemaVersion"], 6],
+    ["a newer schema version", ["schemaVersion"], 7],
     ["version 1 with a layout and tokens", ["schemaVersion"], 1],
     ["version 2 with tokens", ["schemaVersion"], 2],
     ["version 3 with accessibility", ["schemaVersion"], 3],
     ["version 4 with components", ["schemaVersion"], 4],
-    ["version 5 without a layout", ["layout"], remove],
-    ["version 5 without tokens", ["tokens"], remove],
-    ["version 5 without accessibility", ["accessibility"], remove],
-    ["version 5 without components", ["components"], remove],
+    ["version 5 with states", ["schemaVersion"], 5],
+    ["version 6 without a layout", ["layout"], remove],
+    ["version 6 without tokens", ["tokens"], remove],
+    ["version 6 without accessibility", ["accessibility"], remove],
+    ["version 6 without components", ["components"], remove],
+    ["version 6 without states", ["states"], remove],
     ["components that are null", ["components"], null],
+    ["more targets than the bound", ["states", "targets"], 501],
+    ["more focusable elements than targets", ["states", "focusable"], 5],
+    ["a negative target count", ["states", "targets"], -1],
+    ["an extra state", ["states", "active"], states.focus],
+    [
+      "a state without revealed elements",
+      ["states", "focus", "revealed"],
+      remove,
+    ],
+    ["fewer changed elements than grouped", ["states", "hover", "changed"], 3],
+    [
+      "more state groups than the bound",
+      ["states", "hover"],
+      {
+        changed: blueprintLimits.stateGroups + 1,
+        groups: Array.from({ length: blueprintLimits.stateGroups + 1 }, () => ({
+          ...buttonGroup,
+          elements: 1,
+          boxes: buttonGroup.boxes.slice(0, 1),
+        })),
+        revealed: { elements: 0, boxes: [] },
+      },
+    ],
+    ["a group of no elements", [...firstGroup, "elements"], 0],
+    ["a group with fewer boxes than it can list", [...firstGroup, "boxes"], []],
+    [
+      "a group with more boxes than elements",
+      [...buttonPath, "boxes"],
+      [buttonGroup.boxes[0], buttonGroup.boxes[0]],
+    ],
+    ["a group without changes", [...buttonPath, "changes"], []],
+    [
+      "a change to the same value",
+      [...buttonPath, "changes", 0, "to"],
+      "#000000",
+    ],
+    [
+      "a change of another property",
+      [...buttonPath, "changes", 0, "property"],
+      "transform",
+    ],
+    [
+      "changes out of order",
+      [...focusPath, "changes"],
+      focusGroup.changes.toReversed(),
+    ],
+    [
+      "a property changed twice",
+      [...buttonPath, "changes"],
+      [buttonGroup.changes[0], buttonGroup.changes[0]],
+    ],
+    ["a component that is not one", [...firstGroup, "component"], "card"],
+    ["a role that is not counted", [...buttonPath, "role"], "presentation"],
+    [
+      "a value beyond its bound",
+      [...buttonPath, "changes", 0, "to"],
+      "x".repeat(blueprintLimits.styleValueLength + 1),
+    ],
+    ["an extra group field", [...buttonPath, "text"], "Buy"],
+    [
+      "revealed elements with fewer boxes than they can list",
+      ["states", "hover", "revealed", "boxes"],
+      [],
+    ],
+    [
+      "revealed elements with more boxes than elements",
+      ["states", "focus", "revealed", "boxes"],
+      [{ x: 0, y: 0, width: 1, height: 1 }],
+    ],
     ["components without a count", ["components", "found"], remove],
     ["fewer found than listed", ["components", "found"], 0],
     [

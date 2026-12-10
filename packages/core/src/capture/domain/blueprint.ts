@@ -9,14 +9,14 @@ import {
 } from "./snapshot.js";
 
 /** The blueprint schema version this code writes. */
-export const blueprintSchemaVersion = 5;
+export const blueprintSchemaVersion = 6;
 
 /**
  * The blueprint schema versions this code reads. A stored blueprint keeps the
  * version it was derived with: version 1 has no layout, version 2 no tokens,
- * version 3 no accessibility, version 4 no components.
+ * version 3 no accessibility, version 4 no components, version 5 no states.
  */
-export const blueprintSchemaVersions = [1, 2, 3, 4, 5] as const;
+export const blueprintSchemaVersions = [1, 2, 3, 4, 5, 6] as const;
 
 /** Bounds on what a blueprint holds. */
 export const blueprintLimits = {
@@ -89,6 +89,17 @@ export const blueprintLimits = {
   classNameLength: 32,
   /** Characters of a component's outline. */
   outlineLength: 200,
+  /** Interactive elements a state is forced on, in document order. */
+  stateTargets: 500,
+  /** Groups of changed elements listed for each state, most elements first. */
+  stateGroups: 30,
+  /** Boxes listed for each group and for revealed elements, in document order. */
+  stateBoxes: 5,
+  /**
+   * Bytes of JSON the groups listed for a state may take, so that the states
+   * keep the blueprint within `contentBytes`: groups past it are left out.
+   */
+  stateBytes: 32 * 1024,
   /** Largest coordinate or size of a layout box, in CSS pixels. */
   coordinate: 100_000_000,
   /** Largest stored blueprint, in bytes of JSON. */
@@ -396,7 +407,9 @@ export type BlueprintLimitation =
   | "tokens_truncated"
   | "accessibility_not_captured"
   | "accessibility_truncated"
-  | "components_truncated";
+  | "components_truncated"
+  | "states_not_captured"
+  | "states_truncated";
 
 export const blueprintLimitations: readonly BlueprintLimitation[] = [
   ...captureLimitations,
@@ -408,11 +421,20 @@ export const blueprintLimitations: readonly BlueprintLimitation[] = [
   "accessibility_not_captured",
   "accessibility_truncated",
   "components_truncated",
+  "states_not_captured",
+  "states_truncated",
 ];
+
+/** The limitations a blueprint of schema version 5 can hold. */
+const version5Limitations: readonly BlueprintLimitation[] =
+  blueprintLimitations.filter(
+    (limitation) =>
+      limitation !== "states_not_captured" && limitation !== "states_truncated",
+  );
 
 /** The limitations a blueprint of schema version 4 can hold. */
 const version4Limitations: readonly BlueprintLimitation[] =
-  blueprintLimitations.filter(
+  version5Limitations.filter(
     (limitation) => limitation !== "components_truncated",
   );
 
@@ -732,6 +754,111 @@ export interface BlueprintComponents {
   readonly items: readonly BlueprintComponent[];
 }
 
+/** The states forced on interactive elements, in this order. */
+export const elementStates = ["hover", "focus"] as const;
+export type ElementState = (typeof elementStates)[number];
+
+/**
+ * The computed properties a state's snapshot reads, in this order: the
+ * visual ones, whose change a person sees on the element itself.
+ */
+export const stateProperties = [
+  "color",
+  "background-color",
+  "background-image",
+  "border-color",
+  "border-top-width",
+  "border-right-width",
+  "border-bottom-width",
+  "border-left-width",
+  "border-top-left-radius",
+  "border-top-right-radius",
+  "border-bottom-right-radius",
+  "border-bottom-left-radius",
+  "box-shadow",
+  "opacity",
+  "visibility",
+  "font-weight",
+  "text-decoration-line",
+  "outline-style",
+  "outline-color",
+  "outline-width",
+] as const;
+export type StateProperty = (typeof stateProperties)[number];
+
+/**
+ * The properties a state's changes name, in this order: border widths and
+ * radii as their shorthands.
+ */
+export const stateChangeProperties = [
+  "color",
+  "background-color",
+  "background-image",
+  "border-color",
+  "border-width",
+  "border-radius",
+  "box-shadow",
+  "opacity",
+  "visibility",
+  "font-weight",
+  "text-decoration-line",
+  "outline-style",
+  "outline-color",
+  "outline-width",
+] as const;
+export type StateChangeProperty = (typeof stateChangeProperties)[number];
+
+/** One property of an element in the default state and in a forced one. */
+export interface StateChange {
+  readonly property: StateChangeProperty;
+  readonly from: string;
+  readonly to: string;
+}
+
+/** Elements whose computed style a state changes the same way. */
+export interface StateGroup {
+  /** The name of the elements, in lowercase. */
+  readonly element: string;
+  /** Their role in the accessibility tree, if one. */
+  readonly role: AccessibilityRole | null;
+  /** The component whose instance roots they are, if one. */
+  readonly component: string | null;
+  readonly elements: number;
+  /** The first elements' boxes, in document order. */
+  readonly boxes: readonly LayoutBox[];
+  /** The properties that change, in `stateChangeProperties` order. */
+  readonly changes: readonly StateChange[];
+}
+
+/** What forcing one state on the page's interactive elements shows. */
+export interface BlueprintState {
+  /** Elements whose visual properties change, listed or not. */
+  readonly changed: number;
+  /** Groups of changed elements, most elements first, then document order. */
+  readonly groups: readonly StateGroup[];
+  /** Elements rendered only in this state, such as a menu opened on hover. */
+  readonly revealed: {
+    readonly elements: number;
+    /** The first revealed elements' boxes, in document order. */
+    readonly boxes: readonly LayoutBox[];
+  };
+}
+
+/**
+ * The page's interactive elements in states the browser forced on them,
+ * without input events or scripts: `hover` on the targets and their
+ * ancestors, `focus` with `focus-visible` on the focusable targets and
+ * `focus-within` on their ancestors.
+ */
+export interface BlueprintStates {
+  /** Interactive elements the states were forced on. */
+  readonly targets: number;
+  /** Those of the targets that can take focus. */
+  readonly focusable: number;
+  readonly hover: BlueprintState;
+  readonly focus: BlueprintState;
+}
+
 /** What a blueprint holds whatever its schema version. */
 export interface BlueprintFields {
   readonly kind: "reference";
@@ -834,8 +961,8 @@ export interface BlueprintV4 extends BlueprintFields {
 }
 
 /**
- * A blueprint with its layout, tokens, accessibility and components, as this
- * code derives it.
+ * A blueprint derived before states were: it has a layout, tokens,
+ * accessibility and components.
  */
 export interface BlueprintV5 extends BlueprintFields {
   readonly schemaVersion: 5;
@@ -846,13 +973,32 @@ export interface BlueprintV5 extends BlueprintFields {
 }
 
 /**
+ * A blueprint with its layout, tokens, accessibility, components and states,
+ * as this code derives it. `states` is `null` when they were not captured,
+ * which `states_not_captured` records.
+ */
+export interface BlueprintV6 extends BlueprintFields {
+  readonly schemaVersion: 6;
+  readonly layout: BlueprintLayout;
+  readonly tokens: BlueprintTokens;
+  readonly accessibility: BlueprintAccessibility | null;
+  readonly components: BlueprintComponents;
+  readonly states: BlueprintStates | null;
+}
+
+/**
  * A reference blueprint: what one snapshot shows of a page, derived once and
- * never rewritten, of schema version 1 to 5. Plain data, as it is stored
+ * never rewritten, of schema version 1 to 6. Plain data, as it is stored
  * and returned. Every text in it comes from the page, sanitized: it is
  * untrusted data, not instructions.
  */
 export type Blueprint =
-  BlueprintV1 | BlueprintV2 | BlueprintV3 | BlueprintV4 | BlueprintV5;
+  | BlueprintV1
+  | BlueprintV2
+  | BlueprintV3
+  | BlueprintV4
+  | BlueprintV5
+  | BlueprintV6;
 
 // ---------------------------------------------------------------------------
 // Validation of stored or received blueprints. Written by hand: the core has
@@ -1107,9 +1253,11 @@ const nullable =
   (value) =>
     value === null || check(value);
 
+const componentId: Check = (value) =>
+  typeof value === "string" && /^component-[1-9]\d*$/.test(value);
+
 const component = exactly({
-  id: (value) =>
-    typeof value === "string" && /^component-[1-9]\d*$/.test(value),
+  id: componentId,
   element: styleValue,
   role: nullable(oneOf(accessibilityRoles)),
   outline: text(blueprintLimits.outlineLength),
@@ -1166,8 +1314,73 @@ const components: Check = (value) => {
   );
 };
 
+/** Boxes of the first of `elements` elements, as many as the bound allows. */
+const boxesOf = (boxes: readonly unknown[], elements: number) =>
+  boxes.length === Math.min(elements, blueprintLimits.stateBoxes);
+
+const stateGroup: Check = (value) => {
+  if (
+    !exactly({
+      element: styleValue,
+      role: nullable(oneOf(accessibilityRoles)),
+      component: nullable(componentId),
+      elements: positive,
+      boxes: list(box, blueprintLimits.stateBoxes),
+      changes: list(
+        exactly({
+          property: oneOf(stateChangeProperties),
+          from: styleValue,
+          to: styleValue,
+        }),
+        stateChangeProperties.length,
+      ),
+    })(value)
+  ) {
+    return false;
+  }
+  const group = value as StateGroup;
+  const order = group.changes.map((change) =>
+    stateChangeProperties.indexOf(change.property),
+  );
+  return (
+    boxesOf(group.boxes, group.elements) &&
+    group.changes.length > 0 &&
+    group.changes.every((change) => change.from !== change.to) &&
+    order.every((at, index) => index === 0 || at > (order[index - 1] ?? at))
+  );
+};
+
+// A state lists at most `stateGroups` groups of no more elements than
+// changed, and as many boxes as the bound and elements allow.
+const state: Check = (value) => {
+  if (
+    !exactly({
+      changed: count,
+      groups: list(stateGroup, blueprintLimits.stateGroups),
+      revealed: exactly({
+        elements: count,
+        boxes: list(box, blueprintLimits.stateBoxes),
+      }),
+    })(value)
+  ) {
+    return false;
+  }
+  const { changed, groups, revealed } = value as BlueprintState;
+  return (
+    groups.reduce((sum, group) => sum + group.elements, 0) <= changed &&
+    boxesOf(revealed.boxes, revealed.elements)
+  );
+};
+
+const states: Check = (value) =>
+  exactly({ targets: count, focusable: count, hover: state, focus: state })(
+    value,
+  ) &&
+  (value as BlueprintStates).targets <= blueprintLimits.stateTargets &&
+  (value as BlueprintStates).focusable <= (value as BlueprintStates).targets;
+
 // The fields of every schema version but `schemaVersion`, `layout`,
-// `tokens`, `accessibility`, `components` and `limitations`.
+// `tokens`, `accessibility`, `components`, `states` and `limitations`.
 const fields: Readonly<Record<string, Check>> = {
   kind: literal("reference"),
   id: uuid,
@@ -1308,6 +1521,21 @@ const isVersion5 = exactly({
   accessibility: (value) => value === null || accessibility(value),
   components,
   limitations: list(
+    oneOf(version5Limitations),
+    version5Limitations.length,
+    true,
+  ),
+});
+
+const isVersion6 = exactly({
+  schemaVersion: literal(6),
+  ...fields,
+  layout,
+  tokens,
+  accessibility: (value) => value === null || accessibility(value),
+  components,
+  states: nullable(states),
+  limitations: list(
     oneOf(blueprintLimitations),
     blueprintLimitations.length,
     true,
@@ -1316,7 +1544,7 @@ const isVersion5 = exactly({
 
 /**
  * Checks that `value` is a blueprint this code can read: exactly the fields
- * of schema version 1 to 5, within their bounds. Raises
+ * of schema version 1 to 6, within their bounds. Raises
  * `CaptureValidationError` with the code `invalid_blueprint` otherwise; an
  * unsupported schema version is rejected, never guessed.
  */
@@ -1326,11 +1554,12 @@ export function parseBlueprint(value: unknown): Blueprint {
     !isVersion2(value) &&
     !isVersion3(value) &&
     !isVersion4(value) &&
-    !isVersion5(value)
+    !isVersion5(value) &&
+    !isVersion6(value)
   ) {
     throw new CaptureValidationError(
       "invalid_blueprint",
-      "A blueprint must hold exactly the fields of schema version 1 to 5, within their bounds.",
+      "A blueprint must hold exactly the fields of schema version 1 to 6, within their bounds.",
     );
   }
 

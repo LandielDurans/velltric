@@ -1,6 +1,7 @@
 import type { ScopeDecision } from "../../workspace/index.js";
 import type { AccessibleNode } from "../domain/derive-accessibility.js";
 import type { StyledElement } from "../domain/derive-blueprint.js";
+import type { StatesCapture } from "../domain/derive-states.js";
 import type { DomNode } from "../domain/sanitize.js";
 import type { CaptureLimitation, Viewport } from "../domain/snapshot.js";
 
@@ -95,6 +96,14 @@ export interface RawCapture {
    * failed or took too long.
    */
   readonly accessibility: readonly AccessibleNode[] | undefined;
+  /**
+   * What the page showed with `hover` and `focus` forced on its interactive
+   * elements (`stateTarget`), joined to `styles`; `undefined` when the
+   * states were not captured: on a page of more than
+   * `blueprintLimits.accessibilityElements` elements, or when forcing them
+   * failed or there was too little time left.
+   */
+  readonly states: StatesCapture | undefined;
   /** The full page as PNG, clipped to a bounded height. */
   readonly screenshot: Uint8Array;
   /** What the adapter could not collect: clipping, shadow roots. */
@@ -126,8 +135,9 @@ export interface BrowserSession {
   url(): string;
   /**
    * Collects the page as it is, without running code in it and without
-   * scrolling or interacting. Bounded in time: fails with
-   * `CaptureTimeoutError` when it takes too long.
+   * scrolling or interacting. The states are forced by the browser on the
+   * page's interactive elements, dispatching no event, then cleared. Bounded
+   * in time: fails with `CaptureTimeoutError` when it takes too long.
    */
   capture(): Promise<RawCapture>;
   /**

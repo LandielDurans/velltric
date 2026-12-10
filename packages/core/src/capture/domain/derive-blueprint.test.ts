@@ -1,13 +1,18 @@
 import { describe, expect, it } from "vitest";
 
 import type { UrlParser, UrlParts } from "../../workspace/index.js";
-import { blueprintLimits, parseBlueprint } from "./blueprint.js";
+import {
+  blueprintLimits,
+  parseBlueprint,
+  stateProperties,
+} from "./blueprint.js";
 import type { AccessibleNode } from "./derive-accessibility.js";
 import {
   type BlueprintSource,
   deriveBlueprint,
   type StyledElement,
 } from "./derive-blueprint.js";
+import type { StatesCapture } from "./derive-states.js";
 import type { DomNode } from "./sanitize.js";
 
 /** Parses scheme://host[:port]/path[?query][#fragment], enough for these tests. */
@@ -85,6 +90,13 @@ function source(
     document,
     styles: [],
     css: [],
+    states: {
+      targets: 0,
+      focusable: 0,
+      truncated: false,
+      hover: { changed: [], revealed: [] },
+      focus: { changed: [], revealed: [] },
+    },
     accessibility: [],
     limitations: [],
     snapshotId: ids.snapshot,
@@ -1226,6 +1238,7 @@ describe("deriveBlueprint accessibility", () => {
       "accessibility_truncated",
       "components_truncated",
       "layout_truncated",
+      "states_truncated",
       "styles_truncated",
       "tokens_truncated",
     ]);
@@ -1235,6 +1248,7 @@ describe("deriveBlueprint accessibility", () => {
       "accessibility_not_captured",
       "components_truncated",
       "layout_truncated",
+      "states_truncated",
       "styles_truncated",
       "tokens_truncated",
     ]);
@@ -1332,6 +1346,96 @@ describe("deriveBlueprint components", () => {
   });
 });
 
+describe("deriveBlueprint states", () => {
+  const cards = [
+    styled("BODY"),
+    styled("MAIN", { parent: 0, display: "grid" }),
+    ...[0, 1, 2].flatMap((index) => {
+      const at = 2 + 2 * index;
+      return [
+        styled("ARTICLE", {
+          parent: 1,
+          box: { x: 400 * index, y: 0, width: 380, height: 200 },
+        }),
+        styled("A", {
+          parent: at,
+          box: { x: 400 * index, y: 8, width: 80, height: 20 },
+        }),
+      ];
+    }),
+  ];
+  const values = (shadow: string, color = "rgb(0, 0, 0)") =>
+    stateProperties.map((property) =>
+      property === "box-shadow" ? shadow : property === "color" ? color : "0px",
+    );
+  const states = (changed: StatesCapture["hover"]["changed"]) => ({
+    targets: 3,
+    focusable: 3,
+    truncated: false,
+    hover: { changed, revealed: [] },
+    focus: { changed: [], revealed: [] },
+  });
+
+  it("links a group to the component whose instance roots it holds, and gives its role", () => {
+    const blueprint = derive(page(), {
+      styles: cards,
+      accessibility: [3, 5, 7].map((styledAt): AccessibleNode => ({
+        role: "link",
+        name: "contents",
+        level: null,
+        element: "A",
+        styled: styledAt,
+      })),
+      states: states([
+        ...[2, 4, 6].map((styledAt) => ({
+          styled: styledAt,
+          before: values("none"),
+          after: values("rgb(0, 0, 0) 0px 2px 4px 0px"),
+        })),
+        ...[3, 5, 7].map((styledAt) => ({
+          styled: styledAt,
+          before: values("none"),
+          after: values("none", "rgb(255, 0, 0)"),
+        })),
+      ]),
+    });
+
+    expect(blueprint.components.items[0]?.id).toBe("component-1");
+    expect(
+      blueprint.states?.hover.groups.map((group) => ({
+        element: group.element,
+        role: group.role,
+        component: group.component,
+        elements: group.elements,
+      })),
+    ).toStrictEqual([
+      { element: "article", role: null, component: "component-1", elements: 3 },
+      { element: "a", role: "link", component: null, elements: 3 },
+    ]);
+    expect(blueprint.limitations).toStrictEqual([]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("records states_not_captured when the states were not captured", () => {
+    const blueprint = derive(page(), { styles: cards, states: undefined });
+
+    expect(blueprint.states).toBeNull();
+    expect(blueprint.limitations).toStrictEqual(["states_not_captured"]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("records states_truncated when targets were left out", () => {
+    const blueprint = derive(page(), {
+      styles: cards,
+      states: { ...states([]), truncated: true },
+    });
+
+    expect(blueprint.states?.targets).toBe(3);
+    expect(blueprint.limitations).toStrictEqual(["states_truncated"]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+});
+
 describe("deriveBlueprint identity, coverage and provenance", () => {
   it("states what it covers, what it does not, and where it comes from", () => {
     const blueprint = derive(page(), {
@@ -1339,7 +1443,7 @@ describe("deriveBlueprint identity, coverage and provenance", () => {
     });
 
     expect(blueprint).toMatchObject({
-      schemaVersion: 5,
+      schemaVersion: 6,
       kind: "reference",
       id: ids.blueprint,
       projectId: ids.project,

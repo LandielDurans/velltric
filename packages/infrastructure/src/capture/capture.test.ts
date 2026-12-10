@@ -240,6 +240,39 @@ const crowded = `<!doctype html><title>Crowded</title><body>${"<i></i>".repeat(
   blueprintLimits.accessibilityElements,
 )}</body>`;
 
+/**
+ * A page whose interactive elements change when hovered or focused: links,
+ * a button with a transition, a card hovered through its link, a menu shown
+ * on hover and a link whose hover background comes from outside the scope,
+ * or from inside it.
+ */
+const stateful = `<!doctype html>
+<html><head><title>States</title><style>
+body { margin: 8px; font: 16px Arial, sans-serif; color: rgb(17, 17, 17) }
+a { color: rgb(0, 0, 238); text-decoration: none }
+a:hover { color: rgb(0, 0, 153); text-decoration: underline }
+a:focus-visible { outline: 3px solid rgb(255, 0, 0) }
+.button { border: 0; color: rgb(255, 255, 255); background: rgb(0, 100, 0); transition: background-color 0.3s }
+.button:hover { background: rgb(0, 150, 0) }
+.button:focus-visible { outline: 2px dashed rgb(255, 136, 0) }
+.card { width: 200px; transition: box-shadow 0.5s }
+.card:hover { box-shadow: rgb(0, 0, 0) 0px 4px 8px 0px }
+.card:hover .title { color: rgb(200, 0, 0) }
+.menu { display: none }
+.has-menu:hover .menu { display: block }
+.out:hover { background-image: url(/out/hover.png) }
+.in:hover { background-image: url(/app/hover.png?v=1) }
+</style></head><body>
+<nav><a href="/app/a">A</a> <a href="/app/b">B</a></nav>
+<button class="button">Buy</button>
+<div class="card"><h3 class="title">Card</h3><a href="/app/c">More</a></div>
+<div class="has-menu"><a href="/app/menu">Menu</a><ul class="menu"><li>One</li><li>Two</li></ul></div>
+<p><a class="out" href="/app/out">Out</a> <a class="in" href="/app/in">In</a></p>
+</body></html>`;
+
+/** Paths the site was asked for, query strings left out. */
+const served: string[] = [];
+
 /** A page whose script never yields once loaded. */
 const spinning = `<!doctype html><title>Spin</title>
 <script>addEventListener("load", () => setTimeout(() => { for (;;) {} }, 0));</script>`;
@@ -247,6 +280,7 @@ const spinning = `<!doctype html><title>Spin</title>
 async function site(): Promise<string> {
   const server: Server = createServer((request, response) => {
     const path = (request.url ?? "").split("?")[0] ?? "";
+    served.push(path);
     if (path === "/app/site.css") {
       response.writeHead(200, { "content-type": "text/css" });
       response.end(
@@ -295,7 +329,9 @@ async function site(): Promise<string> {
                           ? dark
                           : path === "/app/repeated"
                             ? repeated
-                            : secrets,
+                            : path === "/app/states"
+                              ? stateful
+                              : secrets,
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -461,7 +497,7 @@ describe("blueprints of real captures", () => {
     expect(
       database.snapshots.findBlueprintOfSnapshot(snapshot.id),
     ).toStrictEqual(blueprint);
-  });
+  }, 60_000);
 
   it("derives a blueprint of the hostile page with none of its secrets", async () => {
     const { manager, session, origin } = await setup();
@@ -482,7 +518,7 @@ describe("blueprints of real captures", () => {
     expect(serialized).not.toContain("secret");
     expect(serialized).not.toContain("owner@example.com");
     expect(serialized).not.toContain("0123456789abcdef");
-  });
+  }, 60_000);
 });
 
 describe("scans at responsive viewports", () => {
@@ -600,7 +636,7 @@ describe("layout of real captures", () => {
     const [mobile, desktop] = scanned.map((viewport) => {
       const blueprint =
         "capture" in viewport ? viewport.capture?.blueprint : undefined;
-      return blueprint?.schemaVersion === 5 ? blueprint.layout : undefined;
+      return blueprint?.schemaVersion === 6 ? blueprint.layout : undefined;
     });
     // Boxes that depend on no font: text widths differ between systems.
     const boxes = (layout: typeof mobile) =>
@@ -795,7 +831,7 @@ describe("tokens of real captures", () => {
 
     const { blueprint } = await manager.capture(session.id);
     const tokens =
-      blueprint?.schemaVersion === 5 ? blueprint.tokens : undefined;
+      blueprint?.schemaVersion === 6 ? blueprint.tokens : undefined;
 
     expect(tokens).toStrictEqual({
       colors: {
@@ -876,7 +912,7 @@ describe("tokens of real captures", () => {
 
     // The inline sheet comes after the linked one, whenever that loaded.
     expect(
-      blueprint?.schemaVersion === 5
+      blueprint?.schemaVersion === 6
         ? blueprint.tokens.customProperties
         : undefined,
     ).toStrictEqual([
@@ -902,7 +938,7 @@ describe("accessibility of real captures", () => {
 
     const { blueprint } = await manager.capture(session.id);
     const accessibility =
-      blueprint?.schemaVersion === 5 ? blueprint.accessibility : undefined;
+      blueprint?.schemaVersion === 6 ? blueprint.accessibility : undefined;
 
     expect(blueprint?.limitations).toStrictEqual([]);
     expect(accessibility?.roles).toStrictEqual({
@@ -1008,7 +1044,7 @@ describe("accessibility of real captures", () => {
     const { blueprint } = await manager.capture(session.id);
 
     expect(
-      blueprint?.schemaVersion === 5 && blueprint.accessibility?.contrast,
+      blueprint?.schemaVersion === 6 && blueprint.accessibility?.contrast,
     ).toStrictEqual({
       checked: 1,
       unknown: 1,
@@ -1017,17 +1053,19 @@ describe("accessibility of real captures", () => {
     });
   }, 60_000);
 
-  it("leaves the accessibility tree unread on a page of too many elements", async () => {
+  it("leaves the accessibility tree and the states unread on a page of too many elements", async () => {
     const { manager, session, origin } = await setup();
     await manager.navigate(session.id, `${origin}/app/crowded`);
 
     const { blueprint } = await manager.capture(session.id);
 
-    expect(blueprint?.schemaVersion === 5 && blueprint.accessibility).toBe(
+    expect(blueprint?.schemaVersion === 6 && blueprint.accessibility).toBe(
       null,
     );
+    expect(blueprint?.schemaVersion === 6 && blueprint.states).toBe(null);
     expect(blueprint?.limitations).toStrictEqual([
       "accessibility_not_captured",
+      "states_not_captured",
     ]);
   }, 60_000);
 });
@@ -1051,7 +1089,7 @@ describe("components of real captures", () => {
     // paths are not part of the card, but count among its elements: the
     // columns hold 25 elements in all, the cards and the plans 21 each.
     expect(
-      blueprint?.schemaVersion === 5 ? blueprint.components : undefined,
+      blueprint?.schemaVersion === 6 ? blueprint.components : undefined,
     ).toStrictEqual({
       found: 3,
       items: [
@@ -1141,7 +1179,7 @@ describe("components of real captures", () => {
     });
     // Headings keep their text in the structure, never in components.
     const text = JSON.stringify(
-      blueprint?.schemaVersion === 5 ? blueprint.components : undefined,
+      blueprint?.schemaVersion === 6 ? blueprint.components : undefined,
     );
     for (const left of ["Basic", "Product", "/app/a", "Menu", "New"]) {
       expect(text).not.toContain(left);
@@ -1149,6 +1187,126 @@ describe("components of real captures", () => {
     for (const left of ["user-48213", "links_2", "wide", "featured"]) {
       expect(JSON.stringify(blueprint)).not.toContain(left);
     }
+  }, 60_000);
+});
+
+describe("states of real captures", () => {
+  it("records what hover and focus change and reveal, forced by the browser, with outside requests blocked", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/states`);
+    served.length = 0;
+
+    const { blueprint } = await manager.capture(session.id);
+
+    expect(blueprint?.limitations).toStrictEqual([]);
+    const states =
+      blueprint?.schemaVersion === 6 ? blueprint.states : undefined;
+    const summary = (state: "hover" | "focus") => ({
+      changed: states?.[state].changed,
+      groups: states?.[state].groups.map(({ boxes, ...group }) => ({
+        ...group,
+        boxes: boxes.length,
+      })),
+      revealed: states?.[state].revealed.elements,
+    });
+    const link = { element: "a", role: "link", component: null };
+    expect(states?.targets).toBe(7);
+    expect(states?.focusable).toBe(7);
+    const hovered = { property: "color", from: "#0000ee", to: "#000099" };
+    const underlined = {
+      property: "text-decoration-line",
+      from: "none",
+      to: "underline",
+    };
+    // The transition ends before the read; the card and its title change
+    // through the link inside it, and the menu shows through its own.
+    expect(summary("hover")).toStrictEqual({
+      changed: 9,
+      groups: [
+        { ...link, elements: 4, boxes: 4, changes: [hovered, underlined] },
+        {
+          ...link,
+          elements: 2,
+          boxes: 2,
+          changes: [
+            hovered,
+            { property: "background-image", from: "none", to: "url()" },
+            underlined,
+          ],
+        },
+        {
+          element: "button",
+          role: "button",
+          component: null,
+          elements: 1,
+          boxes: 1,
+          changes: [
+            { property: "background-color", from: "#006400", to: "#009600" },
+          ],
+        },
+        {
+          element: "div",
+          role: null,
+          component: null,
+          elements: 1,
+          boxes: 1,
+          changes: [
+            {
+              property: "box-shadow",
+              from: "none",
+              to: "rgb(0, 0, 0) 0px 4px 8px 0px",
+            },
+          ],
+        },
+        {
+          element: "h3",
+          role: "heading",
+          component: null,
+          elements: 1,
+          boxes: 1,
+          changes: [{ property: "color", from: "#111111", to: "#c80000" }],
+        },
+      ],
+      revealed: 3,
+    });
+    // An outline's width is `medium` while it has no style.
+    expect(summary("focus")).toStrictEqual({
+      changed: 7,
+      groups: [
+        {
+          ...link,
+          elements: 6,
+          boxes: 5,
+          changes: [
+            { property: "outline-style", from: "none", to: "solid" },
+            { property: "outline-color", from: "#0000ee", to: "#ff0000" },
+          ],
+        },
+        {
+          element: "button",
+          role: "button",
+          component: null,
+          elements: 1,
+          boxes: 1,
+          changes: [
+            { property: "outline-style", from: "none", to: "dashed" },
+            { property: "outline-color", from: "#ffffff", to: "#ff8800" },
+            { property: "outline-width", from: "3px", to: "2px" },
+          ],
+        },
+      ],
+      revealed: 0,
+    });
+    // Forced, then cleared: a capture after it shows the page as before.
+    const again = await manager.capture(session.id);
+    expect(again.blueprint?.style).toStrictEqual(blueprint?.style);
+    expect(
+      again.blueprint?.schemaVersion === 6 ? again.blueprint.states : null,
+    ).toStrictEqual(states);
+    // A hover background is requested: inside the scope it is served,
+    // outside it is blocked.
+    expect(served).toContain("/app/hover.png");
+    expect(served).not.toContain("/out/hover.png");
   }, 60_000);
 });
 

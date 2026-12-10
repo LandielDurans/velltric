@@ -47,6 +47,17 @@ export {
   type BlueprintV3,
   type BlueprintV4,
   type BlueprintV5,
+  type BlueprintV6,
+  type BlueprintState,
+  type BlueprintStates,
+  type ElementState,
+  elementStates,
+  type StateChange,
+  type StateChangeProperty,
+  stateChangeProperties,
+  type StateGroup,
+  type StateProperty,
+  stateProperties,
   type BlueprintComponent,
   type BlueprintComponents,
   className,
@@ -127,6 +138,15 @@ export {
   deriveComponents,
   sidesShorthand,
 } from "./domain/derive-components.js";
+export {
+  deriveStates,
+  type StateElement,
+  type StateObservation,
+  type StatesCapture,
+  type StatesSource,
+  type StateTarget,
+  stateTarget,
+} from "./domain/derive-states.js";
 export {
   type BlueprintSource,
   deriveBlueprint,

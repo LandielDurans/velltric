@@ -233,6 +233,13 @@ class FakeBrowser implements Browser {
         ...blockLayout,
       },
     ],
+    states: {
+      targets: 0,
+      focusable: 0,
+      truncated: false,
+      hover: { changed: [], revealed: [] },
+      focus: { changed: [], revealed: [] },
+    },
     accessibility: [],
     screenshot: Uint8Array.from([137, 80, 78, 71]),
     limitations: [],
@@ -1235,7 +1242,7 @@ describe("SessionManager capture blueprints", () => {
     const { blueprint } = await manager.capture(session.id);
 
     const layout =
-      blueprint?.schemaVersion === 5 ? blueprint.layout : undefined;
+      blueprint?.schemaVersion === 6 ? blueprint.layout : undefined;
     expect(layout?.page).toStrictEqual({
       width: 1501,
       height: 3000,
@@ -1246,6 +1253,42 @@ describe("SessionManager capture blueprints", () => {
       { feature: "min-width", width: "768px", conditions: 1 },
     ]);
     expect(layout?.regions).toStrictEqual([]);
+  });
+
+  it("derives the states from what the browser observed, and records when it observed none", async () => {
+    const { manager, session, browser } = await loaded("https://app.example/");
+    const raw = browser.raw;
+    browser.raw = (url) => ({
+      ...raw(url),
+      states: {
+        targets: 2,
+        focusable: 1,
+        truncated: false,
+        hover: {
+          changed: [],
+          revealed: [{ x: 1, y: 2, width: 3, height: 4 }],
+        },
+        focus: { changed: [], revealed: [] },
+      },
+    });
+
+    const { blueprint } = await manager.capture(session.id);
+
+    expect(
+      blueprint?.schemaVersion === 6 ? blueprint.states : undefined,
+    ).toMatchObject({
+      targets: 2,
+      focusable: 1,
+      hover: { revealed: { elements: 1 } },
+    });
+
+    browser.raw = (url) => ({ ...raw(url), states: undefined });
+    const second = await manager.capture(session.id);
+
+    expect(
+      second.blueprint?.schemaVersion === 6 ? second.blueprint.states : 0,
+    ).toBeNull();
+    expect(second.blueprint?.limitations).toContain("states_not_captured");
   });
 
   it("reads custom properties from the sheets that apply on screen, in their order, and keeps every sheet as evidence", async () => {
@@ -1273,7 +1316,7 @@ describe("SessionManager capture blueprints", () => {
     const { blueprint, evidence } = await manager.capture(session.id);
 
     expect(
-      blueprint?.schemaVersion === 5
+      blueprint?.schemaVersion === 6
         ? blueprint.tokens.customProperties
         : undefined,
     ).toStrictEqual([{ name: "--brand", value: "#333333" }]);
@@ -1312,14 +1355,14 @@ describe("SessionManager capture blueprints", () => {
 
     expect(stored.snapshot.limitations).toStrictEqual(["css_too_large"]);
     expect(
-      stored.blueprint?.schemaVersion === 5
+      stored.blueprint?.schemaVersion === 6
         ? stored.blueprint.layout.breakpoints
         : undefined,
     ).toStrictEqual([{ feature: "min-width", width: "768px", conditions: 1 }]);
     expect(stored.blueprint?.limitations).toStrictEqual(["css_too_large"]);
     expect(unread.snapshot.limitations).toStrictEqual(["css_too_large"]);
     expect(
-      unread.blueprint?.schemaVersion === 5
+      unread.blueprint?.schemaVersion === 6
         ? unread.blueprint.layout.breakpoints
         : undefined,
     ).toStrictEqual([]);
@@ -1399,6 +1442,13 @@ describe("SessionManager capture blueprints", () => {
       document: { kind: "document", children },
       styleSheets: [],
       styles: [],
+      states: {
+        targets: 0,
+        focusable: 0,
+        truncated: false,
+        hover: { changed: [], revealed: [] },
+        focus: { changed: [], revealed: [] },
+      },
       accessibility: [],
       screenshot: Uint8Array.from([137, 80, 78, 71]),
       limitations: [],

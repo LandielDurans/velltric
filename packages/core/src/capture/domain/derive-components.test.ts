@@ -155,6 +155,11 @@ describe("deriveComponents", () => {
           },
         ],
       },
+      roots: new Map([
+        [2, "component-1"],
+        [8, "component-1"],
+        [14, "component-1"],
+      ]),
       truncated: false,
     });
   });
