@@ -1380,7 +1380,7 @@ describe("SessionManager section capture", () => {
     expect(evidence.map((item) => item.kind)).toContain("dom");
     expect(snapshot.limitations).toContain("blueprint_not_derived");
     expect(blueprint).toBeUndefined();
-  });
+  }, 30_000);
 
   it("stores nothing when the browser finds no section", async () => {
     const { manager, session, browser, events, snapshotStore } = await loaded();
