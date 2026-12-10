@@ -92,6 +92,7 @@ const streamedJob = {
   kind: "scan",
   profile: "quick",
   viewports: ["desktop"],
+  section: null,
   state: "running",
   stage: "navigating",
   targetUrl: "https://a.example/app",
@@ -332,6 +333,7 @@ describe("VelltricClient", () => {
       projectId: "p/1",
       url: "https://a.example/app",
       viewport: { width: 1280, height: 800 },
+      section: null,
       capturedAt: "2026-11-29T12:00:00.000Z",
       complete: true,
       limitations: [],
@@ -350,6 +352,17 @@ describe("VelltricClient", () => {
       method: "POST",
       url: "/api/v1/sessions/x%2F1/capture",
       body: "",
+    });
+
+    const section = await serve(
+      201,
+      JSON.stringify({ ...snapshot, section: ".card", blueprintId: null }),
+    );
+    expect((await section.client.capture("x/1", ".card")).section).toBe(
+      ".card",
+    );
+    expect(JSON.parse(section.requests[0]?.body ?? "")).toStrictEqual({
+      section: ".card",
     });
 
     const listed = await serve(200, JSON.stringify({ snapshots: [snapshot] }));
@@ -827,6 +840,7 @@ describe("VelltricClient", () => {
       kind: "scan",
       profile: "custom",
       viewports: ["mobile", "1440x900"],
+      section: ".card",
       state: "queued",
       stage: null,
       targetUrl: "https://a.example/app",
@@ -846,6 +860,7 @@ describe("VelltricClient", () => {
         url: "https://a.example/app?x=1",
         profile: "custom",
         viewports: ["1440x900", "mobile"],
+        section: ".card",
       }),
     ).toStrictEqual(job);
     expect(started.requests[0]).toMatchObject({
@@ -858,6 +873,7 @@ describe("VelltricClient", () => {
       url: "https://a.example/app?x=1",
       profile: "custom",
       viewports: ["1440x900", "mobile"],
+      section: ".card",
     });
 
     const got = await serve(200, JSON.stringify(job));

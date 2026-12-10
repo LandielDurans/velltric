@@ -12,6 +12,7 @@ import {
   type EvidenceKind,
   evidenceKinds,
   evidenceMediaTypes,
+  isSectionSelector,
   isSha256,
   ProjectId,
   parseBlueprint,
@@ -26,7 +27,7 @@ import {
 import { StoredSnapshotIntegrityError } from "./capture-storage-errors.js";
 
 const snapshotColumns =
-  "id, project_id, url, viewport_width, viewport_height, captured_at, complete, limitations";
+  "id, project_id, url, viewport_width, viewport_height, section, captured_at, complete, limitations";
 const evidenceColumns =
   "id, snapshot_id, project_id, kind, media_type, byte_size, sha256";
 const blueprintColumns =
@@ -42,7 +43,17 @@ const blueprintColumns =
 export class SqliteSnapshotStore implements SnapshotStore {
   readonly #database: Database.Database;
   readonly #insertSnapshot: Database.Statement<
-    [string, string, string, number, number, string, number, string]
+    [
+      string,
+      string,
+      string,
+      number,
+      number,
+      string | null,
+      string,
+      number,
+      string,
+    ]
   >;
   readonly #insertEvidence: Database.Statement<
     [string, string, string, string, string, number, string]
@@ -86,7 +97,7 @@ export class SqliteSnapshotStore implements SnapshotStore {
     );
     this.#countSnapshots = database.prepare("SELECT count(*) FROM snapshots");
     this.#insertSnapshot = database.prepare(
-      `INSERT INTO snapshots (${snapshotColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO snapshots (${snapshotColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     this.#insertEvidence = database.prepare(
       `INSERT INTO evidence (${evidenceColumns}) VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -118,7 +129,7 @@ export class SqliteSnapshotStore implements SnapshotStore {
         .map((column) => `b.${column}`)
         .join(
           ", ",
-        )} FROM blueprints b JOIN snapshots s ON s.id = b.snapshot_id WHERE b.project_id = ? ORDER BY s.captured_at DESC, s.id DESC LIMIT 1`,
+        )} FROM blueprints b JOIN snapshots s ON s.id = b.snapshot_id WHERE b.project_id = ? AND s.section IS NULL ORDER BY s.captured_at DESC, s.id DESC LIMIT 1`,
     );
     this.#findLatestBlueprintAt = database.prepare(
       `SELECT ${blueprintColumns
@@ -126,7 +137,7 @@ export class SqliteSnapshotStore implements SnapshotStore {
         .map((column) => `b.${column}`)
         .join(
           ", ",
-        )} FROM blueprints b JOIN snapshots s ON s.id = b.snapshot_id WHERE b.project_id = ? AND s.viewport_width = ? AND s.viewport_height = ? ORDER BY s.captured_at DESC, s.id DESC LIMIT 1`,
+        )} FROM blueprints b JOIN snapshots s ON s.id = b.snapshot_id WHERE b.project_id = ? AND s.section IS NULL AND s.viewport_width = ? AND s.viewport_height = ? ORDER BY s.captured_at DESC, s.id DESC LIMIT 1`,
     );
   }
 
@@ -171,6 +182,7 @@ export class SqliteSnapshotStore implements SnapshotStore {
           snapshot.url,
           snapshot.viewport.width,
           snapshot.viewport.height,
+          snapshot.section,
           snapshot.capturedAt,
           snapshot.complete ? 1 : 0,
           JSON.stringify(snapshot.limitations),
@@ -334,6 +346,7 @@ function snapshotFromRow(row: unknown): Snapshot {
   const capturedAt = text(row, "captured_at");
   const complete = integer(row, "complete", 0);
   const url = text(row, "url");
+  const section = field(row, "section");
   let limitations: unknown;
   try {
     limitations = JSON.parse(text(row, "limitations"));
@@ -347,6 +360,7 @@ function snapshotFromRow(row: unknown): Snapshot {
     complete > 1 ||
     url.length === 0 ||
     url.length > 2048 ||
+    (section !== null && !isSectionSelector(section)) ||
     !Array.isArray(limitations) ||
     !limitations.every(
       (item): item is CaptureLimitation =>
@@ -366,6 +380,7 @@ function snapshotFromRow(row: unknown): Snapshot {
       width: integer(row, "viewport_width", 1),
       height: integer(row, "viewport_height", 1),
     },
+    section,
     capturedAt,
     complete: complete === 1,
     limitations,

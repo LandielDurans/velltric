@@ -5,6 +5,7 @@ import type {
   ComponentStyles,
   Extent,
   BlueprintLayout,
+  BlueprintSection,
   BlueprintState,
   BlueprintStates,
   BlueprintTokens,
@@ -431,6 +432,14 @@ function statesLines(states: BlueprintStates): string[] {
   ];
 }
 
+/** The section a blueprint observes, under its target. */
+function sectionLines(section: BlueprintSection): string[] {
+  return [
+    `- Section: ${markdownCode(section.selector)}, the first of ${plural(section.matches, "matching element")}, ${boxText(section.box)}`,
+    "- Everything below is observed within the section, apart from the page's title, language, size, breakpoints and custom properties. Boxes are in page coordinates; the screenshot shows the section's box only.",
+  ];
+}
+
 /**
  * A blueprint as Markdown, for reading: a representation, never stored; the
  * JSON blueprint stays the source of truth. It opens with a notice that its
@@ -461,6 +470,9 @@ export function blueprintMarkdown(blueprint: Blueprint): string {
     `- Language: ${target.language === "" ? "none" : markdownCode(target.language)}`,
     `- Viewport: ${String(target.viewport.width)} × ${String(target.viewport.height)}, ${target.state} state`,
     `- Captured at: ${target.capturedAt}`,
+    ...(blueprint.schemaVersion === 7 && blueprint.target.section !== null
+      ? sectionLines(blueprint.target.section)
+      : []),
     "",
     "## Coverage",
     "",
@@ -526,7 +538,8 @@ export function blueprintMarkdown(blueprint: Blueprint): string {
     ...(blueprint.schemaVersion === 3 ||
     blueprint.schemaVersion === 4 ||
     blueprint.schemaVersion === 5 ||
-    blueprint.schemaVersion === 6
+    blueprint.schemaVersion === 6 ||
+    blueprint.schemaVersion === 7
       ? tokenLines(blueprint.tokens)
       : [
           "## Design tokens",
@@ -536,7 +549,8 @@ export function blueprintMarkdown(blueprint: Blueprint): string {
         ]),
     ...(blueprint.schemaVersion !== 4 &&
     blueprint.schemaVersion !== 5 &&
-    blueprint.schemaVersion !== 6
+    blueprint.schemaVersion !== 6 &&
+    blueprint.schemaVersion !== 7
       ? [
           "## Accessibility",
           "",
@@ -551,7 +565,9 @@ export function blueprintMarkdown(blueprint: Blueprint): string {
             "",
           ]
         : accessibilityLines(blueprint.accessibility)),
-    ...(blueprint.schemaVersion === 5 || blueprint.schemaVersion === 6
+    ...(blueprint.schemaVersion === 5 ||
+    blueprint.schemaVersion === 6 ||
+    blueprint.schemaVersion === 7
       ? componentLines(blueprint.components)
       : [
           "## Components",
@@ -559,7 +575,7 @@ export function blueprintMarkdown(blueprint: Blueprint): string {
           `Not recorded: a blueprint of schema version ${String(blueprint.schemaVersion)} has no components.`,
           "",
         ]),
-    ...(blueprint.schemaVersion !== 6
+    ...(blueprint.schemaVersion !== 6 && blueprint.schemaVersion !== 7
       ? [
           "## States",
           "",

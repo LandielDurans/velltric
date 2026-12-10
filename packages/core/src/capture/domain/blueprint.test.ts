@@ -343,10 +343,18 @@ describe("parseBlueprint", () => {
   });
 
   /** `valid` as an older schema version wrote it. */
-  const older = (schemaVersion: 1 | 2 | 3 | 4 | 5): Record<string, unknown> => {
-    const copy = changed(["states"], remove) as Record<string, unknown>;
+  const older = (
+    schemaVersion: 1 | 2 | 3 | 4 | 5 | 6,
+  ): Record<string, unknown> => {
+    const copy = changed(["target", "section"], remove) as Record<
+      string,
+      unknown
+    >;
     copy["schemaVersion"] = schemaVersion;
     copy["limitations"] = [];
+    if (schemaVersion <= 5) {
+      delete copy["states"];
+    }
     if (schemaVersion <= 4) {
       delete copy["components"];
     }
@@ -392,6 +400,85 @@ describe("parseBlueprint", () => {
     const version5 = older(5);
 
     expect(parseBlueprint(version5)).toBe(version5);
+  });
+
+  it("accepts a blueprint of schema version 6, which has no section, as it is", () => {
+    const version6 = older(6);
+
+    expect(parseBlueprint(version6)).toBe(version6);
+  });
+
+  /** `valid` as a blueprint of a section. */
+  const sectioned = (): Record<string, unknown> => {
+    const copy = changed(["target", "section"], {
+      selector: "main > .card",
+      matches: 2,
+      box: { x: 0, y: 900, width: 1280, height: 400 },
+    }) as { coverage: { notCovered: string[] } };
+    copy.coverage.notCovered.push("outside_section");
+    return copy;
+  };
+
+  it("accepts a blueprint of a section, which does not cover the rest of the page", () => {
+    const section = sectioned();
+
+    expect(parseBlueprint(section)).toBe(section);
+    expect(valid.target.section).toBeNull();
+    expect(valid.coverage.notCovered).not.toContain("outside_section");
+  });
+
+  it("takes a section only with outside_section, and outside_section only with a section", () => {
+    const withoutCoverage = sectioned() as {
+      coverage: { notCovered: string[] };
+    };
+    withoutCoverage.coverage.notCovered.pop();
+    const withoutSection = changed(
+      ["coverage", "notCovered"],
+      [...valid.coverage.notCovered, "outside_section"],
+    );
+
+    expect(rejection(withoutCoverage).code).toBe("invalid_blueprint");
+    expect(rejection(withoutSection).code).toBe("invalid_blueprint");
+  });
+
+  it("takes a section and outside_section only from schema version 7", () => {
+    const withSection = older(6) as { target: Record<string, unknown> };
+    withSection.target["section"] = null;
+    const withCoverage = older(6) as { coverage: { notCovered: string[] } };
+    withCoverage.coverage.notCovered.push("outside_section");
+
+    expect(rejection(withSection).code).toBe("invalid_blueprint");
+    expect(rejection(withCoverage).code).toBe("invalid_blueprint");
+  });
+
+  it.each([
+    ["an empty selector", "selector", ""],
+    ["a selector over 300 characters", "selector", "a".repeat(301)],
+    ["no match", "matches", 0],
+    ["a fractional match count", "matches", 1.5],
+    ["a negative width", "box", { x: 0, y: 0, width: -1, height: 1 }],
+    ["a box with a missing field", "box", { x: 0, y: 0, width: 1 }],
+  ])("rejects a section with %s", (_description, field, value) => {
+    const section = sectioned() as {
+      target: { section: Record<string, unknown> };
+    };
+    section.target.section[field] = value;
+
+    expect(rejection(section).code).toBe("invalid_blueprint");
+  });
+
+  it("rejects a section with an extra field, and accepts one of 300 characters", () => {
+    const extra = sectioned() as {
+      target: { section: Record<string, unknown> };
+    };
+    extra.target.section["text"] = "x";
+    const longest = sectioned() as {
+      target: { section: Record<string, unknown> };
+    };
+    longest.target.section["selector"] = "a".repeat(300);
+
+    expect(rejection(extra).code).toBe("invalid_blueprint");
+    expect(parseBlueprint(longest)).toBe(longest);
   });
 
   it("accepts a blueprint whose states were not captured", () => {
@@ -468,7 +555,7 @@ describe("parseBlueprint", () => {
   });
 
   it("holds a layout with every kind of entry, to check them one by one", () => {
-    expect(valid.schemaVersion).toBe(6);
+    expect(valid.schemaVersion).toBe(7);
     const { layout } = valid;
     expect(layout.regions.map((region) => region.element)).toStrictEqual([
       "header",
@@ -760,7 +847,8 @@ describe("parseBlueprint", () => {
   });
 
   it.each([
-    ["a newer schema version", ["schemaVersion"], 7],
+    ["a newer schema version", ["schemaVersion"], 8],
+    ["version 6 with a section", ["schemaVersion"], 6],
     ["version 1 with a layout and tokens", ["schemaVersion"], 1],
     ["version 2 with tokens", ["schemaVersion"], 2],
     ["version 3 with accessibility", ["schemaVersion"], 3],

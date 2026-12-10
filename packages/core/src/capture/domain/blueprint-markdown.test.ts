@@ -293,6 +293,57 @@ describe("blueprintMarkdown", () => {
   });
 });
 
+describe("blueprintMarkdown section", () => {
+  const section = {
+    selector: "main > .card",
+    matches: 3,
+    box: { x: 0, y: 900, width: 1280, height: 400 },
+  };
+  const sectioned = (selector: string, matches = 3) =>
+    blueprintMarkdown({
+      ...blueprint,
+      target: {
+        ...blueprint.target,
+        section: { ...section, selector, matches },
+      },
+    });
+
+  it("names the section, its matches and its box after the capture time, and what it observes", () => {
+    const markdown = sectioned("main > .card");
+    const lines = markdown.split("\n");
+    const at = lines.findIndex((line) => line.startsWith("- Captured at"));
+
+    expect(lines[at + 1]).toBe(
+      "- Section: ` main > .card `, the first of 3 matching elements, at (0, 900), 1280 × 400",
+    );
+    expect(lines[at + 2]).toBe(
+      "- Everything below is observed within the section, apart from the page's title, language, size, breakpoints and custom properties. Boxes are in page coordinates; the screenshot shows the section's box only.",
+    );
+    expect(lines[at + 3]).toBe("");
+    expect(sectioned("a", 1)).toContain("the first of 1 matching element, ");
+  });
+
+  it("names no section for the whole page", () => {
+    expect(blueprintMarkdown(blueprint)).not.toContain("- Section:");
+    expect(blueprintMarkdown(blueprint)).not.toContain("within the section");
+  });
+
+  it("lets no selector become a link, image, HTML, heading or list", () => {
+    const markdown = sectioned(`${hostile} a\`b`);
+    const line =
+      markdown.split("\n").find((item) => item.startsWith("- Section:")) ?? "";
+
+    expect(line).toContain("`` ");
+    const markup = outsideCode(line);
+    expect(markup).not.toMatch(/<[a-z/!]/i);
+    expect(markup).not.toMatch(/(^|[^\\])!?\[/);
+    expect(markup).not.toMatch(/www\\?\./i);
+    expect(markup).not.toMatch(/:\\?\/\\?\//);
+    expect(markdown).not.toMatch(/^#+ Fake/m);
+    expect(markdown).not.toMatch(/^\s*- fake/m);
+  });
+});
+
 describe("blueprintMarkdown layout", () => {
   const box = (x: number, y: number, width: number, height: number) => ({
     x,

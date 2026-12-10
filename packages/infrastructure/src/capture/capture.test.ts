@@ -4,9 +4,11 @@ import {
   createProject,
   grantScope,
   type HostResolver,
+  InvalidSectionError,
   namedViewports,
   readEvidence,
   revokeScopeGrant,
+  SectionNotFoundError,
   SessionManager,
   viewportLabel,
 } from "@velltric/core";
@@ -270,6 +272,46 @@ a:focus-visible { outline: 3px solid rgb(255, 0, 0) }
 <p><a class="out" href="/app/out">Out</a> <a class="in" href="/app/in">In</a></p>
 </body></html>`;
 
+/**
+ * A page with two cards, the first below the fold: inside it a heading, a
+ * link, three repeated items, a button with a hover style and a tip shown on
+ * hover; outside it a heading, links, repeated list items, a tip its hover
+ * shows, and a panel hidden below 500 pixels.
+ */
+const sectioned = `<!doctype html>
+<html lang="en"><head><title>Sections</title><style>
+body { margin: 0; font: 16px Arial, sans-serif; color: rgb(17, 17, 17) }
+header { height: 60px }
+header h1 { margin: 0; font-size: 20px }
+.spacer { height: 1200px }
+.card { box-sizing: border-box; width: 600px; height: 400px; margin: 0 0 20px 40px; padding: 10px; overflow: hidden }
+.item { height: 40px }
+.buy { border: 0; color: rgb(255, 255, 255); background: rgb(0, 100, 0) }
+.buy:hover { background: rgb(0, 150, 0) }
+.tip, .inside-tip { display: none }
+.card:hover + .tip { display: block }
+.card:hover .inside-tip { display: block }
+.out-item { height: 20px }
+.panel { width: 300px; height: 100px }
+@media (max-width: 500px) { .panel { display: none } }
+.dark { background: rgb(17, 17, 17); padding: 10px }
+.lit { color: rgb(255, 255, 255) }
+.away { position: absolute; left: -9999px; width: 100px; height: 20px }
+</style></head><body>
+<header><h1>Outside title</h1><a href="/app/home">Home</a></header>
+<div class="spacer"></div>
+<section class="card"><h2>Inside heading</h2><a href="/app/inside">Inside link</a>
+<article class="item"><h3>One</h3><p>a</p></article><article class="item"><h3>Two</h3><p>b</p></article><article class="item"><h3>Three</h3><p>c</p></article>
+<button class="buy">Buy</button><p class="inside-tip">Inside tip</p></section>
+<p class="tip">Outside tip</p>
+<section class="card"><h2>Second card</h2></section>
+<ul><li class="out-item"><a href="/app/x">x</a><span>1</span></li><li class="out-item"><a href="/app/y">y</a><span>2</span></li><li class="out-item"><a href="/app/z">z</a><span>3</span></li></ul>
+<div class="panel"><h2>Panel</h2></div>
+<button class="buy">Outside buy</button>
+<div class="dark"><p class="lit">Light on dark</p></div>
+<a class="away" href="/app/skip">Skip</a>
+</body></html>`;
+
 /** Paths the site was asked for, query strings left out. */
 const served: string[] = [];
 
@@ -331,7 +373,9 @@ async function site(): Promise<string> {
                             ? repeated
                             : path === "/app/states"
                               ? stateful
-                              : secrets,
+                              : path === "/app/sections"
+                                ? sectioned
+                                : secrets,
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -636,7 +680,7 @@ describe("layout of real captures", () => {
     const [mobile, desktop] = scanned.map((viewport) => {
       const blueprint =
         "capture" in viewport ? viewport.capture?.blueprint : undefined;
-      return blueprint?.schemaVersion === 6 ? blueprint.layout : undefined;
+      return blueprint?.schemaVersion === 7 ? blueprint.layout : undefined;
     });
     // Boxes that depend on no font: text widths differ between systems.
     const boxes = (layout: typeof mobile) =>
@@ -831,7 +875,7 @@ describe("tokens of real captures", () => {
 
     const { blueprint } = await manager.capture(session.id);
     const tokens =
-      blueprint?.schemaVersion === 6 ? blueprint.tokens : undefined;
+      blueprint?.schemaVersion === 7 ? blueprint.tokens : undefined;
 
     expect(tokens).toStrictEqual({
       colors: {
@@ -912,7 +956,7 @@ describe("tokens of real captures", () => {
 
     // The inline sheet comes after the linked one, whenever that loaded.
     expect(
-      blueprint?.schemaVersion === 6
+      blueprint?.schemaVersion === 7
         ? blueprint.tokens.customProperties
         : undefined,
     ).toStrictEqual([
@@ -938,7 +982,7 @@ describe("accessibility of real captures", () => {
 
     const { blueprint } = await manager.capture(session.id);
     const accessibility =
-      blueprint?.schemaVersion === 6 ? blueprint.accessibility : undefined;
+      blueprint?.schemaVersion === 7 ? blueprint.accessibility : undefined;
 
     expect(blueprint?.limitations).toStrictEqual([]);
     expect(accessibility?.roles).toStrictEqual({
@@ -1044,7 +1088,7 @@ describe("accessibility of real captures", () => {
     const { blueprint } = await manager.capture(session.id);
 
     expect(
-      blueprint?.schemaVersion === 6 && blueprint.accessibility?.contrast,
+      blueprint?.schemaVersion === 7 && blueprint.accessibility?.contrast,
     ).toStrictEqual({
       checked: 1,
       unknown: 1,
@@ -1059,10 +1103,10 @@ describe("accessibility of real captures", () => {
 
     const { blueprint } = await manager.capture(session.id);
 
-    expect(blueprint?.schemaVersion === 6 && blueprint.accessibility).toBe(
+    expect(blueprint?.schemaVersion === 7 && blueprint.accessibility).toBe(
       null,
     );
-    expect(blueprint?.schemaVersion === 6 && blueprint.states).toBe(null);
+    expect(blueprint?.schemaVersion === 7 && blueprint.states).toBe(null);
     expect(blueprint?.limitations).toStrictEqual([
       "accessibility_not_captured",
       "states_not_captured",
@@ -1089,7 +1133,7 @@ describe("components of real captures", () => {
     // paths are not part of the card, but count among its elements: the
     // columns hold 25 elements in all, the cards and the plans 21 each.
     expect(
-      blueprint?.schemaVersion === 6 ? blueprint.components : undefined,
+      blueprint?.schemaVersion === 7 ? blueprint.components : undefined,
     ).toStrictEqual({
       found: 3,
       items: [
@@ -1179,7 +1223,7 @@ describe("components of real captures", () => {
     });
     // Headings keep their text in the structure, never in components.
     const text = JSON.stringify(
-      blueprint?.schemaVersion === 6 ? blueprint.components : undefined,
+      blueprint?.schemaVersion === 7 ? blueprint.components : undefined,
     );
     for (const left of ["Basic", "Product", "/app/a", "Menu", "New"]) {
       expect(text).not.toContain(left);
@@ -1200,7 +1244,7 @@ describe("states of real captures", () => {
 
     expect(blueprint?.limitations).toStrictEqual([]);
     const states =
-      blueprint?.schemaVersion === 6 ? blueprint.states : undefined;
+      blueprint?.schemaVersion === 7 ? blueprint.states : undefined;
     const summary = (state: "hover" | "focus") => ({
       changed: states?.[state].changed,
       groups: states?.[state].groups.map(({ boxes, ...group }) => ({
@@ -1301,13 +1345,146 @@ describe("states of real captures", () => {
     const again = await manager.capture(session.id);
     expect(again.blueprint?.style).toStrictEqual(blueprint?.style);
     expect(
-      again.blueprint?.schemaVersion === 6 ? again.blueprint.states : null,
+      again.blueprint?.schemaVersion === 7 ? again.blueprint.states : null,
     ).toStrictEqual(states);
     // A hover background is requested: inside the scope it is served,
     // outside it is blocked.
     expect(served).toContain("/app/hover.png");
     expect(served).not.toContain("/out/hover.png");
   }, 60_000);
+});
+
+describe("sections of real captures", () => {
+  it("observes only the first element a selector matches, below the fold, with a screenshot of its box", async () => {
+    const { manager, session, origin, read, bytesOf, database, project } =
+      await setup();
+    await manager.navigate(session.id, `${origin}/app/sections`);
+    const page = await manager.capture(session.id);
+
+    const { snapshot, evidence, blueprint } = await manager.capture(
+      session.id,
+      ".card",
+    );
+
+    expect(snapshot.section).toBe(".card");
+    expect(blueprint?.schemaVersion).toBe(7);
+    if (blueprint?.schemaVersion !== 7) {
+      throw new Error("Expected a blueprint of schema version 7.");
+    }
+    expect(blueprint.target).toMatchObject({
+      title: "Sections",
+      language: "en",
+      viewport: { width: 1280, height: 800 },
+      section: {
+        selector: ".card",
+        matches: 2,
+        box: { x: 40, y: 1260, width: 600, height: 400 },
+      },
+    });
+    expect(blueprint.coverage.notCovered).toContain("outside_section");
+    expect(blueprint.structure.headings).toStrictEqual([
+      { level: 2, text: "Inside heading" },
+      { level: 3, text: "One" },
+      { level: 3, text: "Two" },
+      { level: 3, text: "Three" },
+    ]);
+    expect(blueprint.structure.links).toMatchObject({
+      total: 1,
+      sameOriginPaths: ["/app/inside"],
+    });
+    expect(
+      blueprint.components.items.map((item) => [item.outline, item.instances]),
+    ).toStrictEqual([["article > (h3, p)", 3]]);
+    // The link and the button inside; the tip outside is left out.
+    expect(blueprint.states?.targets).toBe(2);
+    expect(blueprint.states?.hover.revealed.elements).toBe(1);
+    expect(
+      blueprint.states?.hover.groups.map((group) => group.element),
+    ).toContain("button");
+    expect(blueprint.accessibility?.headings.levels).toStrictEqual([
+      0, 1, 3, 0, 0, 0,
+    ]);
+
+    const dom = evidence.find((item) => item.kind === "dom");
+    const html = dom === undefined ? "" : await read(dom.id);
+    expect(html).toContain("Inside heading");
+    expect(html).not.toContain("Outside title");
+    expect(html).not.toContain("Second card");
+    const shot = evidence.find((item) => item.kind === "screenshot");
+    expect(
+      shot === undefined ? undefined : pngSize(await bytesOf(shot.id)),
+    ).toStrictEqual({ width: 600, height: 400 });
+
+    // The newest blueprint is the page's; the section's is read by snapshot.
+    expect(database.snapshots.findLatestBlueprint(project.id)?.id).toBe(
+      page.blueprint?.id,
+    );
+    expect(database.snapshots.findBlueprintOfSnapshot(snapshot.id)?.id).toBe(
+      blueprint.id,
+    );
+  }, 60_000);
+
+  it.each([
+    ["a selector the browser refuses", "main >>", InvalidSectionError],
+    ["a selector matching nothing", ".missing", SectionNotFoundError],
+    ["an element not rendered", ".tip", SectionNotFoundError],
+    ["an element drawn outside the page", ".away", SectionNotFoundError],
+  ])(
+    "stores nothing for %s",
+    async (_description, selector, failure) => {
+      const { manager, session, origin, database, project } = await setup();
+      await manager.navigate(session.id, `${origin}/app/sections`);
+
+      await expect(
+        manager.capture(session.id, selector),
+      ).rejects.toBeInstanceOf(failure);
+      expect(database.snapshots.listSnapshots(project.id, 10)).toStrictEqual(
+        [],
+      );
+    },
+    60_000,
+  );
+
+  it("reads a section's contrast against the background it is drawn on", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/sections`);
+
+    const { blueprint } = await manager.capture(session.id, ".lit");
+
+    // White text on the dark background of an element around the section.
+    expect(
+      blueprint?.schemaVersion === 7
+        ? blueprint.accessibility?.contrast
+        : undefined,
+    ).toMatchObject({ checked: 1, unknown: 0, below: { normal: 0 } });
+  }, 60_000);
+
+  it("fails only the viewports where the section is not rendered", async () => {
+    const { manager, session, origin } = await setup();
+
+    const scanned = await manager.scan(
+      session.id,
+      `${origin}/app/sections`,
+      [namedViewports.mobile, namedViewports.tablet, namedViewports.desktop],
+      { beforeViewport: () => true, afterNavigation: () => true },
+      ".panel",
+    );
+
+    expect(
+      scanned.map((viewport) =>
+        "error" in viewport
+          ? viewport.error instanceof SectionNotFoundError
+          : viewport.capture?.blueprint?.schemaVersion === 7
+            ? [
+                viewport.capture.snapshot.section,
+                viewport.capture.blueprint.target.section?.matches,
+                viewport.capture.blueprint.target.section?.box.width,
+                viewport.capture.blueprint.target.section?.box.height,
+              ]
+            : undefined,
+      ),
+    ).toStrictEqual([true, [".panel", 1, 300, 100], [".panel", 1, 300, 100]]);
+  }, 90_000);
 });
 
 describe("scans at responsive viewports, with hostile pages", () => {

@@ -43,6 +43,11 @@ export interface ComponentSource {
   readonly nodes: readonly AccessibleNode[] | undefined;
   /** A computed value or name from the page, sanitized and bounded. */
   readonly clean: (raw: string) => string;
+  /**
+   * Whether the elements without a parent among them are SVG content, as a
+   * section within an `svg` element is.
+   */
+  readonly withinSvg?: boolean;
 }
 
 /** The shape of an element: its name and its children's shapes. */
@@ -200,8 +205,9 @@ export function deriveComponents(source: ComponentSource): {
       children[parent]?.push(index);
     }
     inSvg.push(
-      parent >= 0 &&
-        (inSvg[parent] === true || elements[parent]?.name === "svg"),
+      parent >= 0
+        ? inSvg[parent] === true || elements[parent]?.name === "svg"
+        : source.withinSvg === true,
     );
   });
 

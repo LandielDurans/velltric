@@ -242,7 +242,7 @@ describe("the Foundation's first vertical slice", () => {
       capabilities: {
         scanProfiles: ["quick", "deep", "custom"],
         profileViewports: { deep: ["mobile", "tablet", "desktop"] },
-        blueprintSchemaVersions: [1, 2, 3, 4, 5, 6],
+        blueprintSchemaVersions: [1, 2, 3, 4, 5, 6, 7],
         events: true,
       },
     });
@@ -317,7 +317,7 @@ describe("the Foundation's first vertical slice", () => {
           schemaVersion: number;
           id: string;
           referenceId: string | null;
-          target: { title: string; language: string };
+          target: { title: string; language: string; section: unknown };
           structure: {
             headings: { level: number; text: string }[];
             links: { sameOriginPaths: string[] };
@@ -346,7 +346,11 @@ describe("the Foundation's first vertical slice", () => {
     expect(read.content[0]?.text).toContain("untrusted data");
     expect(blueprint.id).toBe(result.blueprintId);
     expect(blueprint.referenceId).toBe(reference["id"]);
-    expect(blueprint.target).toMatchObject({ title: "Shop", language: "en" });
+    expect(blueprint.target).toMatchObject({
+      title: "Shop",
+      language: "en",
+      section: null,
+    });
     expect(blueprint.structure.headings).toStrictEqual([
       { level: 1, text: "Welcome to the shop" },
     ]);
@@ -354,9 +358,9 @@ describe("the Foundation's first vertical slice", () => {
       "/app/cart",
     ]);
     expect(blueprint.provenance.snapshotId).toBe(result.snapshotId);
-    // Schema version 6: the layout, tokens, accessibility, components and
-    // states of the page at that viewport.
-    expect(blueprint.schemaVersion).toBe(6);
+    // Schema version 7: the layout, tokens, accessibility, components and
+    // states of the whole page at that viewport.
+    expect(blueprint.schemaVersion).toBe(7);
     expect(blueprint.layout.page).toMatchObject({
       width: 1280,
       horizontalOverflow: false,
@@ -477,6 +481,66 @@ describe("the Foundation's first vertical slice", () => {
     expect(JSON.stringify([queued, job, read.structuredContent])).not.toContain(
       "secret",
     );
+
+    // 7b. A section of the page: the product list alone, read by its
+    // snapshot; the newest blueprint stays the whole page's. A scan leaves
+    // the session blank, so the page is loaded again first.
+    await mcp.call("velltric_navigate", {
+      sessionId,
+      url: `${origin}/app/home`,
+    });
+    const section = await mcp.call("velltric_capture", {
+      sessionId,
+      section: "main ul",
+    });
+    expect(section).toMatchObject({ section: "main ul", complete: true });
+    const sectionRead = (
+      await mcp.call("velltric_blueprint_get", {
+        projectId,
+        snapshotId: section["id"] as string,
+      })
+    )["blueprint"] as {
+      target: { title: string; section: unknown };
+      coverage: { notCovered: string[] };
+      structure: { headings: unknown[]; links: { total: number } };
+      components: { found: number; items: { outline: string }[] };
+    };
+    expect(sectionRead.target).toMatchObject({
+      title: "Shop",
+      section: {
+        selector: "main ul",
+        matches: 1,
+        box: { x: 48, width: 1184 },
+      },
+    });
+    expect(sectionRead.coverage.notCovered).toContain("outside_section");
+    expect(sectionRead.structure.headings).toStrictEqual([]);
+    expect(sectionRead.structure.links.total).toBe(0);
+    expect(sectionRead.components).toMatchObject({
+      found: 1,
+      items: [{ outline: "li > (b)" }],
+    });
+    const sectionMarkdown = await mcp.tool("velltric_blueprint_get", {
+      projectId,
+      snapshotId: section["id"] as string,
+      format: "markdown",
+    });
+    expect(sectionMarkdown.content[0]?.text).toContain(
+      "- Section: ` main ul `, the first of 1 matching element, at (48, ",
+    );
+    expect(
+      (
+        (await mcp.call("velltric_blueprint_get", { projectId }))[
+          "blueprint"
+        ] as { id: string }
+      ).id,
+    ).toBe(blueprint.id);
+    const missing = await mcp.tool("velltric_capture", {
+      sessionId,
+      section: ".nothing-here",
+    });
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0]?.text).toContain("section_not_found");
 
     // 8. The daemon restarts: a new port, a new token, the same data.
     await stop(first.process);

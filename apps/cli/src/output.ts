@@ -151,10 +151,16 @@ export function snapshotLine(snapshot: SnapshotBody): string {
   return `${snapshot.id}  ${snapshot.capturedAt}  ${snapshot.url}  ${snapshot.complete ? "complete" : "partial"}`;
 }
 
-/** A snapshot with one line per evidence record and its limitations. */
+/**
+ * A snapshot with its section, if one was the target, one line per evidence
+ * record and its limitations.
+ */
 export function snapshotLines(snapshot: SnapshotBody): string[] {
   return [
     snapshotLine(snapshot),
+    ...(snapshot.section === null
+      ? []
+      : [`  section: ${terminalText(snapshot.section)}`]),
     ...snapshot.evidence.map(
       (item) => `  ${item.id}  ${item.kind}  ${String(item.byteSize)} bytes`,
     ),
@@ -175,6 +181,9 @@ export function jobLines(job: JobBody): string[] {
   const lines = [
     jobLine(job),
     `  ${job.profile} profile: ${job.viewports.join(", ")}`,
+    ...(job.section === null
+      ? []
+      : [`  section: ${terminalText(job.section)}`]),
   ];
   // One block for each viewport that was captured.
   for (const capture of job.result?.captures ?? []) {

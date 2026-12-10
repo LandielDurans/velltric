@@ -5,19 +5,29 @@ import {
   blueprintLimits,
   computedStyleProperties,
   desktopViewport,
+  type DomNode,
+  InvalidSectionError,
+  SectionNotFoundError,
 } from "@velltric/core";
 
 import {
   accessibilityMargin,
   accessibilityTimeout,
   accessibleNodesOf,
+  ancestorsOf,
+  clipOf,
   collectPage,
   type DomSnapshot,
   documentSheets,
   domTreeOf,
   elementCountOf,
+  onPage,
+  resolveSection,
+  sectionContext,
+  sectionIn,
   type StyleSheetHeader,
   styledElementsOf,
+  subtreeOf,
 } from "./cdp-capture.js";
 import { statesTimeout } from "./cdp-states.js";
 
@@ -116,9 +126,43 @@ describe("domTreeOf", () => {
     });
   });
 
+  it("returns the element at a section's index as built in the document", () => {
+    const { document, section } = domTreeOf(snapshot, 4);
+    const childrenOf = (node: DomNode | undefined): readonly DomNode[] =>
+      node !== undefined && "children" in node ? node.children : [];
+    const body = childrenOf(childrenOf(document)[1])[0];
+
+    expect(section).toMatchObject({ kind: "element", name: "P" });
+    // The same node, not a copy: the evidence is cut from the document.
+    expect(section).toBe(childrenOf(body)[0]);
+    expect(domTreeOf(snapshot).section).toBeUndefined();
+  });
+
+  it.each([
+    ["a text node", 5],
+    ["an element of a shadow tree", 6],
+    ["the doctype", 1],
+    ["an index past the end", 99],
+  ])("returns no section at %s", (_description, index) => {
+    expect(domTreeOf(snapshot, index).section).toBeUndefined();
+  });
+
+  it("lists a node and everything under it, shadow trees included", () => {
+    const sorted = (indices: Set<number>) =>
+      [...indices].toSorted((a, b) => a - b);
+
+    expect(sorted(subtreeOf(snapshot, 3))).toStrictEqual([
+      3, 4, 5, 6, 7, 8, 9, 10,
+    ]);
+    expect(sorted(subtreeOf(snapshot, 4))).toStrictEqual([4, 5]);
+    expect(sorted(subtreeOf(snapshot, 6))).toStrictEqual([6, 7]);
+    expect(sorted(subtreeOf(snapshot, 10))).toStrictEqual([10]);
+  });
+
   it("returns an empty document when there is none", () => {
-    expect(domTreeOf({ strings: [], documents: [] })).toStrictEqual({
+    expect(domTreeOf({ strings: [], documents: [] }, 0)).toStrictEqual({
       document: { kind: "document", children: [] },
+      section: undefined,
       shadowRootsSkipped: false,
       lightElements: new Map(),
       elementIndices: new Set(),
@@ -916,5 +960,428 @@ describe("collectPage accessibility", () => {
     expect(
       (await collectPage(within.session, "https://app.example/")).accessibility,
     ).toStrictEqual([]);
+  });
+});
+
+describe("sections", () => {
+  // 0 document, 1 HTML, 2 BODY, 3 H1, 4 SECTION, 5 H2, 6 #text, 7 BUTTON.
+  const page: DomSnapshot = {
+    strings: [
+      "#document",
+      "HTML",
+      "BODY",
+      "H1",
+      "SECTION",
+      "H2",
+      "#text",
+      "BUTTON",
+      "inside",
+    ],
+    documents: [
+      {
+        nodes: {
+          parentIndex: [-1, 0, 1, 2, 2, 4, 5, 4],
+          nodeType: [9, 1, 1, 1, 1, 1, 3, 1],
+          nodeName: [0, 1, 2, 3, 4, 5, 6, 7],
+          nodeValue: [-1, -1, -1, -1, -1, -1, 8, -1],
+          backendNodeId: [1, 2, 3, 4, 5, 6, 7, 8],
+        },
+        layout: {
+          nodeIndex: [1, 2, 3, 4, 5, 6, 7],
+          bounds: [
+            [0, 0, 1280, 2000],
+            [0, 0, 1280, 2000],
+            [0, 0, 1280, 100],
+            [10.5, 1200.25, 600, 300.5],
+            [10.5, 1200.25, 600, 40],
+            [10.5, 1200.25, 60, 20],
+            [10.5, 1250, 80, 30],
+          ],
+          styles: [[], [], [], [], [], [], []],
+        },
+        contentWidth: 1280,
+        contentHeight: 2000,
+      },
+    ],
+  };
+
+  it("lists a node's ancestors, up to the document", () => {
+    expect([...ancestorsOf(page, 6)]).toStrictEqual([5, 4, 2, 1, 0]);
+    expect([...ancestorsOf(page, 0)]).toStrictEqual([]);
+  });
+
+  it("lists the rendered elements a section is within as its context", () => {
+    expect(
+      sectionContext(page, 4, new Set([1, 2, 3, 4, 5, 7]))?.map(
+        ({ name, parent }) => [name, parent],
+      ),
+    ).toStrictEqual([
+      ["HTML", -1],
+      ["BODY", 0],
+    ]);
+    // Those not kept, such as shadow content, are left out.
+    expect(
+      sectionContext(page, 4, new Set([2, 4]))?.map(({ name }) => name),
+    ).toStrictEqual(["BODY"]);
+  });
+
+  it("knows no context of a section within more elements than are listed", () => {
+    const depth = blueprintLimits.styledElements + 1;
+    const chain = Array.from({ length: depth + 1 }, (_, index) => index);
+    const deep: DomSnapshot = {
+      strings: ["DIV"],
+      documents: [
+        {
+          nodes: {
+            parentIndex: chain.map((index) => index - 1),
+            nodeType: chain.map(() => 1),
+            nodeName: chain.map(() => 0),
+          },
+          layout: {
+            nodeIndex: chain,
+            styles: chain.map(() => []),
+            bounds: chain.map(() => [0, 0, 10, 10]),
+          },
+        },
+      ],
+    };
+
+    expect(sectionContext(deep, depth, new Set(chain))).toBeUndefined();
+    expect(sectionContext(deep, depth - 1, new Set(chain))).toHaveLength(
+      depth - 1,
+    );
+  });
+
+  it("stops at a parent that does not come before its child", () => {
+    const looped: DomSnapshot = {
+      strings: [],
+      documents: [{ nodes: { parentIndex: [-1, 0, 3, 1] } }],
+    };
+
+    expect([...ancestorsOf(looped, 3)]).toStrictEqual([1, 0]);
+    expect([...ancestorsOf(looped, 2)]).toStrictEqual([]);
+  });
+
+  it.each([
+    ["inside the page", { x: 10, y: 10, width: 20, height: 20 }, true],
+    ["across its left edge", { x: -10, y: 10, width: 20, height: 20 }, true],
+    ["across its bottom edge", { x: 0, y: 990, width: 20, height: 20 }, true],
+    ["left of it", { x: -20, y: 10, width: 20, height: 20 }, false],
+    ["above it", { x: 10, y: -20, width: 20, height: 20 }, false],
+    ["right of it", { x: 500, y: 10, width: 20, height: 20 }, false],
+    ["below it", { x: 10, y: 1000, width: 20, height: 20 }, false],
+  ])("tells a box %s apart", (_description, box, shown) => {
+    expect(onPage(box, { width: 500, height: 1000 })).toBe(shown);
+  });
+
+  it("finds a section's element and its first box by backend node", () => {
+    expect(sectionIn(page, 5)).toStrictEqual({
+      index: 4,
+      box: { x: 10.5, y: 1200.25, width: 600, height: 300.5 },
+    });
+  });
+
+  it.each([
+    ["a node the snapshot does not hold", 99],
+    ["a node that is not an element", 7],
+  ])("finds no section for %s", (_description, backendNodeId) => {
+    expect(sectionIn(page, backendNodeId)).toBeUndefined();
+  });
+
+  it.each([
+    ["no box", { nodeIndex: [1], bounds: [[0, 0, 1, 1]] }],
+    ["an empty width", { nodeIndex: [4], bounds: [[0, 0, 0, 10]] }],
+    ["an empty height", { nodeIndex: [4], bounds: [[0, 0, 10, 0]] }],
+  ])("finds no section rendered with %s", (_description, layout) => {
+    const [main] = page.documents;
+    const without: DomSnapshot = {
+      ...page,
+      documents: [{ ...main, nodes: main?.nodes ?? {}, layout }],
+    };
+
+    expect(sectionIn(without, 5)).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "a box in whole pixels",
+      { x: 2, y: 3, width: 10, height: 20 },
+      { x: 2, y: 3, width: 10, height: 20 },
+    ],
+    [
+      "a box in fractions of pixels, widened to whole ones",
+      { x: 2.5, y: 3.5, width: 10, height: 10 },
+      { x: 2, y: 3, width: 11, height: 11 },
+    ],
+    [
+      "a box partly left of and above the page",
+      { x: -5.5, y: -1, width: 20, height: 11 },
+      { x: 0, y: 0, width: 15, height: 10 },
+    ],
+    [
+      "a box entirely above the page",
+      { x: 0, y: -50, width: 20, height: 10 },
+      { x: 0, y: 0, width: 20, height: 1 },
+    ],
+    [
+      "a sliver",
+      { x: 4, y: 10.2, width: 0.1, height: 0.1 },
+      { x: 4, y: 10, width: 1, height: 1 },
+    ],
+  ])("clips the screenshot to %s", (_description, box, clip) => {
+    expect(clipOf(box)).toStrictEqual(clip);
+  });
+
+  /** A session resolving selectors as the DOM domain would. */
+  function dom(query: () => Promise<unknown>): {
+    session: CDPSession;
+    calls: string[];
+  } {
+    const calls: string[] = [];
+    const answers: Record<string, (params: unknown) => Promise<unknown>> = {
+      "DOM.getDocument": () => Promise.resolve({ root: { nodeId: 1 } }),
+      "DOM.querySelectorAll": query,
+      "DOM.describeNode": (params) =>
+        Promise.resolve({
+          node: {
+            backendNodeId: (params as { nodeId: number }).nodeId === 11 ? 5 : 0,
+          },
+        }),
+    };
+    const fake = {
+      send: (method: string, params: unknown) => {
+        calls.push(
+          method === "DOM.querySelectorAll"
+            ? `${method} ${(params as { selector: string }).selector}`
+            : method,
+        );
+        return answers[method]?.(params) ?? Promise.resolve({});
+      },
+    };
+    return { session: fake as unknown as CDPSession, calls };
+  }
+
+  it("resolves a selector to its first match in document order, and counts them", async () => {
+    const { session, calls } = dom(() =>
+      Promise.resolve({ nodeIds: [11, 12, 13] }),
+    );
+
+    expect(await resolveSection(session, "main .card")).toStrictEqual({
+      backendNodeId: 5,
+      matches: 3,
+    });
+    expect(calls).toStrictEqual([
+      "DOM.enable",
+      "DOM.getDocument",
+      "DOM.querySelectorAll main .card",
+      "DOM.describeNode",
+      "DOM.disable",
+    ]);
+  });
+
+  it("refuses a selector the browser refuses, and disables the domain", async () => {
+    const { session, calls } = dom(() =>
+      Promise.reject(new Error("DOM Error while querying")),
+    );
+
+    await expect(resolveSection(session, "main >")).rejects.toBeInstanceOf(
+      InvalidSectionError,
+    );
+    expect(calls.at(-1)).toBe("DOM.disable");
+  });
+
+  it("passes on any other failure of the query, and disables the domain", async () => {
+    const gone = new Error("Could not find node with given id");
+    const { session, calls } = dom(() => Promise.reject(gone));
+
+    await expect(resolveSection(session, "main .card")).rejects.toBe(gone);
+    expect(calls.at(-1)).toBe("DOM.disable");
+  });
+
+  it.each([
+    ["no match", []],
+    ["no node", [0]],
+  ])("reports a selector with %s as not found", async (_description, ids) => {
+    const { session, calls } = dom(() => Promise.resolve({ nodeIds: ids }));
+
+    await expect(resolveSection(session, ".gone")).rejects.toBeInstanceOf(
+      SectionNotFoundError,
+    );
+    expect(calls).not.toContain("DOM.describeNode");
+    expect(calls.at(-1)).toBe("DOM.disable");
+  });
+
+  /** A session capturing `captured`, recording the screenshot's clip. */
+  function capturing(
+    nodeIds: number[],
+    captured: DomSnapshot = page,
+  ): {
+    session: CDPSession;
+    clips: unknown[];
+  } {
+    const clips: unknown[] = [];
+    const { session: resolver } = dom(() => Promise.resolve({ nodeIds }));
+    const answers: Record<string, (params: unknown) => Promise<unknown>> = {
+      "Page.getFrameTree": () =>
+        Promise.resolve({ frameTree: { frame: { id: "main" } } }),
+      "DOMSnapshot.captureSnapshot": () => Promise.resolve(captured),
+      "Page.getLayoutMetrics": () =>
+        Promise.resolve({ cssContentSize: { width: 1280, height: 2000 } }),
+      "Page.captureScreenshot": (params) => {
+        clips.push((params as { clip: unknown }).clip);
+        return Promise.resolve({ data: "iVBORw==" });
+      },
+      "Accessibility.getFullAXTree": () =>
+        Promise.resolve({
+          nodes: [
+            { role: { value: "heading" }, backendDOMNodeId: 4 },
+            { role: { value: "heading" }, backendDOMNodeId: 6 },
+            { role: { value: "button" }, backendDOMNodeId: 8 },
+          ],
+        }),
+    };
+    const fake = {
+      send: (method: string, params: unknown) =>
+        method.startsWith("DOM.") && method !== "DOM.enable"
+          ? resolver.send(method as "DOM.getDocument", params as never)
+          : (answers[method]?.(params) ?? Promise.resolve({})),
+      on: () => fake,
+      off: () => fake,
+    };
+    return { session: fake as unknown as CDPSession, clips };
+  }
+
+  it("observes only the section's subtree, and clips the screenshot to its box", async () => {
+    const { session, clips } = capturing([11, 12]);
+
+    const capture = await collectPage(
+      session,
+      "https://app.example/",
+      desktopViewport,
+      30_000,
+      "main section",
+    );
+
+    expect(capture.section).toMatchObject({
+      element: { kind: "element", name: "SECTION" },
+      matches: 2,
+      box: { x: 10.5, y: 1200.25, width: 600, height: 300.5 },
+    });
+    // The page stays whole; the section is a node within it.
+    expect(JSON.stringify(capture.document)).toContain('"H1"');
+    expect(capture.styles.map((style) => style.name)).toStrictEqual([
+      "SECTION",
+      "H2",
+      "BUTTON",
+    ]);
+    expect(capture.accessibility?.map((node) => node.element)).toStrictEqual([
+      "H2",
+      "BUTTON",
+    ]);
+    // What the section is within, for its context only.
+    expect(
+      capture.section?.ancestors?.map(({ name, parent }) => [name, parent]),
+    ).toStrictEqual([
+      ["HTML", -1],
+      ["BODY", 0],
+    ]);
+    expect(clips).toStrictEqual([
+      { x: 10, y: 1200, width: 601, height: 301, scale: 1 },
+    ]);
+  });
+
+  it.each([
+    ["within the section", 7, true],
+    ["outside it", 3, false],
+  ])("reports a shadow root %s only", async (_description, root, reported) => {
+    const shadowed: DomSnapshot = {
+      ...page,
+      documents: page.documents.map((document) => ({
+        ...document,
+        nodes: { ...document.nodes, shadowRootType: { index: [root] } },
+      })),
+    };
+    const { session } = capturing([11], shadowed);
+
+    const capture = await collectPage(
+      session,
+      "https://app.example/",
+      desktopViewport,
+      30_000,
+      "main section",
+    );
+
+    expect(capture.limitations.includes("shadow_roots_not_captured")).toBe(
+      reported,
+    );
+  });
+
+  it("reports a section drawn wholly outside the page as not found", async () => {
+    // The section's box, the fourth listed, far left of the page.
+    const outside: DomSnapshot = {
+      ...page,
+      documents: page.documents.map((document) => ({
+        ...document,
+        layout: {
+          nodeIndex: [1, 2, 3, 4, 5, 6, 7],
+          bounds: [
+            [0, 0, 1280, 2000],
+            [0, 0, 1280, 2000],
+            [0, 0, 1280, 100],
+            [-9999, 1200, 600, 300],
+            [10.5, 1200.25, 600, 40],
+            [10.5, 1200.25, 60, 20],
+            [10.5, 1250, 80, 30],
+          ],
+          styles: [[], [], [], [], [], [], []],
+        },
+      })),
+    };
+    const { session, clips } = capturing([11], outside);
+
+    await expect(
+      collectPage(
+        session,
+        "https://app.example/",
+        desktopViewport,
+        30_000,
+        "main section",
+      ),
+    ).rejects.toBeInstanceOf(SectionNotFoundError);
+    expect(clips).toStrictEqual([]);
+  });
+
+  it("observes the whole page without a section", async () => {
+    const { session, clips } = capturing([11]);
+
+    const capture = await collectPage(session, "https://app.example/");
+
+    expect(capture.section).toBeUndefined();
+    expect(capture.styles.map((style) => style.name)).toStrictEqual([
+      "HTML",
+      "BODY",
+      "H1",
+      "SECTION",
+      "H2",
+      "BUTTON",
+    ]);
+    expect(clips).toStrictEqual([
+      { x: 0, y: 0, width: 1280, height: 2000, scale: 1 },
+    ]);
+  });
+
+  it("reports a section the snapshot does not hold as not found", async () => {
+    const { session, clips } = capturing([12]);
+
+    await expect(
+      collectPage(
+        session,
+        "https://app.example/",
+        desktopViewport,
+        30_000,
+        ".gone",
+      ),
+    ).rejects.toBeInstanceOf(SectionNotFoundError);
+    expect(clips).toStrictEqual([]);
   });
 });

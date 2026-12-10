@@ -26,6 +26,7 @@ import {
   sanitizeDocument,
   sanitizeUrl,
 } from "../domain/sanitize.js";
+import { isSectionSelector, recordedSection } from "../domain/section.js";
 import type { SessionId } from "../domain/session-id.js";
 import {
   type CaptureLimitation,
@@ -49,9 +50,11 @@ import type { CaptureIdSource } from "./capture-id-source.js";
 import {
   BrowserUnavailableError,
   CaptureNotInScopeError,
+  InvalidSectionError,
   NavigationBlockedError,
   NavigationFailedError,
   SessionLimitReachedError,
+  SectionNotFoundError,
   SessionNotFoundError,
 } from "./capture-errors.js";
 import type { Clock } from "./clock.js";
@@ -276,15 +279,20 @@ export class SessionManager {
    * and the next one runs; a session that closed or is gone, or a browser
    * that is unavailable, is reported for the viewport it happened at and
    * stops the scan. Afterwards the page is cleared and the session renders
-   * at `desktop` again.
+   * at `desktop` again. With `section`, every capture is restricted to it
+   * (see `capture`).
    */
   async scan(
     sessionId: SessionId,
     url: string,
     viewports: readonly Viewport[],
     steps: ScanSteps,
+    section?: string,
   ): Promise<readonly ViewportScan[]> {
     const entry = this.#entry(sessionId);
+    if (section !== undefined && !isSectionSelector(section)) {
+      throw new InvalidSectionError();
+    }
 
     return this.#serialized(entry, async () => {
       const scanned: ViewportScan[] = [];
@@ -305,7 +313,7 @@ export class SessionManager {
             await entry.browserSession.resize(viewport);
             const navigation = await this.#navigateIn(entry, url);
             const capture = steps.afterNavigation(viewport, navigation)
-              ? await this.#captureIn(entry)
+              ? await this.#captureIn(entry, section)
               : undefined;
             scanned.push({ viewport, navigation, capture });
           } catch (error) {
@@ -382,14 +390,28 @@ export class SessionManager {
    * blueprint is derived from the same capture; when it cannot be, the
    * snapshot is stored without one and records `blueprint_not_derived`.
    * Content is published before the snapshot that refers to it.
+   *
+   * With `section`, a CSS selector (see `isSectionSelector`), the capture is
+   * restricted to the first element of the main document it matches: the
+   * screenshot shows its box, the HTML evidence is its subtree, and the
+   * blueprint observes it alone, apart from the page's URL, title,
+   * language and style sheets. `InvalidSectionError` when the selector is
+   * refused, here or by the browser, and `SectionNotFoundError` when no
+   * rendered element matches; nothing is stored then.
    */
-  async capture(sessionId: SessionId): Promise<CaptureResult> {
+  async capture(
+    sessionId: SessionId,
+    section?: string,
+  ): Promise<CaptureResult> {
     const entry = this.#entry(sessionId);
+    if (section !== undefined && !isSectionSelector(section)) {
+      throw new InvalidSectionError();
+    }
 
-    return this.#serialized(entry, () => this.#captureIn(entry));
+    return this.#serialized(entry, () => this.#captureIn(entry, section));
   }
 
-  async #captureIn(entry: Entry): Promise<CaptureResult> {
+  async #captureIn(entry: Entry, section?: string): Promise<CaptureResult> {
     const inScope = (url: string) =>
       matchScope(this.#ports, { projectId: entry.projectId, url }).matched;
 
@@ -398,10 +420,19 @@ export class SessionManager {
     if (!inScope(entry.browserSession.url())) {
       throw new CaptureNotInScopeError();
     }
-    const raw = await entry.browserSession.capture();
+    const raw = await entry.browserSession.capture(section);
     if (!inScope(raw.url)) {
       throw new CaptureNotInScopeError();
     }
+    if (section !== undefined && raw.section === undefined) {
+      throw new SectionNotFoundError();
+    }
+    // A section's evidence is its element and descendants only.
+    const observed =
+      raw.section === undefined || section === undefined
+        ? raw.document
+        : { kind: "document" as const, children: [raw.section.element] };
+    const recorded = section === undefined ? null : recordedSection(section);
 
     const limitations = new Set<CaptureLimitation>(raw.limitations);
     // Only the size of a narrower viewport is emulated, not the device.
@@ -411,9 +442,9 @@ export class SessionManager {
     // Raw content far beyond its limit is not even sanitized: a page must
     // not be able to exhaust the daemon's memory or time.
     const document =
-      documentSize(raw.document) > rawSizeFactor * evidenceSizeLimits.dom
+      documentSize(observed) > rawSizeFactor * evidenceSizeLimits.dom
         ? undefined
-        : sanitizeDocument(raw.document);
+        : sanitizeDocument(observed);
     if (document?.hasFrames === true) {
       limitations.add("frames_not_captured");
     }
@@ -466,15 +497,28 @@ export class SessionManager {
 
     const url = this.#withoutQuery(raw.url);
     const capturedAt = new Date(this.#ports.clock.now()).toISOString();
-    // Derived only from a document that was small enough to sanitize.
+    // Derived only from a document that was small enough to sanitize: for a
+    // section, the page's too, as its title and language are read from it.
     const blueprint =
-      document === undefined
+      document === undefined ||
+      (observed !== raw.document &&
+        documentSize(raw.document) > rawSizeFactor * evidenceSizeLimits.dom)
         ? undefined
         : this.#derive({
             projectId: entry.projectId,
             url,
             capturedAt,
             raw,
+            section:
+              raw.section === undefined || recorded === null
+                ? undefined
+                : {
+                    element: raw.section.element,
+                    selector: recorded,
+                    matches: raw.section.matches,
+                    box: raw.section.box,
+                    ancestors: raw.section.ancestors,
+                  },
             css: sheets?.map(({ text, media }) =>
               media === undefined ? { text } : { text, media },
             ),
@@ -491,6 +535,7 @@ export class SessionManager {
       projectId: entry.projectId,
       url,
       viewport: raw.viewport,
+      section: recorded,
       capturedAt,
       complete,
       limitations: [...limitations].toSorted(),
@@ -623,6 +668,7 @@ export class SessionManager {
     readonly url: string;
     readonly capturedAt: string;
     readonly raw: RawCapture;
+    readonly section: BlueprintSource["section"];
     /** The sanitized style sheets, or `undefined` when too large. */
     readonly css: BlueprintSource["css"];
     readonly limitations: readonly CaptureLimitation[];
@@ -645,6 +691,7 @@ export class SessionManager {
             css: input.css,
             accessibility: input.raw.accessibility,
             states: input.raw.states,
+            ...(input.section === undefined ? {} : { section: input.section }),
             limitations: input.limitations,
             snapshotId: input.snapshotId,
             evidence: input.evidence.map((entry) => ({
