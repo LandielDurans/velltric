@@ -135,7 +135,8 @@ export function getBlueprint(
 /**
  * The blueprint of a project: that of `snapshotId`, which must be one of the
  * project's snapshots (`SnapshotNotFoundError` otherwise), or else that of
- * the project's newest snapshot that has one; with `viewport`, a name or a
+ * the project's newest snapshot of the whole page that has one (a
+ * section's is read by its snapshot); with `viewport`, a name or a
  * size (see `parseViewport`), only a blueprint taken at that viewport.
  * `UnsupportedViewportError` for another viewport, `BlueprintNotFoundError`
  * when there is none.

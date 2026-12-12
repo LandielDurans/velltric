@@ -203,7 +203,8 @@ const sameValues = (a: Rendered, b: Rendered) =>
  * element whose values after differ from those before, or whose values
  * before differ from those of the capture, by an animation or a script that
  * ran meanwhile, is left out, and so is an element rendered after but not
- * before.
+ * before. With `within`, only the elements of those backend node
+ * identifiers are revealed: those of a section.
  */
 export function observationOf(
   before: ReadonlyMap<number, Rendered>,
@@ -212,6 +213,7 @@ export function observationOf(
   styles: readonly StyledElement[],
   lightElements: ReadonlyMap<number, LightElement>,
   positions: ReadonlyMap<number, number>,
+  within?: ReadonlySet<number>,
 ): StateObservation {
   const changed: StateObservation["changed"][number][] = [];
   const revealed: Rendered[] = [];
@@ -219,7 +221,7 @@ export function observationOf(
     const first = before.get(backendNodeId);
     const last = after.get(backendNodeId);
     if (first === undefined) {
-      if (last === undefined) {
+      if (last === undefined && (within?.has(backendNodeId) ?? true)) {
         revealed.push(during);
       }
       continue;
@@ -270,6 +272,7 @@ async function forceAndRead(
   styles: readonly StyledElement[],
   lightElements: ReadonlyMap<number, LightElement>,
   positions: ReadonlyMap<number, number>,
+  within: ReadonlySet<number> | undefined,
 ): Promise<StatesCapture> {
   const targets = stateTargetsOf(snapshot, positions);
   const read = async () =>
@@ -339,6 +342,7 @@ async function forceAndRead(
         styles,
         lightElements,
         positions,
+        within,
       );
       before = after;
       return observation;
@@ -392,7 +396,10 @@ async function forceAndRead(
  * end of its transitions; the rate and the states are restored after. At
  * most `wait` milliseconds; `undefined` when it fails or takes longer, the
  * restoring then left to the browser, which clears the forced states and
- * the rate when the capture detaches its DevTools session.
+ * the rate when the capture detaches its DevTools session. With `within`,
+ * the backend node identifiers of a section's nodes, only elements among
+ * them are revealed; the targets are already the section's, as `positions`
+ * holds only its elements.
  */
 export async function observeStates(
   session: CDPSession,
@@ -401,6 +408,7 @@ export async function observeStates(
   lightElements: ReadonlyMap<number, LightElement>,
   positions: ReadonlyMap<number, number>,
   wait: number,
+  within?: ReadonlySet<number>,
 ): Promise<StatesCapture | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_resolve, reject) => {
@@ -410,7 +418,7 @@ export async function observeStates(
   });
   try {
     return await Promise.race([
-      forceAndRead(session, snapshot, styles, lightElements, positions),
+      forceAndRead(session, snapshot, styles, lightElements, positions, within),
       expired,
     ]);
   } catch {

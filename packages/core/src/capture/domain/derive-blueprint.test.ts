@@ -1443,7 +1443,7 @@ describe("deriveBlueprint identity, coverage and provenance", () => {
     });
 
     expect(blueprint).toMatchObject({
-      schemaVersion: 6,
+      schemaVersion: 7,
       kind: "reference",
       id: ids.blueprint,
       projectId: ids.project,
@@ -1454,6 +1454,7 @@ describe("deriveBlueprint identity, coverage and provenance", () => {
         viewport: { width: 1280, height: 800 },
         capturedAt: "2026-11-30T10:00:00.000Z",
         state: "default",
+        section: null,
       },
       coverage: {
         pages: 1,
@@ -1479,6 +1480,233 @@ describe("deriveBlueprint identity, coverage and provenance", () => {
       },
     });
     expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+});
+
+describe("deriveBlueprint of a section", () => {
+  const card = element(
+    "SECTION",
+    [["class", "card"]],
+    [
+      element("H2", [], [text("Inside")]),
+      element("A", [["href", "/inside"]], [text("in")]),
+      element("IMG", [["src", "/in.png"]]),
+      element("FORM", [], [element("INPUT", [["type", "email"]])]),
+      element("BUTTON", [], [text("Go")]),
+      element("NAV"),
+    ],
+  );
+  const document: DomNode = {
+    kind: "document",
+    children: [
+      { kind: "doctype" },
+      element(
+        "HTML",
+        [["lang", "pt-BR"]],
+        [
+          element("HEAD", [], [element("TITLE", [], [text("The page")])]),
+          element(
+            "BODY",
+            [],
+            [
+              element("H1", [], [text("Outside")]),
+              element("A", [["href", "/outside"]], [text("out")]),
+              element("IMG", [["src", "/out.png"]]),
+              element("HEADER"),
+              element("BUTTON", [], [text("Out")]),
+              card,
+              element("H3", [], [text("After")]),
+              element("FOOTER"),
+            ],
+          ),
+        ],
+      ),
+    ],
+  };
+  const section = {
+    element: card,
+    selector: "main .card",
+    matches: 2,
+    box: { x: 0.4, y: 900, width: 1279.5, height: 400.2 },
+    ancestors: [],
+  };
+
+  it("counts the structure within the section only, and reads the title and language from the page", () => {
+    const blueprint = derive(document, { section });
+
+    expect(blueprint.target.title).toBe("The page");
+    expect(blueprint.target.language).toBe("pt-BR");
+    expect(blueprint.structure.headings).toStrictEqual([
+      { level: 2, text: "Inside" },
+    ]);
+    expect(blueprint.structure.links).toMatchObject({
+      total: 1,
+      sameOriginPaths: ["/inside"],
+    });
+    expect(blueprint.structure.images).toStrictEqual({
+      total: 1,
+      withoutAlt: 1,
+    });
+    expect(blueprint.structure.forms).toMatchObject({ total: 1, buttons: 1 });
+    expect(blueprint.structure.forms.fields.email).toBe(1);
+    expect(blueprint.structure.landmarks.elements).toMatchObject({
+      section: 1,
+      nav: 1,
+      header: 0,
+      footer: 0,
+    });
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("records the section with its box, and does not cover the rest of the page", () => {
+    const blueprint = derive(document, { section });
+
+    expect(blueprint.target.section).toStrictEqual({
+      selector: "main .card",
+      matches: 2,
+      box: { x: 0, y: 900, width: 1280, height: 400 },
+    });
+    expect(blueprint.coverage.notCovered).toContain("outside_section");
+    expect(derive(document).coverage.notCovered).not.toContain(
+      "outside_section",
+    );
+    expect(derive(document).structure.headings).toHaveLength(3);
+  });
+
+  it.each([0, -1, 1.5, Number.NaN])(
+    "records at least one match when the browser reports %s",
+    (matches) => {
+      const blueprint = derive(document, {
+        section: { ...section, matches },
+      });
+
+      expect(blueprint.target.section?.matches).toBe(1);
+      expect(parseBlueprint(blueprint)).toBe(blueprint);
+    },
+  );
+
+  it("observes nothing of the page when the section is not in its document", () => {
+    const blueprint = derive(document, {
+      section: { ...section, element: element("SECTION") },
+    });
+
+    expect(blueprint.target.title).toBe("The page");
+    expect(blueprint.structure.headings).toStrictEqual([]);
+    expect(blueprint.structure.links.total).toBe(0);
+  });
+
+  describe("contrast", () => {
+    // White text in a section with no background of its own.
+    const styles = [
+      styled("SECTION"),
+      styled("P", { parent: 0, color: "rgb(255, 255, 255)", ownText: true }),
+    ];
+    const contrastOf = (ancestors: readonly StyledElement[] | undefined) =>
+      derive(document, { section: { ...section, ancestors }, styles })
+        .accessibility?.contrast;
+    const html = styled("HTML");
+    const darkBody = styled("BODY", {
+      parent: 0,
+      backgroundColor: "rgb(17, 17, 17)",
+    });
+
+    it("reads the background behind the section from what it is within", () => {
+      expect(contrastOf([html, darkBody])).toMatchObject({
+        checked: 1,
+        unknown: 0,
+        below: { normal: 0, large: 0 },
+      });
+      // A section of the root element has only the canvas behind it.
+      expect(contrastOf([])).toMatchObject({
+        checked: 1,
+        below: { normal: 1 },
+      });
+    });
+
+    it("reads the section's own background before what it is within", () => {
+      expect(
+        derive(document, {
+          section: {
+            ...section,
+            ancestors: [
+              html,
+              styled("BODY", {
+                parent: 0,
+                backgroundColor: "rgb(255, 255, 255)",
+              }),
+            ],
+          },
+          styles: [
+            styled("SECTION", { backgroundColor: "rgb(17, 17, 17)" }),
+            styled("P", {
+              parent: 0,
+              color: "rgb(255, 255, 255)",
+              ownText: true,
+            }),
+          ],
+        }).accessibility?.contrast,
+      ).toMatchObject({ checked: 1, below: { normal: 0 } });
+    });
+
+    it("finds a section's dark text on a dark page", () => {
+      expect(
+        derive(document, {
+          section: { ...section, ancestors: [html, darkBody] },
+          styles: [
+            styled("SECTION"),
+            styled("P", { parent: 0, color: "rgb(40, 40, 40)", ownText: true }),
+          ],
+        }).accessibility?.contrast,
+      ).toMatchObject({ checked: 1, below: { normal: 1 } });
+    });
+
+    it.each([
+      ["not known", undefined],
+      ["faded", [html, styled("BODY", { parent: 0, opacity: "0.5" })]],
+      ["SVG content", [html, darkBody, styled("svg", { parent: 1 })]],
+      ["on a dark canvas", [styled("HTML", { colorScheme: "dark" })]],
+    ])(
+      "leaves the contrast unknown when what the section is within is %s",
+      (_description, ancestors) => {
+        expect(contrastOf(ancestors)).toMatchObject({ checked: 0, unknown: 1 });
+      },
+    );
+  });
+
+  it("finds no components in a section within SVG content", () => {
+    // Three bars, each a group of a rectangle and a label.
+    const styles = [
+      styled("g"),
+      ...[1, 4, 7].flatMap((at) => [
+        styled("g", { parent: 0 }),
+        styled("rect", { parent: at }),
+        styled("text", { parent: at }),
+      ]),
+    ];
+    const foundWithin = (ancestors: readonly StyledElement[]) =>
+      derive(document, { section: { ...section, ancestors }, styles })
+        .components.found;
+
+    expect(foundWithin([styled("HTML"), styled("svg", { parent: 0 })])).toBe(0);
+    expect(foundWithin([styled("HTML")])).toBe(1);
+  });
+
+  it("takes a section's samples from HTML names when its page has a body", () => {
+    const styles = [
+      styled("SECTION"),
+      styled("a", { parent: 0, color: "rgb(255, 0, 0)" }),
+    ];
+    const samplesOf = (ancestors: readonly StyledElement[]) =>
+      derive(document, {
+        section: { ...section, ancestors },
+        styles,
+      }).style.samples.map((sample) => sample.element);
+
+    expect(
+      samplesOf([styled("HTML"), styled("BODY", { parent: 0 })]),
+    ).toStrictEqual([]);
+    // Without a body anywhere, every name is taken as written.
+    expect(samplesOf([])).toStrictEqual(["a"]);
   });
 });
 

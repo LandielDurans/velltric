@@ -75,6 +75,28 @@ const requestedViewport = z.string().max(20);
 export const scanProfile = z.enum(["quick", "deep", "custom"]);
 
 /**
+ * A section as a request names it: a CSS selector of 1 to 300 characters,
+ * not all whitespace, without control characters. The browser decides
+ * whether it is valid CSS, and the service answers `invalid_section` when
+ * it is not.
+ */
+export const sectionSelector = z
+  .string()
+  .min(1)
+  .max(300)
+  .refine((selector) => {
+    for (let at = 0; at < selector.length; at += 1) {
+      const code = selector.charCodeAt(at);
+      if (code < 0x20 || code === 0x7f) {
+        return false;
+      }
+    }
+    // Counted in UTF-16 units, as the core counts it, where `max` counts
+    // code points.
+    return selector.length <= 300 && selector.trim().length > 0;
+  });
+
+/**
  * What the service can do and its limits; never a project, URL, path or
  * credential.
  */
@@ -271,6 +293,8 @@ export const snapshotBody = z.strictObject({
     width: z.number().int().positive(),
     height: z.number().int().positive(),
   }),
+  /** The section's selector, as recorded, or `null` for the whole page. */
+  section: z.string().max(300).nullable(),
   capturedAt: z.iso.datetime(),
   complete: z.boolean(),
   limitations: z.array(captureLimitation),
@@ -284,6 +308,14 @@ export const snapshotListBody = z.strictObject({
 /** A capture: the snapshot, and its blueprint's identifier or `null`. */
 export const captureBody = snapshotBody.extend({
   blueprintId: z.string().nullable(),
+});
+
+/**
+ * Asks to capture the page loaded in a session, or with `section` only the
+ * first element its selector matches. The body may be left out.
+ */
+export const captureRequest = z.strictObject({
+  section: sectionSelector.optional(),
 });
 
 /**
@@ -738,6 +770,15 @@ const version1Limitation = z.union([
   z.enum(["headings_truncated", "links_truncated", "styles_truncated"]),
 ]);
 
+const blueprintTarget = {
+  url: z.string().max(4096),
+  title: z.string().max(300),
+  language: z.string().max(35),
+  viewport: viewportBody,
+  capturedAt: z.iso.datetime(),
+  state: z.literal("default"),
+};
+
 // The fields of every schema version before `layout`.
 const blueprintHead = {
   kind: z.literal("reference"),
@@ -745,14 +786,7 @@ const blueprintHead = {
   projectId: z.string(),
   referenceId: z.string().nullable(),
   revision: z.literal(1),
-  target: z.strictObject({
-    url: z.string().max(4096),
-    title: z.string().max(300),
-    language: z.string().max(35),
-    viewport: viewportBody,
-    capturedAt: z.iso.datetime(),
-    state: z.literal("default"),
-  }),
+  target: z.strictObject(blueprintTarget),
   structure: z.strictObject({
     headings: z
       .array(
@@ -841,22 +875,37 @@ const blueprintHead = {
   }),
 };
 
+const pageNotCovered = [
+  "other_pages",
+  "other_viewports",
+  "other_states",
+  "interactions",
+  "hidden_content",
+  "frames",
+  "shadow_roots",
+  "canvas_content",
+] as const;
+
 const blueprintCoverage = z.strictObject({
   pages: z.literal(1),
   viewports: z.array(viewportBody).length(1),
   states: z.tuple([z.literal("default")]),
-  notCovered: z.array(
-    z.enum([
-      "other_pages",
-      "other_viewports",
-      "other_states",
-      "interactions",
-      "hidden_content",
-      "frames",
-      "shadow_roots",
-      "canvas_content",
-    ]),
-  ),
+  notCovered: z.array(z.enum(pageNotCovered)),
+});
+
+/** From schema version 7, a section's blueprint leaves out the rest. */
+const sectionCoverage = blueprintCoverage.extend({
+  notCovered: z.array(z.enum([...pageNotCovered, "outside_section"])),
+});
+
+/**
+ * The section a version 7 blueprint observes: the selector as recorded, how
+ * many elements matched and the first one's box, in page coordinates.
+ */
+const blueprintSection = z.strictObject({
+  selector: z.string().min(1).max(300),
+  matches: z.number().int().positive(),
+  box: layoutBox,
 });
 
 const blueprintProvenance = z.strictObject({
@@ -983,11 +1032,49 @@ export const blueprintBody = z.discriminatedUnion("schemaVersion", [
     ),
     provenance: blueprintProvenance,
   }),
+  z
+    .strictObject({
+      schemaVersion: z.literal(7),
+      ...blueprintHead,
+      target: z.strictObject({
+        ...blueprintTarget,
+        section: blueprintSection.nullable(),
+      }),
+      layout: blueprintLayout,
+      tokens: blueprintTokens,
+      accessibility: blueprintAccessibility.nullable(),
+      components: blueprintComponents,
+      states: blueprintStates.nullable(),
+      coverage: sectionCoverage,
+      limitations: z.array(
+        z.union([
+          version1Limitation,
+          z.enum([
+            "layout_truncated",
+            "tokens_truncated",
+            "accessibility_not_captured",
+            "accessibility_truncated",
+            "components_truncated",
+            "states_not_captured",
+            "states_truncated",
+          ]),
+        ]),
+      ),
+      provenance: blueprintProvenance,
+    })
+    // A section blueprint does not cover the rest of the page, and only it.
+    .refine(
+      ({ target, coverage }) =>
+        (target.section === null) ===
+        !coverage.notCovered.includes("outside_section"),
+    ),
 ]);
 
 /**
  * A scan to run as a job. The profile defaults to "quick", or to "custom"
  * when viewports are given; only "custom" takes viewports, names or sizes.
+ * With `section`, every capture is restricted to the first element its
+ * selector matches.
  */
 export const scanRequest = z.strictObject({
   projectId: z.string(),
@@ -995,6 +1082,7 @@ export const scanRequest = z.strictObject({
   url: z.string(),
   profile: z.string().max(100).optional(),
   viewports: z.array(requestedViewport).max(10).optional(),
+  section: sectionSelector.optional(),
 });
 
 export const jobState = z.enum([
@@ -1017,6 +1105,8 @@ export const jobErrorCode = z.enum([
   "browser_unavailable",
   "job_timeout",
   "url_too_long",
+  "invalid_section",
+  "section_not_found",
   "job_failed",
 ]);
 
@@ -1029,6 +1119,8 @@ export const jobBody = z.strictObject({
   profile: scanProfile,
   /** The viewports to observe, in the order they run. */
   viewports: z.array(viewportLabel).min(1).max(3),
+  /** The section's selector, as recorded, or `null` for the whole page. */
+  section: z.string().max(300).nullable(),
   state: jobState,
   stage: z.enum(["navigating", "capturing"]).nullable(),
   targetUrl: z.string(),
@@ -1074,6 +1166,7 @@ export type JobStateBody = z.infer<typeof jobState>;
 export type JobBody = z.infer<typeof jobBody>;
 export type JobListBody = z.infer<typeof jobListBody>;
 export type CaptureBody = z.infer<typeof captureBody>;
+export type CaptureRequest = z.infer<typeof captureRequest>;
 export type BlueprintQuery = z.infer<typeof blueprintQuery>;
 export type ViewportNameBody = z.infer<typeof viewportName>;
 export type ViewportLabelBody = z.infer<typeof viewportLabel>;

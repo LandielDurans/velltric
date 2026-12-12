@@ -336,6 +336,30 @@ describe("observationOf", () => {
   });
 });
 
+describe("observationOf within a section", () => {
+  it("lists only the elements a state renders within the section", () => {
+    const at = stateProperties.map(() => "0px");
+    const box = (x: number) => ({ index: x, values: at, box: [x, 0, 10, 10] });
+
+    const observation = observationOf(
+      new Map(),
+      new Map([
+        [108, box(8)],
+        [109, box(9)],
+      ]),
+      new Map(),
+      [],
+      new Map(),
+      new Map(),
+      new Set([101, 109]),
+    );
+
+    expect(observation.revealed).toStrictEqual([
+      { x: 9, y: 0, width: 10, height: 10 },
+    ]);
+  });
+});
+
 describe("observeStates", () => {
   afterEach(() => {
     vi.useRealTimers();

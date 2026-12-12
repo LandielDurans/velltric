@@ -135,6 +135,7 @@ describe("velltric project delete and snapshot delete", () => {
     projectId: project.id,
     url: "https://app.example/app",
     viewport: { width: 1280, height: 800 },
+    section: null,
     capturedAt: "2026-11-29T12:00:00.000Z",
     complete: true,
     limitations: [],
@@ -687,6 +688,7 @@ describe("velltric scan and job", () => {
     kind: "scan",
     profile: "quick",
     viewports: ["desktop"],
+    section: null,
     state: "queued",
     stage: null,
     targetUrl: "https://app.example/app",
@@ -840,12 +842,14 @@ describe("velltric scan and job", () => {
       await scanWith("--viewports", "desktop, 1440x900"),
       await scanWith("--profile", "deep"),
       await scanWith("--profile", "custom", "--viewports", "mobile"),
+      await scanWith("--section", "main .card"),
       await scanWith("--viewports", "mobile,watch"),
       await scanWith("--viewports", "1440X900"),
       await scanWith("--profile", "basic"),
     ];
 
     expect(codes).toStrictEqual([
+      exitCodes.success,
       exitCodes.success,
       exitCodes.success,
       exitCodes.success,
@@ -873,12 +877,42 @@ describe("velltric scan and job", () => {
         profile: "custom",
         viewports: ["mobile"],
       },
+      {
+        projectId: project.id,
+        sessionId: job.sessionId,
+        url: "https://app.example/app",
+        section: "main .card",
+      },
     ]);
     const errors = output.stderr.join("\n");
     expect(errors).toContain(
       "mobile, tablet, desktop or a size such as 1440x900",
     );
     expect(errors).toContain("quick, deep, custom");
+  });
+
+  it("shows a scan's section safely for a terminal", async () => {
+    const output = recorder();
+    const sent: Sent[] = [];
+    const section = ".card[title='\u202eevil\u009b']";
+
+    const code = await runCli(
+      [
+        "scan",
+        "--section",
+        section,
+        project.id,
+        job.sessionId,
+        "https://app.example/app",
+      ],
+      output,
+      recording(sent, "secret-token", 202, { ...job, section }),
+    );
+
+    expect(code).toBe(exitCodes.success);
+    expect(output.stdout).toContain(
+      "  section: .card[title='\\u202eevil\\u009b']",
+    );
   });
 
   it("waits for the job with --wait, reading it between pauses", async () => {
@@ -1161,6 +1195,7 @@ describe("velltric capture, snapshot and evidence", () => {
     projectId: project.id,
     url: "https://app.example/app",
     viewport: { width: 1280, height: 800 },
+    section: null,
     capturedAt: "2026-11-29T12:00:00.000Z",
     complete: false,
     limitations: ["css_too_large", "frames_not_captured"],
@@ -1208,6 +1243,28 @@ describe("velltric capture, snapshot and evidence", () => {
       line,
       ...details,
     ]);
+  });
+
+  it("captures the section given with --section, and shows it safely for a terminal", async () => {
+    const output = recorder();
+    const sent: Sent[] = [];
+    const section = ".card[title='\u202eevil\u009b']";
+
+    const code = await runCli(
+      ["capture", "--section", section, "s1"],
+      output,
+      recording(sent, "secret-token", 201, {
+        ...snapshot,
+        section,
+        blueprintId: null,
+      }),
+    );
+
+    expect(code).toBe(exitCodes.success);
+    expect(sent.map((request) => request.body)).toStrictEqual([{ section }]);
+    expect(output.stdout[1]).toBe(
+      "  section: .card[title='\\u202eevil\\u009b']",
+    );
   });
 
   it("says when a capture derived no blueprint", async () => {

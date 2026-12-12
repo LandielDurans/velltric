@@ -75,6 +75,10 @@ const jobPolling = {
 
 const unfinishedStates: readonly string[] = ["queued", "running", "cancelling"];
 
+/** The help of `--section`, shared by `capture` and `scan`. */
+const sectionHelp =
+  "observe only the first element this CSS selector matches in the page, up to 300 characters; its blueprint keeps page coordinates";
+
 /**
  * Waits until a job ends or the limit passes: by its events while the
  * stream works, by reading the job every interval otherwise.
@@ -602,29 +606,32 @@ export async function runCli(
       }),
     );
 
-  program
+  const capture = program
     .command("capture")
     .argument("<sessionId>", "session identifier")
+    .option("--section <selector>", sectionHelp)
     .description(
       "capture the page loaded in a session: screenshot, sanitized HTML and CSS",
-    )
-    .action(
-      withDaemon(async ({ client }, options, [sessionId = ""]) => {
-        const snapshot = await client.capture(sessionId);
-        print(options, snapshot, () => {
-          const [first = "", ...rest] = snapshotLines(snapshot);
-          output.out(`Captured snapshot ${first}`);
-          for (const line of rest) {
-            output.out(line);
-          }
-          output.out(
-            snapshot.blueprintId === null
-              ? "  no blueprint derived"
-              : `  blueprint ${snapshot.blueprintId}`,
-          );
-        });
-      }),
     );
+
+  capture.action(
+    withDaemon(async ({ client }, options, [sessionId = ""]) => {
+      const { section } = capture.opts<{ section?: string }>();
+      const snapshot = await client.capture(sessionId, section);
+      print(options, snapshot, () => {
+        const [first = "", ...rest] = snapshotLines(snapshot);
+        output.out(`Captured snapshot ${first}`);
+        for (const line of rest) {
+          output.out(line);
+        }
+        output.out(
+          snapshot.blueprintId === null
+            ? "  no blueprint derived"
+            : `  blueprint ${snapshot.blueprintId}`,
+        );
+      });
+    }),
+  );
 
   const snapshot = program
     .command("snapshot")
@@ -714,6 +721,7 @@ export async function runCli(
         "comma-separated viewports for the custom profile, 1 to 3, each with its own snapshot and blueprint: mobile, tablet, desktop or a size such as 1440x900",
       ).argParser(parseViewports),
     )
+    .option("--section <selector>", sectionHelp)
     .description(
       "scan a page as a job: navigate the session to the URL, then capture it",
     );
@@ -729,10 +737,12 @@ export async function runCli(
           wait: waitOption,
           profile,
           viewports,
+          section,
         } = scan.opts<{
           wait?: boolean;
           profile?: ScanProfileBody;
           viewports?: ViewportLabelBody[];
+          section?: string;
         }>();
         const wait = waitOption === true;
         const unfinished = () => unfinishedStates.includes(job.state);
@@ -749,6 +759,7 @@ export async function runCli(
             url,
             ...(profile === undefined ? {} : { profile }),
             ...(viewports === undefined ? {} : { viewports }),
+            ...(section === undefined ? {} : { section }),
           });
           if (wait) {
             job = await waitForJob(

@@ -46,9 +46,11 @@ import {
   BlueprintNotFoundError,
   BrowserUnavailableError,
   CaptureNotInScopeError,
+  InvalidSectionError,
   NavigationBlockedError,
   NavigationFailedError,
   SessionLimitReachedError,
+  SectionNotFoundError,
   SessionNotFoundError,
   SnapshotNotFoundError,
   UnsupportedViewportError,
@@ -255,8 +257,12 @@ class FakeBrowser implements Browser {
     this.calls.push(`open ${String(index)}`);
     return Promise.resolve({
       url: () => this.lastUrl,
-      capture: () => {
-        this.calls.push(`capture ${String(index)}`);
+      capture: (section) => {
+        this.calls.push(
+          section === undefined
+            ? `capture ${String(index)}`
+            : `capture ${String(index)} ${section}`,
+        );
         return Promise.resolve(this.raw(this.lastUrl));
       },
       navigate: async (url) => {
@@ -1151,6 +1157,269 @@ describe("SessionManager capture", () => {
   });
 });
 
+describe("SessionManager section capture", () => {
+  const card: DomNode = {
+    kind: "element",
+    name: "SECTION",
+    attributes: [["class", "card"]],
+    children: [
+      {
+        kind: "element",
+        name: "H2",
+        attributes: [],
+        children: [{ kind: "text", value: "Inside ana@example.com" }],
+      },
+    ],
+  };
+  const page: DomNode = {
+    kind: "document",
+    children: [
+      {
+        kind: "element",
+        name: "HTML",
+        attributes: [["lang", "pt-BR"]],
+        children: [
+          {
+            kind: "element",
+            name: "HEAD",
+            attributes: [],
+            children: [
+              {
+                kind: "element",
+                name: "TITLE",
+                attributes: [],
+                children: [{ kind: "text", value: "The page" }],
+              },
+            ],
+          },
+          {
+            kind: "element",
+            name: "BODY",
+            attributes: [],
+            children: [
+              {
+                kind: "element",
+                name: "H1",
+                attributes: [],
+                children: [{ kind: "text", value: "Outside" }],
+              },
+              card,
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  async function loaded() {
+    const context = setup(publicDns);
+    context.grants.add(projectA, "https://app.example", "/app");
+    const session = await context.manager.open(a);
+    await context.manager.navigate(session.id, "https://app.example/app/home");
+    context.browser.raw = (url) => ({
+      ...new FakeBrowser().raw(url),
+      document: page,
+      section: {
+        element: card,
+        matches: 2,
+        box: { x: 0, y: 900.4, width: 1280, height: 400 },
+        ancestors: [],
+      },
+    });
+    return { ...context, session };
+  }
+
+  it("observes only the section, and records its selector with its secrets redacted", async () => {
+    const { manager, session, browser, artifactStore } = await loaded();
+    const selector = '.card[data-mail="ana@example.com"]';
+
+    const { snapshot, evidence, blueprint } = await manager.capture(
+      session.id,
+      selector,
+    );
+
+    // The browser resolves the selector as it was asked.
+    expect(browser.calls.at(-1)).toBe(`capture 0 ${selector}`);
+    expect(snapshot.section).toBe('.card[data-mail="[redacted]"]');
+    const dom = String.fromCharCode(
+      ...(artifactStore.stored.get(evidence[1]?.sha256 ?? "") ?? []),
+    );
+    expect(dom).toContain("Inside [redacted]");
+    expect(dom).not.toContain("Outside");
+    expect(dom).not.toContain("The page");
+    expect(blueprint).toMatchObject({
+      schemaVersion: 7,
+      target: {
+        title: "The page",
+        language: "pt-BR",
+        section: {
+          selector: '.card[data-mail="[redacted]"]',
+          matches: 2,
+          box: { x: 0, y: 900, width: 1280, height: 400 },
+        },
+      },
+      structure: { headings: [{ level: 2, text: "Inside [redacted]" }] },
+    });
+    expect(blueprint?.coverage.notCovered).toContain("outside_section");
+  });
+
+  it("records no section for the whole page", async () => {
+    const { manager, session, browser } = await loaded();
+
+    const { snapshot, blueprint } = await manager.capture(session.id);
+
+    expect(browser.calls.at(-1)).toBe("capture 0");
+    expect(snapshot.section).toBeNull();
+    expect(
+      blueprint?.schemaVersion === 7 ? blueprint.target.section : undefined,
+    ).toBeNull();
+    expect(blueprint?.structure.headings).toHaveLength(2);
+  });
+
+  it.each([
+    ["empty", ""],
+    ["blank", "  "],
+    ["over 300 characters", "a".repeat(301)],
+    ["with a line break", "main\n.card"],
+  ])(
+    "refuses a selector %s before collecting anything",
+    async (_description, selector) => {
+      const { manager, session, browser, events } = await loaded();
+
+      expect(
+        await rejection(manager.capture(session.id, selector)),
+      ).toBeInstanceOf(InvalidSectionError);
+      expect(
+        await rejection(
+          manager.scan(
+            session.id,
+            "https://app.example/app/home",
+            [namedViewports.desktop],
+            { beforeViewport: () => true, afterNavigation: () => true },
+            selector,
+          ),
+        ),
+      ).toBeInstanceOf(InvalidSectionError);
+      expect(
+        browser.calls.filter((call) => call.startsWith("capture")),
+      ).toStrictEqual([]);
+      expect(events).toStrictEqual([]);
+    },
+  );
+
+  it("reads the section's contrast within what the browser found it in", async () => {
+    const { manager, session, browser } = await loaded();
+    const [body] = new FakeBrowser().raw("https://app.example/").styles;
+    if (body === undefined) {
+      throw new Error("The fake page has a body.");
+    }
+    const section = browser.raw("https://app.example/").section;
+    const contrastWithin = async (
+      ancestors: readonly StyledElement[] | undefined,
+    ) => {
+      browser.raw = (url) => ({
+        ...new FakeBrowser().raw(url),
+        document: page,
+        // White text in a section with no background of its own.
+        styles: [
+          { ...body, name: "SECTION" },
+          {
+            ...body,
+            name: "P",
+            parent: 0,
+            color: "rgb(255, 255, 255)",
+            ownText: true,
+          },
+        ],
+        ...(section === undefined
+          ? {}
+          : { section: { ...section, ancestors } }),
+      });
+      const { blueprint } = await manager.capture(session.id, ".card");
+      return blueprint?.schemaVersion === 7
+        ? blueprint.accessibility?.contrast
+        : undefined;
+    };
+
+    expect(
+      await contrastWithin([{ ...body, backgroundColor: "rgb(17, 17, 17)" }]),
+    ).toMatchObject({ checked: 1, below: { normal: 0 } });
+    expect(await contrastWithin(undefined)).toMatchObject({
+      checked: 0,
+      unknown: 1,
+    });
+  });
+
+  it("derives no blueprint of a section of a page too large to sanitize", async () => {
+    const { manager, session, browser } = await loaded();
+    const huge = "x".repeat(4 * 10 * 1024 * 1024 + 1);
+    const section = browser.raw("https://app.example/").section;
+    browser.raw = (url) => ({
+      ...new FakeBrowser().raw(url),
+      document: {
+        kind: "document",
+        children: [
+          {
+            kind: "element",
+            name: "SCRIPT",
+            attributes: [],
+            children: [{ kind: "text", value: huge }],
+          },
+          card,
+        ],
+      },
+      ...(section === undefined ? {} : { section }),
+    });
+
+    const { snapshot, evidence, blueprint } = await manager.capture(
+      session.id,
+      ".card",
+    );
+
+    // The section's evidence is small; the page it is read in is not.
+    expect(evidence.map((item) => item.kind)).toContain("dom");
+    expect(snapshot.limitations).toContain("blueprint_not_derived");
+    expect(blueprint).toBeUndefined();
+  }, 30_000);
+
+  it("stores nothing when the browser finds no section", async () => {
+    const { manager, session, browser, events, snapshotStore } = await loaded();
+    browser.raw = (url) => new FakeBrowser().raw(url);
+
+    expect(
+      await rejection(manager.capture(session.id, ".gone")),
+    ).toBeInstanceOf(SectionNotFoundError);
+    expect(events).toStrictEqual([]);
+    expect(snapshotStore.snapshots).toHaveLength(0);
+  });
+
+  it("captures the section at each viewport of a scan, and fails only those where it is not found", async () => {
+    const { manager, session, browser } = await loaded();
+    const found = browser.raw;
+    browser.raw = (url) =>
+      browser.size.width === 768 ? new FakeBrowser().raw(url) : found(url);
+
+    const scanned = await manager.scan(
+      session.id,
+      "https://app.example/app/home",
+      [namedViewports.mobile, namedViewports.tablet, namedViewports.desktop],
+      { beforeViewport: () => true, afterNavigation: () => true },
+      ".card",
+    );
+
+    expect(
+      browser.calls.filter((call) => call.startsWith("capture")),
+    ).toStrictEqual(["capture 0 .card", "capture 0 .card", "capture 0 .card"]);
+    expect(
+      scanned.map((viewport) =>
+        "error" in viewport
+          ? viewport.error instanceof SectionNotFoundError
+          : viewport.capture?.snapshot.section,
+      ),
+    ).toStrictEqual([".card", true, ".card"]);
+  });
+});
+
 describe("SessionManager capture blueprints", () => {
   async function loaded(url: string) {
     const context = setup(publicDns);
@@ -1242,7 +1511,7 @@ describe("SessionManager capture blueprints", () => {
     const { blueprint } = await manager.capture(session.id);
 
     const layout =
-      blueprint?.schemaVersion === 6 ? blueprint.layout : undefined;
+      blueprint?.schemaVersion === 7 ? blueprint.layout : undefined;
     expect(layout?.page).toStrictEqual({
       width: 1501,
       height: 3000,
@@ -1275,7 +1544,7 @@ describe("SessionManager capture blueprints", () => {
     const { blueprint } = await manager.capture(session.id);
 
     expect(
-      blueprint?.schemaVersion === 6 ? blueprint.states : undefined,
+      blueprint?.schemaVersion === 7 ? blueprint.states : undefined,
     ).toMatchObject({
       targets: 2,
       focusable: 1,
@@ -1286,7 +1555,7 @@ describe("SessionManager capture blueprints", () => {
     const second = await manager.capture(session.id);
 
     expect(
-      second.blueprint?.schemaVersion === 6 ? second.blueprint.states : 0,
+      second.blueprint?.schemaVersion === 7 ? second.blueprint.states : 0,
     ).toBeNull();
     expect(second.blueprint?.limitations).toContain("states_not_captured");
   });
@@ -1316,7 +1585,7 @@ describe("SessionManager capture blueprints", () => {
     const { blueprint, evidence } = await manager.capture(session.id);
 
     expect(
-      blueprint?.schemaVersion === 6
+      blueprint?.schemaVersion === 7
         ? blueprint.tokens.customProperties
         : undefined,
     ).toStrictEqual([{ name: "--brand", value: "#333333" }]);
@@ -1355,14 +1624,14 @@ describe("SessionManager capture blueprints", () => {
 
     expect(stored.snapshot.limitations).toStrictEqual(["css_too_large"]);
     expect(
-      stored.blueprint?.schemaVersion === 6
+      stored.blueprint?.schemaVersion === 7
         ? stored.blueprint.layout.breakpoints
         : undefined,
     ).toStrictEqual([{ feature: "min-width", width: "768px", conditions: 1 }]);
     expect(stored.blueprint?.limitations).toStrictEqual(["css_too_large"]);
     expect(unread.snapshot.limitations).toStrictEqual(["css_too_large"]);
     expect(
-      unread.blueprint?.schemaVersion === 6
+      unread.blueprint?.schemaVersion === 7
         ? unread.blueprint.layout.breakpoints
         : undefined,
     ).toStrictEqual([]);
@@ -1966,6 +2235,7 @@ describe("blueprint queries", () => {
         projectId: a,
         url: "https://app.example/",
         viewport: { width: 1280, height: 800 },
+        section: null,
         capturedAt: "2026-11-30T10:00:00.000Z",
         complete: true,
         limitations: ["blueprint_not_derived"],

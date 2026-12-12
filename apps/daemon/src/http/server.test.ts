@@ -5,10 +5,12 @@ import {
   type BlueprintV3,
   type BlueprintV4,
   type BlueprintV5,
+  type BlueprintV6,
   type Browser,
   BrowserUnavailableError,
   CaptureTimeoutError,
   evidencePolicy,
+  InvalidSectionError,
   type RawCapture,
   type HostResolver,
   type NavigationOutcome,
@@ -90,7 +92,7 @@ const browserScript: {
   unavailable: boolean;
   calls: string[];
   onRevalidate: () => Promise<void>;
-  capture: (url: string) => Promise<RawCapture>;
+  capture: (url: string, section?: string) => Promise<RawCapture>;
 } = {
   outcome: (url) => ({
     kind: "loaded",
@@ -106,6 +108,32 @@ const browserScript: {
   onRevalidate: () => Promise.resolve(),
   capture: (url) => Promise.resolve(rawCapture(url)),
 };
+
+/**
+ * The browser's answer to a section: refused for `main >>`, not found for
+ * `.gone`, and otherwise the page's paragraph, the first of two matches.
+ */
+function sectionCapture(url: string, section?: string): Promise<RawCapture> {
+  const raw = rawCapture(url);
+  if (section === "main >>") {
+    return Promise.reject(new InvalidSectionError());
+  }
+  const element =
+    raw.document.kind === "document" ? raw.document.children[0] : undefined;
+  return Promise.resolve(
+    section === undefined || section === ".gone" || element === undefined
+      ? raw
+      : {
+          ...raw,
+          section: {
+            element,
+            matches: 2,
+            box: { x: 0, y: 900, width: 1280, height: 40 },
+            ancestors: [],
+          },
+        },
+  );
+}
 
 /** A page with a secret in its markup, as the browser would report it. */
 function rawCapture(url: string): RawCapture {
@@ -254,8 +282,8 @@ const scriptedBrowser: Browser = {
     let current = "about:blank";
     let size = { width: 1280, height: 800 };
     return Promise.resolve({
-      capture: async () => ({
-        ...(await browserScript.capture(current)),
+      capture: async (section) => ({
+        ...(await browserScript.capture(current, section)),
         viewport: size,
       }),
       resize: (viewport) => {
@@ -459,7 +487,7 @@ describe("service status", () => {
           deep: ["mobile", "tablet", "desktop"],
         },
         evidenceKinds: ["screenshot", "dom", "css"],
-        blueprintSchemaVersions: [1, 2, 3, 4, 5, 6],
+        blueprintSchemaVersions: [1, 2, 3, 4, 5, 6, 7],
         viewports: ["mobile", "tablet", "desktop"],
         events: true,
       },
@@ -1764,6 +1792,75 @@ describe("captures and evidence", () => {
     ]);
   });
 
+  it("captures the section given, and answers 422 when the browser refuses it or finds none", async () => {
+    const { server, projectId, sessionId } = await opened();
+    browserScript.capture = sectionCapture;
+    const captureOf = (payload: unknown) =>
+      server.inject({
+        method: "POST",
+        url: `/api/v1/sessions/${sessionId}/capture`,
+        headers: authorized,
+        payload: payload as Record<string, unknown>,
+      });
+
+    const page = await capture(server, sessionId);
+    const section = await captureOf({ section: "p" });
+    const snapshotId = section.json<{ id: string }>().id;
+    const blueprint = await server.inject({
+      url: `/api/v1/projects/${projectId}/blueprint?snapshotId=${snapshotId}`,
+      headers: authorized,
+    });
+    const latest = await server.inject({
+      url: `/api/v1/projects/${projectId}/blueprint`,
+      headers: authorized,
+    });
+    const refused = await captureOf({ section: "main >>" });
+    const missing = await captureOf({ section: ".gone" });
+
+    expect(page.json()).toMatchObject({ section: null });
+    expect(section.statusCode).toBe(201);
+    expect(section.json()).toMatchObject({ section: "p" });
+    expect(blueprint.json()).toMatchObject({
+      schemaVersion: 7,
+      target: {
+        section: {
+          selector: "p",
+          matches: 2,
+          box: { x: 0, y: 900, width: 1280, height: 40 },
+        },
+      },
+    });
+    expect(latest.json<{ id: string }>().id).toBe(
+      page.json<{ blueprintId: string }>().blueprintId,
+    );
+    expect(refused.statusCode).toBe(422);
+    expect(errorOf(refused.body).code).toBe("invalid_section");
+    expect(missing.statusCode).toBe(422);
+    expect(errorOf(missing.body).code).toBe("section_not_found");
+  });
+
+  it.each([
+    ["an empty section", { section: "" }],
+    ["a blank section", { section: "   " }],
+    ["a section over 300 characters", { section: "a".repeat(301) }],
+    ["a section over 300 units", { section: "\u{1F600}".repeat(151) }],
+    ["a section with a control character", { section: "p\u0000" }],
+    ["a section that is not text", { section: 1 }],
+    ["an unknown field", { depth: 2 }],
+  ])("answers 400 to a capture of %s", async (_description, payload) => {
+    const { server, sessionId } = await opened();
+
+    const response = await server.inject({
+      method: "POST",
+      url: `/api/v1/sessions/${sessionId}/capture`,
+      headers: authorized,
+      payload,
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(errorOf(response.body).code).toBe("invalid_request");
+  });
+
   it("answers 422 when the page left the scope and 504 when the capture times out", async () => {
     const { server, sessionId } = await opened();
 
@@ -1832,11 +1929,15 @@ describe("captures and evidence", () => {
 
     expect(latest.statusCode).toBe(200);
     expect(latest.json()).toMatchObject({
-      schemaVersion: 6,
+      schemaVersion: 7,
       kind: "reference",
       id: captured.blueprintId,
       projectId,
-      target: { url: "https://app.example/app/home", state: "default" },
+      target: {
+        url: "https://app.example/app/home",
+        state: "default",
+        section: null,
+      },
       style: {
         samples: [],
         colors: [{ value: "rgb(255, 0, 0)", elements: 1 }],
@@ -2053,6 +2154,46 @@ describe("captures and evidence", () => {
     expect(listed.json()).toStrictEqual({ jobs: [done] });
     expect(snapshot.statusCode).toBe(200);
     expect(submitted.body + listed.body).not.toContain("secret");
+  });
+
+  it("scans a section, recording it in the job, and fails a scan where it is not found", async () => {
+    const { server, projectId, sessionId } = await opened();
+    browserScript.capture = sectionCapture;
+    const scan = (section: unknown) =>
+      server.inject({
+        method: "POST",
+        url: "/api/v1/scans",
+        headers: authorized,
+        payload: {
+          projectId,
+          sessionId,
+          url: "https://app.example/app/next",
+          section,
+        },
+      });
+
+    const found = await scan("p");
+    const done = await finished(server, found.json<JobJson>().id);
+    const missing = await scan(".gone");
+    const failed = await finished(server, missing.json<JobJson>().id);
+    const blank = await scan(" ");
+
+    expect(found.statusCode).toBe(202);
+    expect(found.json()).toMatchObject({ section: "p", state: "queued" });
+    expect(done).toMatchObject({ section: "p", state: "completed" });
+    const snapshot = await server.inject({
+      url: `/api/v1/snapshots/${done.result?.captures[0]?.snapshotId ?? ""}`,
+      headers: authorized,
+    });
+    expect(snapshot.json()).toMatchObject({ section: "p" });
+    expect(failed).toMatchObject({
+      section: ".gone",
+      state: "failed",
+      error: "section_not_found",
+      result: null,
+    });
+    expect(blank.statusCode).toBe(400);
+    expect(errorOf(blank.body).code).toBe("invalid_request");
   });
 
   it("scans at the viewports asked, narrowest first, and reads a blueprint by viewport", async () => {
@@ -2564,7 +2705,7 @@ describe("captures and evidence", () => {
     }
   });
 
-  it.each([1, 2, 3, 4, 5] as const)(
+  it.each([1, 2, 3, 4, 5, 6] as const)(
     "returns a blueprint stored as schema version %i as it was stored",
     async (version) => {
       const database = SqliteWorkspaceDatabase.open(":memory:");
@@ -2574,8 +2715,8 @@ describe("captures and evidence", () => {
         blueprintId: string;
       }>();
 
-      // Store the blueprint again as that schema version had it: without
-      // states, in version 4 without components, in version 3 without
+      // Store the blueprint again as that schema version had it: without a
+      // section, in version 5 without states, in version 4 without components, in version 3 without
       // accessibility, in version 2 without tokens, and in version 1 without
       // layout.
       const store = database.snapshots;
@@ -2583,11 +2724,12 @@ describe("captures and evidence", () => {
       const snapshot = store.findSnapshot(snapshotId);
       const evidence = store.listEvidence(snapshotId);
       const derived = store.findBlueprintOfSnapshot(snapshotId);
-      if (snapshot === undefined || derived?.schemaVersion !== 6) {
-        throw new Error("The capture has no blueprint of schema version 6.");
+      if (snapshot === undefined || derived?.schemaVersion !== 7) {
+        throw new Error("The capture has no blueprint of schema version 7.");
       }
       const {
         schemaVersion,
+        target: { section, ...target },
         layout,
         tokens,
         accessibility,
@@ -2602,25 +2744,42 @@ describe("captures and evidence", () => {
         accessibility?.roles.button,
         components.found,
         states?.targets,
-      ]).toStrictEqual([6, 1, 1, 1, 0, 0]);
+        section,
+      ]).toStrictEqual([7, 1, 1, 1, 0, 0, null]);
+      const page = { ...fields, target };
       const stored:
-        BlueprintV1 | BlueprintV2 | BlueprintV3 | BlueprintV4 | BlueprintV5 =
+        | BlueprintV1
+        | BlueprintV2
+        | BlueprintV3
+        | BlueprintV4
+        | BlueprintV5
+        | BlueprintV6 =
         version === 1
-          ? { ...fields, schemaVersion: 1 }
+          ? { ...page, schemaVersion: 1 }
           : version === 2
-            ? { ...fields, schemaVersion: 2, layout }
+            ? { ...page, schemaVersion: 2, layout }
             : version === 3
-              ? { ...fields, schemaVersion: 3, layout, tokens }
+              ? { ...page, schemaVersion: 3, layout, tokens }
               : version === 4
-                ? { ...fields, schemaVersion: 4, layout, tokens, accessibility }
-                : {
-                    ...fields,
-                    schemaVersion: 5,
-                    layout,
-                    tokens,
-                    accessibility,
-                    components,
-                  };
+                ? { ...page, schemaVersion: 4, layout, tokens, accessibility }
+                : version === 5
+                  ? {
+                      ...page,
+                      schemaVersion: 5,
+                      layout,
+                      tokens,
+                      accessibility,
+                      components,
+                    }
+                  : {
+                      ...page,
+                      schemaVersion: 6,
+                      layout,
+                      tokens,
+                      accessibility,
+                      components,
+                      states,
+                    };
       store.deleteSnapshot(snapshotId);
       store.addSnapshot(snapshot, evidence, stored);
 
@@ -2652,13 +2811,16 @@ describe("captures and evidence", () => {
           : `## Accessibility\n\nNot recorded: a blueprint of schema version ${String(version)} has no accessibility.\n`,
       );
       expect(markdown.body).toContain(
-        version === 5
+        version >= 5
           ? "## Components\n\nInferred from"
           : `## Components\n\nNot recorded: a blueprint of schema version ${String(version)} has no components.\n`,
       );
       expect(markdown.body).toContain(
-        `## States\n\nNot recorded: a blueprint of schema version ${String(version)} has no states.\n`,
+        version === 6
+          ? "## States\n\nForced by the browser"
+          : `## States\n\nNot recorded: a blueprint of schema version ${String(version)} has no states.\n`,
       );
+      expect(markdown.body).not.toContain("- Section:");
     },
   );
 

@@ -7,16 +7,18 @@ import {
   evidenceKinds,
   isSha256,
 } from "./snapshot.js";
+import { isSectionSelector } from "./section.js";
 
 /** The blueprint schema version this code writes. */
-export const blueprintSchemaVersion = 6;
+export const blueprintSchemaVersion = 7;
 
 /**
  * The blueprint schema versions this code reads. A stored blueprint keeps the
  * version it was derived with: version 1 has no layout, version 2 no tokens,
- * version 3 no accessibility, version 4 no components, version 5 no states.
+ * version 3 no accessibility, version 4 no components, version 5 no states,
+ * version 6 no section.
  */
-export const blueprintSchemaVersions = [1, 2, 3, 4, 5, 6] as const;
+export const blueprintSchemaVersions = [1, 2, 3, 4, 5, 6, 7] as const;
 
 /** Bounds on what a blueprint holds. */
 export const blueprintLimits = {
@@ -464,7 +466,13 @@ export const notCovered = [
   "frames",
   "shadow_roots",
   "canvas_content",
+  "outside_section",
 ] as const;
+
+/** What a blueprint of schema version 1 to 6, never of a section, leaves out. */
+const pageNotCovered = notCovered.filter(
+  (entry) => entry !== "outside_section",
+);
 
 /** A value and how many rendered elements use it. */
 export interface UsageCount {
@@ -987,8 +995,40 @@ export interface BlueprintV6 extends BlueprintFields {
 }
 
 /**
+ * The part of the page a blueprint observes, when it is not the whole page:
+ * the selector the caller gave, how many elements it matched, and the box of
+ * the first, which is the section.
+ */
+export interface BlueprintSection {
+  /** As the caller wrote it, with its secrets redacted. */
+  readonly selector: string;
+  readonly matches: number;
+  readonly box: LayoutBox;
+}
+
+/**
+ * A blueprint as this code derives it: its layout, tokens, accessibility,
+ * components and states, of the whole page or of one section of it, which
+ * `target.section` gives. Everything observed then comes from the section's
+ * element and its descendants, and `coverage.notCovered` lists
+ * `outside_section`.
+ */
+export interface BlueprintV7 extends Omit<BlueprintFields, "target"> {
+  readonly schemaVersion: 7;
+  readonly target: BlueprintFields["target"] & {
+    /** `null` for the whole page. */
+    readonly section: BlueprintSection | null;
+  };
+  readonly layout: BlueprintLayout;
+  readonly tokens: BlueprintTokens;
+  readonly accessibility: BlueprintAccessibility | null;
+  readonly components: BlueprintComponents;
+  readonly states: BlueprintStates | null;
+}
+
+/**
  * A reference blueprint: what one snapshot shows of a page, derived once and
- * never rewritten, of schema version 1 to 6. Plain data, as it is stored
+ * never rewritten, of schema version 1 to 7. Plain data, as it is stored
  * and returned. Every text in it comes from the page, sanitized: it is
  * untrusted data, not instructions.
  */
@@ -998,7 +1038,8 @@ export type Blueprint =
   | BlueprintV3
   | BlueprintV4
   | BlueprintV5
-  | BlueprintV6;
+  | BlueprintV6
+  | BlueprintV7;
 
 // ---------------------------------------------------------------------------
 // Validation of stored or received blueprints. Written by hand: the core has
@@ -1379,22 +1420,30 @@ const states: Check = (value) =>
   (value as BlueprintStates).targets <= blueprintLimits.stateTargets &&
   (value as BlueprintStates).focusable <= (value as BlueprintStates).targets;
 
-// The fields of every schema version but `schemaVersion`, `layout`,
-// `tokens`, `accessibility`, `components`, `states` and `limitations`.
+const targetFields: Readonly<Record<string, Check>> = {
+  url: text(4096),
+  title: text(blueprintLimits.titleLength),
+  language: text(blueprintLimits.languageLength),
+  viewport,
+  capturedAt: timestamp,
+  state: literal("default"),
+};
+
+const section = exactly({
+  selector: isSectionSelector,
+  matches: positive,
+  box,
+});
+
+// The fields of every schema version but `schemaVersion`, `target`,
+// `coverage`, `layout`, `tokens`, `accessibility`, `components`, `states`
+// and `limitations`.
 const fields: Readonly<Record<string, Check>> = {
   kind: literal("reference"),
   id: uuid,
   projectId: uuid,
   referenceId: (value) => value === null || uuid(value),
   revision: literal(1),
-  target: exactly({
-    url: text(4096),
-    title: text(blueprintLimits.titleLength),
-    language: text(blueprintLimits.languageLength),
-    viewport,
-    capturedAt: timestamp,
-    state: literal("default"),
-  }),
   structure: exactly({
     headings: list(
       exactly({
@@ -1444,14 +1493,6 @@ const fields: Readonly<Record<string, Check>> = {
       styleSampleElements.length,
     ),
   }),
-  coverage: exactly({
-    pages: literal(1),
-    viewports: (value) =>
-      Array.isArray(value) && value.length === 1 && viewport(value[0]),
-    states: (value) =>
-      Array.isArray(value) && value.length === 1 && value[0] === "default",
-    notCovered: list(oneOf(notCovered), notCovered.length, true),
-  }),
   provenance: exactly({
     snapshotId: uuid,
     evidence: list(
@@ -1467,9 +1508,41 @@ const fields: Readonly<Record<string, Check>> = {
   }),
 };
 
+const coverageOf = (entries: readonly string[]) =>
+  exactly({
+    pages: literal(1),
+    viewports: (value) =>
+      Array.isArray(value) && value.length === 1 && viewport(value[0]),
+    states: (value) =>
+      Array.isArray(value) && value.length === 1 && value[0] === "default",
+    notCovered: list(oneOf(entries), entries.length, true),
+  });
+
+// The fields of a whole page's blueprint of schema version 1 to 6.
+const pageFields: Readonly<Record<string, Check>> = {
+  ...fields,
+  target: exactly(targetFields),
+  coverage: coverageOf(pageNotCovered),
+};
+
+/**
+ * A version 7 target and coverage: a section's blueprint, and only one,
+ * leaves out what lies outside it.
+ */
+const sectionCoverage: Check = (value) => {
+  const blueprint = value as {
+    readonly target?: { readonly section?: unknown };
+    readonly coverage?: { readonly notCovered?: readonly unknown[] };
+  };
+  return (
+    (blueprint.target?.section !== null) ===
+    (blueprint.coverage?.notCovered?.includes("outside_section") ?? false)
+  );
+};
+
 const isVersion1 = exactly({
   schemaVersion: literal(1),
-  ...fields,
+  ...pageFields,
   limitations: list(
     oneOf(version1Limitations),
     version1Limitations.length,
@@ -1479,7 +1552,7 @@ const isVersion1 = exactly({
 
 const isVersion2 = exactly({
   schemaVersion: literal(2),
-  ...fields,
+  ...pageFields,
   layout,
   limitations: list(
     oneOf(version2Limitations),
@@ -1490,7 +1563,7 @@ const isVersion2 = exactly({
 
 const isVersion3 = exactly({
   schemaVersion: literal(3),
-  ...fields,
+  ...pageFields,
   layout,
   tokens,
   limitations: list(
@@ -1502,7 +1575,7 @@ const isVersion3 = exactly({
 
 const isVersion4 = exactly({
   schemaVersion: literal(4),
-  ...fields,
+  ...pageFields,
   layout,
   tokens,
   accessibility: (value) => value === null || accessibility(value),
@@ -1515,7 +1588,7 @@ const isVersion4 = exactly({
 
 const isVersion5 = exactly({
   schemaVersion: literal(5),
-  ...fields,
+  ...pageFields,
   layout,
   tokens,
   accessibility: (value) => value === null || accessibility(value),
@@ -1529,7 +1602,7 @@ const isVersion5 = exactly({
 
 const isVersion6 = exactly({
   schemaVersion: literal(6),
-  ...fields,
+  ...pageFields,
   layout,
   tokens,
   accessibility: (value) => value === null || accessibility(value),
@@ -1542,9 +1615,27 @@ const isVersion6 = exactly({
   ),
 });
 
+const isVersion7 = (value: unknown) =>
+  exactly({
+    schemaVersion: literal(7),
+    ...fields,
+    target: exactly({ ...targetFields, section: nullable(section) }),
+    coverage: coverageOf(notCovered),
+    layout,
+    tokens,
+    accessibility: (entry) => entry === null || accessibility(entry),
+    components,
+    states: nullable(states),
+    limitations: list(
+      oneOf(blueprintLimitations),
+      blueprintLimitations.length,
+      true,
+    ),
+  })(value) && sectionCoverage(value);
+
 /**
  * Checks that `value` is a blueprint this code can read: exactly the fields
- * of schema version 1 to 6, within their bounds. Raises
+ * of schema version 1 to 7, within their bounds. Raises
  * `CaptureValidationError` with the code `invalid_blueprint` otherwise; an
  * unsupported schema version is rejected, never guessed.
  */
@@ -1555,11 +1646,12 @@ export function parseBlueprint(value: unknown): Blueprint {
     !isVersion3(value) &&
     !isVersion4(value) &&
     !isVersion5(value) &&
-    !isVersion6(value)
+    !isVersion6(value) &&
+    !isVersion7(value)
   ) {
     throw new CaptureValidationError(
       "invalid_blueprint",
-      "A blueprint must hold exactly the fields of schema version 1 to 6, within their bounds.",
+      "A blueprint must hold exactly the fields of schema version 1 to 7, within their bounds.",
     );
   }
 

@@ -48,6 +48,8 @@ export {
   type BlueprintV4,
   type BlueprintV5,
   type BlueprintV6,
+  type BlueprintV7,
+  type BlueprintSection,
   type BlueprintState,
   type BlueprintStates,
   type ElementState,
@@ -187,15 +189,22 @@ export {
   type SanitizedDocument,
   sanitizeUrl,
 } from "./domain/sanitize.js";
+export {
+  isSectionSelector,
+  recordedSection,
+  sectionSelectorLength,
+} from "./domain/section.js";
 export type { ArtifactStore } from "./application/artifact-store.js";
 export type { CaptureIdSource } from "./application/capture-id-source.js";
 export type { SnapshotStore } from "./application/snapshot-store.js";
-export type { RawCapture } from "./application/browser.js";
+export type { RawCapture, RawSection } from "./application/browser.js";
 export {
   BlueprintNotFoundError,
   CaptureNotInScopeError,
   CaptureTimeoutError,
   EvidenceNotFoundError,
+  InvalidSectionError,
+  SectionNotFoundError,
   SnapshotNotFoundError,
   UnsupportedViewportError,
 } from "./application/capture-errors.js";

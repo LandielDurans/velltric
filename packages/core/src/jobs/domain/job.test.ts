@@ -31,6 +31,7 @@ const job: Job = {
   kind: "scan",
   profile: "quick",
   viewports: ["desktop"],
+  section: null,
   state: "queued",
   stage: null,
   targetUrl: "https://app.example/",

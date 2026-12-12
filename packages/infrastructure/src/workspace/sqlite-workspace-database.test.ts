@@ -140,6 +140,12 @@ const version6Schema = [
   "CREATE INDEX jobs_by_project ON jobs (project_id, created_at)",
 ];
 
+const version7Schema = [
+  ...version6Schema,
+  `ALTER TABLE jobs ADD COLUMN viewports TEXT NOT NULL DEFAULT '["desktop"]'
+    CHECK (json_valid(viewports))`,
+];
+
 /** Handles opened by a test; every one is closed after the test. */
 const openHandles: { close(): unknown }[] = [];
 let directory: string | undefined;
@@ -277,13 +283,13 @@ describe("SqliteWorkspaceDatabase", () => {
     ).toBe("Checkout redesign");
   });
 
-  it("creates the whole schema at version 7 in an empty database", () => {
+  it("creates the whole schema at version 8 in an empty database", () => {
     const location = databasePath();
     openDatabase(location).close();
 
     const raw = openRaw(location);
 
-    expect(raw.pragma("user_version", { simple: true })).toBe(7);
+    expect(raw.pragma("user_version", { simple: true })).toBe(8);
     expect(
       raw
         .prepare(
@@ -302,7 +308,7 @@ describe("SqliteWorkspaceDatabase", () => {
     ]);
   });
 
-  it("upgrades a version 1 database to version 7 and keeps its projects", () => {
+  it("upgrades a version 1 database to version 8 and keeps its projects", () => {
     const location = databasePath();
     const raw = new Database(location);
     raw.exec(
@@ -327,10 +333,10 @@ describe("SqliteWorkspaceDatabase", () => {
     ).toStrictEqual([]);
     database.close();
     const check = openRaw(location);
-    expect(check.pragma("user_version", { simple: true })).toBe(7);
+    expect(check.pragma("user_version", { simple: true })).toBe(8);
   });
 
-  it("upgrades a version 2 database to version 7 and keeps its projects and references", () => {
+  it("upgrades a version 2 database to version 8 and keeps its projects and references", () => {
     const location = databasePath();
     writeRaw(location, version2Schema, 2);
     const raw = new Database(location);
@@ -355,10 +361,10 @@ describe("SqliteWorkspaceDatabase", () => {
       database.scopeGrants.listGrants(ProjectId.from(firstId)),
     ).toStrictEqual([]);
     database.close();
-    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(7);
+    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(8);
   });
 
-  it("upgrades a version 3 database to version 7 and keeps its scope grants", () => {
+  it("upgrades a version 3 database to version 8 and keeps its scope grants", () => {
     const location = databasePath();
     writeRaw(location, version3Schema, 3);
     const raw = new Database(location);
@@ -383,7 +389,7 @@ describe("SqliteWorkspaceDatabase", () => {
       database.snapshots.listSnapshots(ProjectId.from(firstId), 10),
     ).toStrictEqual([]);
     database.close();
-    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(7);
+    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(8);
   });
 
   it.each([
@@ -514,7 +520,7 @@ describe("SqliteWorkspaceDatabase", () => {
     },
   );
 
-  it("upgrades a version 4 database to version 7 and keeps its snapshots and evidence", () => {
+  it("upgrades a version 4 database to version 8 and keeps its snapshots and evidence", () => {
     const location = databasePath();
     writeRaw(location, version4Schema, 4);
     const raw = new Database(location);
@@ -548,7 +554,7 @@ describe("SqliteWorkspaceDatabase", () => {
       database.snapshots.findLatestBlueprint(ProjectId.from(firstId)),
     ).toBeUndefined();
     database.close();
-    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(7);
+    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(8);
   });
 
   it("refuses a version 4 database that lacks its evidence table", () => {
@@ -562,7 +568,7 @@ describe("SqliteWorkspaceDatabase", () => {
     expect(fileDigest(location)).toBe(before);
   });
 
-  it("upgrades a version 5 database to version 7 and keeps its projects", () => {
+  it("upgrades a version 5 database to version 8 and keeps its projects", () => {
     const location = databasePath();
     writeRaw(location, version5Schema, 5);
     const raw = new Database(location);
@@ -578,10 +584,10 @@ describe("SqliteWorkspaceDatabase", () => {
     ).toBe("Kept");
     expect(database.jobs.list(ProjectId.from(firstId), 10)).toStrictEqual([]);
     database.close();
-    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(7);
+    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(8);
   });
 
-  it("upgrades a version 6 database to version 7, its jobs planned from what they captured", () => {
+  it("upgrades a version 6 database to version 8, its jobs planned from what they captured", () => {
     const location = databasePath();
     writeRaw(location, version6Schema, 6);
     const raw = new Database(location);
@@ -654,7 +660,54 @@ describe("SqliteWorkspaceDatabase", () => {
       },
     ]);
     database.close();
-    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(7);
+    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(8);
+  });
+
+  it("upgrades a version 7 database to version 8, its snapshots and jobs of the whole page", () => {
+    const location = databasePath();
+    writeRaw(location, version7Schema, 7);
+    const raw = new Database(location);
+    raw
+      .prepare("INSERT INTO projects (id, name) VALUES (?, ?)")
+      .run(firstId, "Kept");
+    const snapshotId = "01890000-0000-7000-a000-000000000500";
+    raw
+      .prepare(
+        "INSERT INTO snapshots (id, project_id, url, viewport_width, viewport_height, captured_at, complete, limitations) VALUES (?, ?, 'https://a.example/', 1280, 800, '2026-11-30T10:00:00.000Z', 1, '[]')",
+      )
+      .run(snapshotId, firstId);
+    raw
+      .prepare(
+        "INSERT INTO jobs (id, project_id, session_id, kind, profile, viewports, state, stage, target_url, created_at, started_at, finished_at, result, error, limitations) VALUES (?, ?, ?, 'scan', 'quick', '[\"desktop\"]', 'queued', NULL, 'https://a.example/', '2026-11-30T10:00:00.000Z', NULL, NULL, NULL, NULL, '[]')",
+      )
+      .run(
+        "01890000-0000-7000-a000-000000000001",
+        firstId,
+        "01890000-0000-7000-9000-000000000001",
+      );
+    raw.close();
+
+    const database = openDatabase(location);
+
+    expect(
+      database.snapshots.findSnapshot(SnapshotId.from(snapshotId))?.section,
+    ).toBeNull();
+    expect(
+      database.jobs.list(ProjectId.from(firstId), 10).map((job) => job.section),
+    ).toStrictEqual([null]);
+    database.close();
+    expect(openRaw(location).pragma("user_version", { simple: true })).toBe(8);
+  });
+
+  it("refuses a version 7 database that lacks its viewports column", () => {
+    const location = databasePath();
+    writeRaw(location, version6Schema, 7);
+    const before = fileDigest(location);
+
+    const error = thrownBy(() => openDatabase(location));
+
+    expect(error).toHaveProperty("reason", "not_a_project_database");
+    expect(fileDigest(location)).toBe(before);
   });
 
   it("refuses a version 6 database that lacks its jobs index", () => {
@@ -679,7 +732,7 @@ describe("SqliteWorkspaceDatabase", () => {
     expect(fileDigest(location)).toBe(before);
   });
 
-  it("opens a version 7 database without modifying it", () => {
+  it("opens a version 8 database without modifying it", () => {
     const location = databasePath();
     openDatabase(location).close();
     const before = fileDigest(location);
@@ -693,7 +746,7 @@ describe("SqliteWorkspaceDatabase", () => {
     const location = databasePath();
     const raw = openRaw(location);
     raw.exec("CREATE TABLE projects (id TEXT, name TEXT, extra TEXT)");
-    raw.pragma("user_version = 8");
+    raw.pragma("user_version = 9");
     raw.close();
     const before = fileDigest(location);
 
@@ -1069,6 +1122,7 @@ describe("SqliteWorkspaceDatabase.eraseProject", () => {
         projectId,
         url: "https://a.example/",
         viewport: { width: 1280, height: 800 },
+        section: null,
         capturedAt: "2026-11-30T10:00:00.000Z",
         complete: true,
         limitations: [],
@@ -1092,6 +1146,7 @@ describe("SqliteWorkspaceDatabase.eraseProject", () => {
       kind: "scan",
       profile: "quick",
       viewports: ["desktop"],
+      section: null,
       state: "queued",
       stage: null,
       targetUrl: "https://a.example/",

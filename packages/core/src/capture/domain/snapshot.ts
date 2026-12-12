@@ -153,6 +153,11 @@ export interface Snapshot {
   /** The page URL, without credentials, query string or fragment. */
   readonly url: string;
   readonly viewport: Viewport;
+  /**
+   * The selector of the section the snapshot was restricted to, as recorded
+   * (see `recordedSection`), or `null` for the whole page.
+   */
+  readonly section: string | null;
   /** When the capture happened, as an ISO 8601 UTC timestamp. */
   readonly capturedAt: string;
   /** False when some evidence was too large to be stored. */

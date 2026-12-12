@@ -5,6 +5,7 @@ import {
   jobBody,
   jobListBody,
   scanRequest,
+  captureRequest,
   addReferenceRequest,
   blueprintBody,
   blueprintQuery,
@@ -351,6 +352,7 @@ describe("snapshot contract", () => {
     projectId: "p",
     url: "https://a.example/app",
     viewport: { width: 1280, height: 800 },
+    section: null,
     capturedAt: "2026-11-29T12:00:00.000Z",
     complete: true,
     limitations: ["frames_not_captured"],
@@ -360,6 +362,16 @@ describe("snapshot contract", () => {
   it("accepts the documented shapes", () => {
     expect(evidenceBody.safeParse(evidence).success).toBe(true);
     expect(snapshotBody.safeParse(snapshot).success).toBe(true);
+    expect(
+      snapshotBody.safeParse({ ...snapshot, section: "#pricing > .card" })
+        .success,
+    ).toBe(true);
+    expect(
+      snapshotBody.safeParse({ ...snapshot, section: "a".repeat(301) }).success,
+    ).toBe(false);
+    expect(
+      snapshotBody.safeParse({ ...snapshot, section: undefined }).success,
+    ).toBe(false);
     expect(snapshotListBody.safeParse({ snapshots: [snapshot] }).success).toBe(
       true,
     );
@@ -780,6 +792,24 @@ describe("blueprint contract", () => {
     states,
     limitations: ["components_truncated", "states_truncated"],
   };
+  const version7 = {
+    ...version6,
+    schemaVersion: 7,
+    target: { ...version6.target, section: null },
+  };
+  const sectionOf = (section: Record<string, unknown>) => ({
+    ...version7,
+    target: { ...version7.target, section },
+    coverage: {
+      ...version7.coverage,
+      notCovered: [...version7.coverage.notCovered, "outside_section"],
+    },
+  });
+  const section = {
+    selector: "#pricing > .card",
+    matches: 2,
+    box: { x: 0, y: 900, width: 1280, height: 400 },
+  };
   const groupOf = (change: Record<string, unknown>) => ({
     ...version6,
     states: {
@@ -796,6 +826,15 @@ describe("blueprint contract", () => {
     expect(blueprintBody.parse(version4)).toStrictEqual(version4);
     expect(blueprintBody.parse(version5)).toStrictEqual(version5);
     expect(blueprintBody.parse(version6)).toStrictEqual(version6);
+    expect(blueprintBody.parse(version7)).toStrictEqual(version7);
+    expect(blueprintBody.parse(sectionOf(section))).toStrictEqual(
+      sectionOf(section),
+    );
+    expect(
+      blueprintBody.safeParse(
+        sectionOf({ ...section, selector: "a".repeat(300) }),
+      ).success,
+    ).toBe(true);
     expect(
       blueprintBody.safeParse({
         ...version6,
@@ -943,6 +982,7 @@ describe("blueprint contract", () => {
       projectId: "p",
       url: "https://a.example/app",
       viewport: { width: 1280, height: 800 },
+      section: ".card",
       capturedAt: "2026-11-29T12:00:00.000Z",
       complete: true,
       limitations: ["blueprint_not_derived"],
@@ -962,7 +1002,42 @@ describe("blueprint contract", () => {
   });
 
   it.each<[string, unknown]>([
-    ["a newer schema version", { ...version6, schemaVersion: 7 }],
+    ["a newer schema version", { ...version7, schemaVersion: 8 }],
+    ["version 6 with a section", { ...sectionOf(section), schemaVersion: 6 }],
+    ["version 6 with no section", { ...version7, schemaVersion: 6 }],
+    ["version 7 without its section", { ...version6, schemaVersion: 7 }],
+    [
+      "version 6 with outside_section",
+      {
+        ...version6,
+        coverage: {
+          ...version6.coverage,
+          notCovered: [...version6.coverage.notCovered, "outside_section"],
+        },
+      },
+    ],
+    [
+      "a section without outside_section",
+      {
+        ...sectionOf(section),
+        coverage: version7.coverage,
+      },
+    ],
+    [
+      "outside_section without a section",
+      { ...sectionOf(section), target: version7.target },
+    ],
+    ["a section with no match", sectionOf({ ...section, matches: 0 })],
+    [
+      "a section with an empty selector",
+      sectionOf({ ...section, selector: "" }),
+    ],
+    [
+      "a section with a selector over 300 characters",
+      sectionOf({ ...section, selector: "a".repeat(301) }),
+    ],
+    ["a section without a box", sectionOf({ ...section, box: undefined })],
+    ["a section with an extra field", sectionOf({ ...section, text: "x" })],
     ["version 5 with states", { ...version6, schemaVersion: 5 }],
     [
       "version 5 with states limitations",
@@ -1411,6 +1486,7 @@ describe("job contract", () => {
     kind: "scan",
     profile: "custom",
     viewports: ["mobile", "1440x900"],
+    section: null,
     state: "partial",
     stage: "capturing",
     targetUrl: "https://a.example/app",
@@ -1449,6 +1525,38 @@ describe("job contract", () => {
       }).success,
     ).toBe(true);
     expect(jobListBody.safeParse({ jobs: [job] }).success).toBe(true);
+    expect(
+      jobBody.safeParse({
+        ...job,
+        section: ".card",
+        state: "failed",
+        result: null,
+        error: "section_not_found",
+        limitations: [],
+      }).success,
+    ).toBe(true);
+    expect(
+      jobBody.safeParse({
+        ...job,
+        state: "failed",
+        result: null,
+        error: "invalid_section",
+        limitations: [],
+      }).success,
+    ).toBe(true);
+    expect(
+      scanRequest.safeParse({
+        projectId: "p",
+        sessionId: "s",
+        url: "u",
+        section: "main .card",
+      }).success,
+    ).toBe(true);
+    expect(captureRequest.safeParse({}).success).toBe(true);
+    expect(captureRequest.safeParse({ section: "main" }).success).toBe(true);
+    expect(captureRequest.safeParse({ section: "a".repeat(300) }).success).toBe(
+      true,
+    );
     expect(
       scanRequest.safeParse({ projectId: "p", sessionId: "s", url: "u" })
         .success,
@@ -1561,6 +1669,36 @@ describe("job contract", () => {
       { projectId: "p", sessionId: "s", url: "u", viewports: [390] },
     ],
     ["a scan without a session", scanRequest, { projectId: "p", url: "u" }],
+    [
+      "a scan with an empty section",
+      scanRequest,
+      { projectId: "p", sessionId: "s", url: "u", section: "" },
+    ],
+    ["a job without its section", jobBody, { ...job, section: undefined }],
+    ["a capture of a blank section", captureRequest, { section: "  " }],
+    [
+      "a capture of a section with a line break",
+      captureRequest,
+      { section: "main\n.card" },
+    ],
+    [
+      "a capture of a section with a DEL",
+      captureRequest,
+      { section: "main\u007f" },
+    ],
+    [
+      "a capture of a section over 300 characters",
+      captureRequest,
+      { section: "a".repeat(301) },
+    ],
+    [
+      // 151 code points, 302 UTF-16 units.
+      "a capture of a section over 300 units of astral characters",
+      captureRequest,
+      { section: "\u{1F600}".repeat(151) },
+    ],
+    ["a capture of a section that is not text", captureRequest, { section: 1 }],
+    ["a capture with an unknown field", captureRequest, { depth: 2 }],
     [
       "a scan with an unknown field",
       scanRequest,

@@ -55,9 +55,39 @@ export type NavigationOutcome =
       readonly blockedRequests: number;
     };
 
+/** The section a capture was restricted to, as the browser found it. */
+export interface RawSection {
+  /**
+   * The first element matching the selector, in document order: one of the
+   * element nodes of `RawCapture.document`, by identity.
+   */
+  readonly element: DomNode;
+  /** How many elements of the main document match the selector. */
+  readonly matches: number;
+  /** The element's border box in page coordinates, as the browser reports it. */
+  readonly box: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  };
+  /**
+   * The rendered elements the section's element is within, outermost
+   * first, as `RawCapture.styles` lists elements, each parent a position in
+   * this list or -1; `undefined` when there were too many to list. They are
+   * the section's context, never observed themselves: the background behind
+   * it, the opacity and SVG content it is drawn within, and the document's
+   * case.
+   */
+  readonly ancestors: readonly StyledElement[] | undefined;
+}
+
 /**
  * What the browser collected about the page, before any sanitization. It is
- * untrusted page content and never leaves the core unsanitized.
+ * untrusted page content and never leaves the core unsanitized. A capture of
+ * a section holds the whole main document, but its styles, accessibility
+ * nodes, states and screenshot are those of the section's element and its
+ * descendants only.
  */
 export interface RawCapture {
   /** The URL of the page that was captured. */
@@ -104,7 +134,11 @@ export interface RawCapture {
    * failed or there was too little time left.
    */
   readonly states: StatesCapture | undefined;
-  /** The full page as PNG, clipped to a bounded height. */
+  /** The section the capture was restricted to; absent for the whole page. */
+  readonly section?: RawSection;
+  /**
+   * The full page as PNG, or the section's box, clipped to a bounded size.
+   */
   readonly screenshot: Uint8Array;
   /** What the adapter could not collect: clipping, shadow roots. */
   readonly limitations: readonly CaptureLimitation[];
@@ -138,8 +172,14 @@ export interface BrowserSession {
    * scrolling or interacting. The states are forced by the browser on the
    * page's interactive elements, dispatching no event, then cleared. Bounded
    * in time: fails with `CaptureTimeoutError` when it takes too long.
+   *
+   * With `section`, a CSS selector, the browser resolves it against the main
+   * document, running no page code, and the capture is restricted to the
+   * first match (see `RawCapture`). Fails with `InvalidSectionError` when
+   * the browser rejects the selector, and `SectionNotFoundError` when
+   * nothing matches or the first match has no non-empty box on the page.
    */
-  capture(): Promise<RawCapture>;
+  capture(section?: string): Promise<RawCapture>;
   /**
    * Decides every open connection again with the gate and closes those it no
    * longer allows, or that go to an address the new decision did not check.

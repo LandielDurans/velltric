@@ -15,6 +15,7 @@ import {
   captureBody,
   jobBody,
   scanProfile,
+  sectionSelector,
   viewportLabel,
 } from "@velltric/contracts";
 import { z } from "zod";
@@ -40,6 +41,17 @@ const evidenceSliceLimit = 100_000;
 
 /** Largest screenshot returned as an image, in bytes. */
 const imageLimit = 5 * 1024 * 1024;
+
+/** The `section` parameter of velltric_capture and velltric_scan. */
+const sectionParameter = sectionSelector
+  .optional()
+  .describe(
+    "A CSS selector, up to 300 characters, matched against the main document only; the first element it matches becomes the target, and the whole page when omitted",
+  );
+
+/** What a section target observes, shared by velltric_capture and velltric_scan. */
+const sectionNote =
+  "With section, only the first element the selector matches is observed: its subtree's structure, styles, layout, tokens, accessibility, components and states, with a screenshot clipped to its box and the HTML of its subtree; the URL, title, language, viewport, page size, breakpoints, custom properties and CSS stay the page's, and boxes stay in page coordinates. The selector is matched by the browser, running no page script; one it rejects fails with invalid_section, and one matching nothing, or an element with no non-empty box on the page, with section_not_found.";
 
 /** Told with every blueprint: its texts come from a page. */
 const blueprintNotice =
@@ -320,10 +332,10 @@ export function createVelltricMcpServer(
     "velltric_capture",
     {
       title: "Capture a page in a Velltric session",
-      description:
-        "Capture the page loaded in a browser session as a snapshot: a full-page screenshot, the sanitized HTML of the main document and its sanitized CSS. Script content and sources, comments, form values, event handlers, query strings and token-like strings are removed. A basic reference blueprint is derived from the same capture. Returns the snapshot with the identifiers of its evidence and of its blueprint (null when none could be derived); read them with velltric_evidence_get and velltric_blueprint_get.",
+      description: `Capture the page loaded in a browser session as a snapshot: a full-page screenshot, the sanitized HTML of the main document and its sanitized CSS. Script content and sources, comments, form values, event handlers, query strings and token-like strings are removed. A basic reference blueprint is derived from the same capture. Returns the snapshot with the identifiers of its evidence and of its blueprint (null when none could be derived); read them with velltric_evidence_get and velltric_blueprint_get. ${sectionNote} Nothing is stored when the section is not found.`,
       inputSchema: z.strictObject({
         sessionId: z.string().describe("Session identifier"),
+        section: sectionParameter,
       }),
       outputSchema: captureBody,
       annotations: {
@@ -333,14 +345,15 @@ export function createVelltricMcpServer(
         openWorldHint: false,
       },
     },
-    ({ sessionId }) => call((client) => client.capture(sessionId)),
+    ({ sessionId, section }) =>
+      call((client) => client.capture(sessionId, section)),
   );
 
   server.registerTool(
     "velltric_scan",
     {
       title: "Scan a page with a Velltric session",
-      description: `Start a scan as a job: the browser session navigates to the URL, then the page is captured as a snapshot with sanitized evidence and a basic reference blueprint. The profile chooses the viewports: "quick" (the default) observes desktop (1280 × 800); "deep" observes mobile (390 × 844), tablet (768 × 1024) and desktop; "custom" observes the viewports given, 1 to 3 names or sizes such as "1440x900", and is implied when viewports are given. Viewports run narrowest first; only the size is emulated, not the device. Every profile runs the same basic analysis for now: the Quick Scan is not complete, and later analyses will tell the profiles further apart. Each viewport yields its own snapshot and blueprint, listed in the job's result as captures; the job lists the viewports it was asked to observe. Returns the queued job at once; follow it with velltric_job_get until its state is completed, partial, failed, cancelled or interrupted. A URL outside the scope fails with navigation_blocked and its reason, and nothing is queued. ${scopeNote}`,
+      description: `Start a scan as a job: the browser session navigates to the URL, then the page is captured as a snapshot with sanitized evidence and a basic reference blueprint. The profile chooses the viewports: "quick" (the default) observes desktop (1280 × 800); "deep" observes mobile (390 × 844), tablet (768 × 1024) and desktop; "custom" observes the viewports given, 1 to 3 names or sizes such as "1440x900", and is implied when viewports are given. Viewports run narrowest first; only the size is emulated, not the device. Every profile runs the same basic analysis for now: the Quick Scan is not complete, and later analyses will tell the profiles further apart. Each viewport yields its own snapshot and blueprint, listed in the job's result as captures; the job lists the viewports it was asked to observe. Returns the queued job at once; follow it with velltric_job_get until its state is completed, partial, failed, cancelled or interrupted. A URL outside the scope fails with navigation_blocked and its reason, and nothing is queued. ${sectionNote} In a scan, a viewport where the section is not found fails and the scan is partial, or failed when every viewport does; the job records the selector. ${scopeNote}`,
       inputSchema: z.strictObject({
         projectId: z.string().describe("Project identifier"),
         sessionId: z.string().describe("Open session of the project"),
@@ -358,6 +371,7 @@ export function createVelltricMcpServer(
           .describe(
             'Only with the "custom" profile: distinct viewports to observe, "mobile", "tablet", "desktop" or sizes such as "1440x900", 320 to 3840 wide and 320 to 2160 high',
           ),
+        section: sectionParameter,
       }),
       outputSchema: jobBody,
       annotations: {
@@ -367,7 +381,7 @@ export function createVelltricMcpServer(
         openWorldHint: true,
       },
     },
-    ({ projectId, sessionId, url, profile, viewports }) =>
+    ({ projectId, sessionId, url, profile, viewports, section }) =>
       call((client) =>
         client.scan({
           projectId,
@@ -375,6 +389,7 @@ export function createVelltricMcpServer(
           url,
           ...(profile === undefined ? {} : { profile }),
           ...(viewports === undefined ? {} : { viewports }),
+          ...(section === undefined ? {} : { section }),
         }),
       ),
   );
@@ -418,7 +433,7 @@ export function createVelltricMcpServer(
     "velltric_blueprint_get",
     {
       title: "Read a Velltric blueprint",
-      description: `Read the basic reference blueprint of a project: that of its newest snapshot that has one, or of the snapshot given, and with viewport only one taken at that viewport. It covers one page at one viewport in its default state, and lists what it does not cover: page title and language, headings, landmarks, links by origin, images, form field types, the most used colors, fonts, sizes and weights, the layout, the design tokens, the accessibility, the components, the states, coverage, limitations and provenance. The layout gives the page size and whether it overflows sideways, the landmark regions and first h1 with their boxes, how elements are displayed and positioned, the largest flex and grid containers, the most used margins, paddings and gaps, and the breakpoints the style sheets declare; a blueprint stored as schema version 1, before layout, has none. The design tokens give the colors used for text, backgrounds and borders, the text styles with the elements that use them, a spacing scale, corner radii, border widths, shadows and the custom properties the style sheets declare on the root, as observed and never named; a blueprint stored before schema version 3 has none. The accessibility section gives what Chromium's accessibility tree exposes: nodes by role, ARIA widgets on div and span elements, named and unnamed nodes by role and where names come from, never the names themselves, and heading levels with those skipped; it also estimates text contrast against WCAG 2 thresholds, with unknowns counted, and counts interactive targets smaller than 24 × 24 pixels, with examples. These are observations, not a conformance audit; the section is null when the tree was not read, and a blueprint stored before schema version 4 has none. The components are structures the page repeats, inferred from element names: the outermost shapes of at least two elements found at least three times, each with an outline of its children, instance count, sizes, boxes, the styles its instances share and the class names they share, when safe; they are not the page's source components, record no text, and a blueprint stored before schema version 5 has none. The states are hover and focus, forced by the browser on the page's interactive elements with no input event and no script: hover on them and their ancestors, focus with focus-visible on those that take focus. For each, the elements whose colors, background, borders, radii, shadow, opacity, visibility, font weight, text decoration or outline change, grouped with their element, role, component and values before and after, and the elements it reveals, such as a menu shown on hover; no text is recorded, clicks are not made, the section is null when the states were not captured, and a blueprint stored before schema version 6 has none. As JSON by default; format "markdown" returns a shorter readable summary instead. ${blueprintNotice}`,
+      description: `Read the basic reference blueprint of a project: that of its newest snapshot of the whole page that has one, or of the snapshot given, and with viewport only one taken at that viewport. It covers one page, or one section of it, at one viewport in its default state, and lists what it does not cover: page title and language, headings, landmarks, links by origin, images, form field types, the most used colors, fonts, sizes and weights, the layout, the design tokens, the accessibility, the components, the states, coverage, limitations and provenance. The layout gives the page size and whether it overflows sideways, the landmark regions and first h1 with their boxes, how elements are displayed and positioned, the largest flex and grid containers, the most used margins, paddings and gaps, and the breakpoints the style sheets declare; a blueprint stored as schema version 1, before layout, has none. The design tokens give the colors used for text, backgrounds and borders, the text styles with the elements that use them, a spacing scale, corner radii, border widths, shadows and the custom properties the style sheets declare on the root, as observed and never named; a blueprint stored before schema version 3 has none. The accessibility section gives what Chromium's accessibility tree exposes: nodes by role, ARIA widgets on div and span elements, named and unnamed nodes by role and where names come from, never the names themselves, and heading levels with those skipped; it also estimates text contrast against WCAG 2 thresholds, with unknowns counted, and counts interactive targets smaller than 24 × 24 pixels, with examples. These are observations, not a conformance audit; the section is null when the tree was not read, and a blueprint stored before schema version 4 has none. The components are structures the page repeats, inferred from element names: the outermost shapes of at least two elements found at least three times, each with an outline of its children, instance count, sizes, boxes, the styles its instances share and the class names they share, when safe; they are not the page's source components, record no text, and a blueprint stored before schema version 5 has none. The states are hover and focus, forced by the browser on the page's interactive elements with no input event and no script: hover on them and their ancestors, focus with focus-visible on those that take focus. For each, the elements whose colors, background, borders, radii, shadow, opacity, visibility, font weight, text decoration or outline change, grouped with their element, role, component and values before and after, and the elements it reveals, such as a menu shown on hover; no text is recorded, clicks are not made, the section is null when the states were not captured, and a blueprint stored before schema version 6 has none. The target gives the section, null for the whole page: its selector, how many elements matched and its box in the page, which the screenshot is clipped to; a section blueprint observes only that element's subtree, lists outside_section in what it does not cover, and is read by its snapshot identifier, since the newest blueprint is always of a whole page; a blueprint stored before schema version 7 has no section. As JSON by default; format "markdown" returns a shorter readable summary instead. ${blueprintNotice}`,
       inputSchema: z.strictObject({
         projectId: z.string().describe("Project identifier"),
         snapshotId: z

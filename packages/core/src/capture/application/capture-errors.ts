@@ -91,6 +91,29 @@ export class CaptureTimeoutError extends Error {
   }
 }
 
+/** The browser does not accept the section's selector as CSS. */
+export class InvalidSectionError extends Error {
+  constructor() {
+    super(
+      "The section is not a valid CSS selector of 1 to 300 characters without control characters.",
+    );
+    this.name = "InvalidSectionError";
+  }
+}
+
+/**
+ * No element of the main document matches the section's selector, or the
+ * first that does is not rendered with a non-empty box on the page.
+ */
+export class SectionNotFoundError extends Error {
+  constructor() {
+    super(
+      "The section's selector matches no element of the page's main document rendered with a non-empty box on the page.",
+    );
+    this.name = "SectionNotFoundError";
+  }
+}
+
 /** No browser is installed for the browser adapter. */
 export class BrowserUnavailableError extends Error {
   constructor(message: string, options?: { readonly cause?: unknown }) {

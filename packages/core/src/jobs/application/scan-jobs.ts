@@ -3,8 +3,12 @@ import {
   CaptureNotInScopeError,
   CaptureTimeoutError,
   type Clock,
+  InvalidSectionError,
+  isSectionSelector,
   NavigationBlockedError,
   NavigationFailedError,
+  recordedSection,
+  SectionNotFoundError,
   type SessionId,
   SessionNotFoundError,
   type SessionView,
@@ -71,6 +75,8 @@ export interface ScanSessions {
     url: string,
     viewports: readonly Viewport[],
     steps: ScanSteps,
+    /** The section every capture is restricted to; the whole page if absent. */
+    section?: string,
   ): Promise<readonly ViewportScan[]>;
 }
 
@@ -99,6 +105,8 @@ interface Entry {
   readonly url: string;
   /** The viewports to scan, in order, as `job.viewports` writes them. */
   readonly viewports: readonly Viewport[];
+  /** The section asked for, in full; it lives in memory only. */
+  readonly section: string | undefined;
   deadline: { cancel(): void } | undefined;
 }
 
@@ -110,6 +118,8 @@ function errorCodeOf(error: unknown): JobErrorCode {
   if (error instanceof CaptureTimeoutError) return "capture_timeout";
   if (error instanceof SessionNotFoundError) return "session_not_found";
   if (error instanceof BrowserUnavailableError) return "browser_unavailable";
+  if (error instanceof InvalidSectionError) return "invalid_section";
+  if (error instanceof SectionNotFoundError) return "section_not_found";
   return "job_failed";
 }
 
@@ -122,8 +132,10 @@ function errorCodeOf(error: unknown): JobErrorCode {
  *   session's call queue. At most `jobLimits.running` jobs run at once, at
  *   most one per session; at most `jobLimits.queued` wait.
  * - Submission plans the scan from its profile and viewports (see
- *   `planScan`), then checks the project, the session and the scope, before
- *   anything is queued.
+ *   `planScan`) and checks its section, if any (see `isSectionSelector`),
+ *   then checks the project, the session and the scope, before anything is
+ *   queued. A section restricts the capture at every viewport; a viewport
+ *   where it is not found fails.
  * - Cancelling a queued job cancels it at once; a running job stops before
  *   its next step, and a capture never starts after cancellation was asked.
  * - A job running longer than `jobLimits.duration` fails with `job_timeout`;
@@ -159,6 +171,8 @@ export class ScanJobs {
     readonly profile?: string;
     /** Only with `custom`: names or `WIDTHxHEIGHT` sizes, 1 to 3. */
     readonly viewports?: readonly string[];
+    /** A CSS selector restricting every capture to a section. */
+    readonly section?: string;
   }): Promise<Job> {
     const plan = planScan(input.profile, input.viewports);
     if (plan === "unsupported_profile") {
@@ -169,6 +183,9 @@ export class ScanJobs {
     }
     if (plan === "unsupported_viewport") {
       throw new UnsupportedViewportError();
+    }
+    if (input.section !== undefined && !isSectionSelector(input.section)) {
+      throw new InvalidSectionError();
     }
     if (this.#ports.projectStore.findById(input.projectId) === undefined) {
       throw new ProjectNotFoundError(input.projectId);
@@ -208,6 +225,8 @@ export class ScanJobs {
       kind: "scan",
       profile: plan.profile,
       viewports: plan.labels,
+      section:
+        input.section === undefined ? null : recordedSection(input.section),
       state: "queued",
       stage: null,
       targetUrl,
@@ -224,6 +243,7 @@ export class ScanJobs {
       job,
       url: input.url,
       viewports: plan.viewports,
+      section: input.section,
       deadline: undefined,
     };
     if (this.#stopped) {
@@ -399,6 +419,7 @@ export class ScanJobs {
             return true;
           },
         },
+        entry.section,
       );
       if (isFinished(entry.job.state)) {
         return;
