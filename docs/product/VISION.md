@@ -6,6 +6,15 @@ Velltric converts observable web interfaces into evidence-backed technical knowl
 
 The reference defines the experience. The developer defines the engineering.
 
+## Name
+
+**Velltric** combines two concepts:
+
+- **Vellum:** the translucent paper used to overlay and redraw architectural plans.
+- **Metric:** measurement, precision and objective validation.
+
+Together, they express structural representation with engineering precision—reflecting interface extraction, blueprint generation and reconstruction verification in a distinct seven-letter name independent of any specific protocol such as MCP.
+
 ## Audience
 
 Developers, teams modernizing existing systems, maintainers, and developers using external coding agents to accelerate interface reconstruction. Analysis is limited to applications and environments the operator is authorized to observe.
