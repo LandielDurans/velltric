@@ -242,7 +242,7 @@ describe("the Foundation's first vertical slice", () => {
       capabilities: {
         scanProfiles: ["quick", "deep", "custom"],
         profileViewports: { deep: ["mobile", "tablet", "desktop"] },
-        blueprintSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8],
+        blueprintSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9],
         events: true,
       },
     });
@@ -336,6 +336,10 @@ describe("the Foundation's first vertical slice", () => {
           accessibility: Record<string, unknown> | null;
           components: { found: number; items: unknown[] };
           states: Record<string, unknown> | null;
+          network: {
+            types: { document: { requests: number } };
+            origins: { firstParty: boolean }[];
+          } | null;
           provenance: {
             snapshotId: string;
             evidence: { id: string; kind: string }[];
@@ -358,9 +362,11 @@ describe("the Foundation's first vertical slice", () => {
       "/app/cart",
     ]);
     expect(blueprint.provenance.snapshotId).toBe(result.snapshotId);
-    // Schema version 7: the layout, tokens, accessibility, components and
-    // states of the whole page at that viewport.
-    expect(blueprint.schemaVersion).toBe(8);
+    // Schema version 9: the layout, tokens, accessibility, components,
+    // states, motion and requests of the whole page at that viewport.
+    expect(blueprint.schemaVersion).toBe(9);
+    expect(blueprint.network?.origins[0]).toMatchObject({ firstParty: true });
+    expect(blueprint.network?.types.document.requests).toBe(1);
     expect(blueprint.layout.page).toMatchObject({
       width: 1280,
       horizontalOverflow: false,

@@ -4,7 +4,7 @@ import {
   type BlueprintLimitation,
   blueprintLimits,
   blueprintSchemaVersion,
-  type BlueprintV8,
+  type BlueprintV9,
   type FormFieldKind,
   formFieldKinds,
   type LandmarkElement,
@@ -28,7 +28,9 @@ import { boxOf, deriveLayout, type LaidOutElement } from "./derive-layout.js";
 import { deriveMotion, type RunningCapture } from "./derive-motion.js";
 import { deriveStates, type StatesCapture } from "./derive-states.js";
 import { deriveTokens } from "./derive-tokens.js";
+import { deriveNetwork, type NetworkCapture } from "./derive-network.js";
 import {
+  cut,
   type DomNode,
   redactSecrets,
   sanitizeUrl,
@@ -92,6 +94,11 @@ export interface BlueprintSource {
    */
   readonly running: RunningCapture | undefined;
   /**
+   * The requests the page made from its navigation to its capture, those of
+   * the whole page even for a section; `undefined` when they were not read.
+   */
+  readonly network: NetworkCapture | undefined;
+  /**
    * The section the capture was restricted to, absent for the whole page:
    * its element, one of `document`'s by identity, the selector as recorded,
    * how many elements matched, its box and the elements it is within (see
@@ -123,15 +130,6 @@ export interface BlueprintSource {
  * to be redacted as a run.
  */
 const readAhead = 1024;
-
-/** At most `limit` UTF-16 units, never splitting a surrogate pair. */
-function cut(text: string, limit: number): string {
-  if (text.length <= limit) {
-    return text;
-  }
-  const code = text.charCodeAt(limit);
-  return text.slice(0, code >= 0xdc00 && code <= 0xdfff ? limit - 1 : limit);
-}
 
 /**
  * `text` followed by `raw` with every run of ASCII whitespace collapsed to
@@ -390,7 +388,7 @@ const blockElements: ReadonlySet<string> = new Set([
  * document, the computed styles of its rendered elements, their layout,
  * their design tokens, what its accessibility tree exposes, the
  * structures it repeats, what its interactive elements show when hovered
- * or focused, and its motion.
+ * or focused, its motion, and the requests it made.
  * Pure: every value taken from the page is sanitized as evidence is (URLs
  * lose credentials, query string and fragment; texts have their secrets
  * redacted) and bounded by `blueprintLimits`. The tree is walked without
@@ -401,7 +399,7 @@ const blockElements: ReadonlySet<string> = new Set([
 export function deriveBlueprint(
   source: BlueprintSource,
   urlParser: UrlParser,
-): BlueprintV8 {
+): BlueprintV9 {
   const limitations = new Set<BlueprintLimitation>(source.limitations);
   // The origin is read before secrets are redacted: a host that looks like a
   // token must still match itself.
@@ -795,6 +793,17 @@ export function deriveBlueprint(
   if (motion.truncated || styles !== source.styles) {
     limitations.add("motion_truncated");
   }
+  const network = deriveNetwork({
+    capture: source.network,
+    page: page.origin,
+    locate: (url) => locate(urlParser, strippedUrl(url) ?? ""),
+  });
+  if (network.network === null) {
+    limitations.add("network_not_captured");
+  }
+  if (network.truncated) {
+    limitations.add("network_truncated");
+  }
 
   return {
     schemaVersion: blueprintSchemaVersion,
@@ -851,6 +860,7 @@ export function deriveBlueprint(
     components: components.components,
     states: states.states,
     motion: motion.motion,
+    network: network.network,
     coverage: {
       pages: 1,
       viewports: [

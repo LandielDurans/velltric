@@ -57,6 +57,26 @@ describe("redactSecrets", () => {
 });
 
 describe("reportedOrigins", () => {
+  it("reports an origin it reported unchanged, redacted labels and ports included", () => {
+    const token = ["a0123456789", "bcdefghijk"].join("");
+    for (const origin of [
+      `https://${token}.internalservices:8443`,
+      `https://${token}.example`,
+      `https://cdn.${token}:8443`,
+      "https://[2001:db8:85a3:0:0:8a2e:370:7334]:8443",
+      "https://[2001:db8::1]:8443",
+      "http://[::ffff:127.0.0.1]",
+    ]) {
+      const [once] = reportedOrigins([origin]);
+
+      expect(once).toBeDefined();
+      expect(reportedOrigins([once ?? ""])).toStrictEqual([once]);
+    }
+    expect(
+      reportedOrigins([`https://${token}.internalservices:8443`]),
+    ).toStrictEqual(["https://[redacted].internalservices:8443"]);
+  });
+
   it("keeps distinct http and https origins in lowercase, in the order given", () => {
     expect(
       reportedOrigins([
@@ -89,6 +109,9 @@ describe("reportedOrigins", () => {
         "https://a.example\\x",
         "https://a b.example",
         `https://${"a".repeat(300)}.example`,
+        "https://[::1]abcdefghij0123456789abc",
+        "https://[::1].abcdefghij0123456789abc.example",
+        "https://[::1]:8443x",
       ]),
     ).toStrictEqual([]);
   });

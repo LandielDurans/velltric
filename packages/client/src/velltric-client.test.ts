@@ -644,6 +644,72 @@ describe("VelltricClient", () => {
     const version8 = await serve(200, JSON.stringify(moving));
     expect(await version8.client.getBlueprint("b")).toStrictEqual(moving);
 
+    // Schema version 9 adds the requests the page made, null when not read.
+    const none = { requests: 0, refused: 0, bytes: 0 };
+    const networked = {
+      ...moving,
+      schemaVersion: 9,
+      network: {
+        requests: 1,
+        bytes: 900,
+        inline: 0,
+        redirects: 0,
+        types: {
+          document: { requests: 1, refused: 0, bytes: 900 },
+          stylesheet: none,
+          script: none,
+          image: none,
+          font: none,
+          media: none,
+          fetch: none,
+          xhr: none,
+          websocket: none,
+          other: none,
+        },
+        statuses: {
+          "2xx": 1,
+          "3xx": 0,
+          "4xx": 0,
+          "5xx": 0,
+          other: 0,
+          failed: 0,
+          refused: 0,
+          pending: 0,
+        },
+        protocols: { "http/1.1": 0, h2: 1, h3: 0, other: 0 },
+        origins: [
+          {
+            origin: "https://app.example",
+            firstParty: true,
+            requests: 1,
+            bytes: 900,
+          },
+        ],
+        largest: [
+          {
+            type: "document",
+            origin: "https://app.example",
+            path: "/",
+            mimeType: "text/html",
+            status: 200,
+            bytes: 900,
+          },
+        ],
+      },
+      limitations: [...moving.limitations, "network_truncated"],
+    };
+    const version9 = await serve(200, JSON.stringify(networked));
+    expect(await version9.client.getBlueprint("b")).toStrictEqual(networked);
+    const unreadNetwork = {
+      ...networked,
+      network: null,
+      limitations: ["network_not_captured"],
+    };
+    const unreadVersion9 = await serve(200, JSON.stringify(unreadNetwork));
+    expect(await unreadVersion9.client.getBlueprint("b")).toStrictEqual(
+      unreadNetwork,
+    );
+
     for (const invalid of [
       { ...blueprint, schemaVersion: 2 },
       { ...laidOut, schemaVersion: 1 },
@@ -670,6 +736,10 @@ describe("VelltricClient", () => {
           durations: [{ milliseconds: 0, elements: 2 }],
         },
       },
+      { ...moving, schemaVersion: 9 },
+      { ...moving, limitations: networked.limitations },
+      { ...networked, schemaVersion: 8 },
+      { ...networked, network: { ...networked.network, requests: 2 } },
       { ...repeated, components: { found: 0 } },
       { ...repeated, components: { found: 0, items: [{}] } },
     ]) {

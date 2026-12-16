@@ -78,6 +78,17 @@ const sharedWorker = `<!doctype html><title>t</title>
 const longSocket = (origin: string) => `<!doctype html><title>t</title>
 <script>window.socket = new WebSocket("${origin.replace("http", "ws")}/app/live");</script>`;
 
+/**
+ * A page with a WebSocket the scope covers and one it refuses, and an image
+ * the guard refuses.
+ */
+const netSockets = (origin: string) => `<!doctype html><title>t</title>
+<img src="/app/denied.png">
+<script>
+  window.live = new WebSocket("${origin.replace("http", "ws")}/app/live");
+  try { new WebSocket("${origin.replace("http", "ws")}/admin/ws"); } catch {}
+</script>`;
+
 const popup = `<!doctype html><title>t</title>
 <script>window.open("/app/popup-content");</script>`;
 
@@ -150,6 +161,7 @@ async function site(other = "http://127.0.0.1:9"): Promise<{
       "/app/noisy": noisy(other),
       "/app/shared": sharedWorker,
       "/app/long-socket": longSocket(origin),
+      "/app/net-sockets": netSockets(origin),
       "/app/popup-content": popupContent,
       "/app/crowded": crowded,
     };
@@ -584,6 +596,43 @@ describe("PlaywrightBrowser, each barrier on its own", () => {
 
     expect(target.upgrades).toStrictEqual(["/app/ws"]);
     expect(other.upgrades).toStrictEqual([]);
+  }, 60_000);
+
+  it("logs the tab's requests from each navigation, WebSockets included, and none once it is cleared", async () => {
+    const target = await site();
+    const authority = new URL(target.origin).host;
+    // A WebSocket reaches its server through a tunnel of the guard.
+    const session = await browserWith({
+      network: (url) => !url.endsWith("/denied.png"),
+      covered: inApp,
+      tunnels: (requested) => requested === authority,
+    });
+
+    await session.navigate(`${target.origin}/app/net-sockets`);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const { network } = await session.capture();
+
+    expect(network?.truncated).toBe(false);
+    // The WebSockets come in the order the checks answer them.
+    expect(
+      network?.requests
+        .map((request) => [
+          request.url.replace(target.origin, ""),
+          request.type,
+          request.outcome,
+          request.status,
+        ])
+        .toSorted(),
+    ).toEqual([
+      ["/admin/ws", "WebSocket", "refused", null],
+      ["/app/denied.png", "Image", "refused", 403],
+      ["/app/live", "WebSocket", "finished", 101],
+      ["/app/net-sockets", "Document", "finished", 200],
+    ]);
+    expect(target.hits).not.toContain("/app/denied.png");
+
+    await session.clear();
+    expect((await session.capture()).network).toBeUndefined();
   }, 60_000);
 
   it("closes any page other than the session's tab", async () => {

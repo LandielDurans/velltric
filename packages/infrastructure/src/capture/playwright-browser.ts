@@ -21,6 +21,7 @@ import {
 } from "playwright-core";
 
 import { captureTimeout, collectPage } from "./cdp-capture.js";
+import { NetworkLog } from "./network-log.js";
 import {
   blockedHeader,
   NetworkGuard,
@@ -115,7 +116,9 @@ interface InFlight {
  * - every WebSocket is refused outside the scope.
  *
  * Downloads, service workers and permissions are denied, and any page other
- * than the session's tab is closed as it opens.
+ * than the session's tab is closed as it opens. The tab's requests are
+ * logged from each navigation (`NetworkLog`), with the HTTP cache off, as
+ * routing every request turns it off.
  */
 export class PlaywrightBrowser implements Browser {
   readonly #navigationTimeout: number;
@@ -168,6 +171,7 @@ export class PlaywrightBrowser implements Browser {
         permissions: [],
       });
       const counters: Counters = { aborted: 0, origins: [] };
+      const log = new NetworkLog();
 
       await context.route("**/*", async (route) => {
         const requested = route.request().url();
@@ -196,6 +200,7 @@ export class PlaywrightBrowser implements Browser {
           return;
         }
         counters.aborted += 1;
+        log.refuseSocket(url);
         await socket.close();
       });
 
@@ -206,6 +211,7 @@ export class PlaywrightBrowser implements Browser {
         }
       });
       await holdRedirects(await context.newCDPSession(page), gate, counters);
+      await log.attach(await context.newCDPSession(page));
 
       return new PlaywrightSession({
         page,
@@ -213,6 +219,7 @@ export class PlaywrightBrowser implements Browser {
         gate,
         counters,
         inFlight,
+        log,
         timeout: this.#navigationTimeout,
         resizeTimeout: this.#resizeTimeout,
         stop,
@@ -277,6 +284,7 @@ class PlaywrightSession implements BrowserSession {
   readonly #gate: ScopeGate;
   readonly #counters: Counters;
   readonly #inFlight: InFlight;
+  readonly #log: NetworkLog;
   readonly #timeout: number;
   readonly #resizeTimeout: number;
   readonly #stop: () => Promise<void>;
@@ -287,6 +295,7 @@ class PlaywrightSession implements BrowserSession {
     readonly gate: ScopeGate;
     readonly counters: Counters;
     readonly inFlight: InFlight;
+    readonly log: NetworkLog;
     readonly timeout: number;
     readonly resizeTimeout: number;
     readonly stop: () => Promise<void>;
@@ -296,6 +305,7 @@ class PlaywrightSession implements BrowserSession {
     this.#gate = parts.gate;
     this.#counters = parts.counters;
     this.#inFlight = parts.inFlight;
+    this.#log = parts.log;
     this.#timeout = parts.timeout;
     this.#resizeTimeout = parts.resizeTimeout;
     this.#stop = parts.stop;
@@ -325,6 +335,7 @@ class PlaywrightSession implements BrowserSession {
       }
     };
     this.#page.on("request", onRequest);
+    this.#log.start();
 
     let response: Response | null;
     try {
@@ -443,18 +454,23 @@ class PlaywrightSession implements BrowserSession {
 
   /**
    * Collects the page through its own DevTools session, which is detached
-   * afterwards; nothing runs in the page.
+   * afterwards; nothing runs in the page. The requests are read first, so
+   * that those the forced states cause are not among them.
    */
   async capture(section?: string): Promise<RawCapture> {
+    const network = this.#log.read();
     const session = await this.#page.context().newCDPSession(this.#page);
     try {
-      return await collectPage(
-        session,
-        this.#page.url(),
-        this.#page.viewportSize() ?? desktopViewport,
-        captureTimeout,
-        section,
-      );
+      return {
+        ...(await collectPage(
+          session,
+          this.#page.url(),
+          this.#page.viewportSize() ?? desktopViewport,
+          captureTimeout,
+          section,
+        )),
+        network,
+      };
     } finally {
       await session.detach().catch(() => undefined);
     }
@@ -489,6 +505,7 @@ class PlaywrightSession implements BrowserSession {
   }
 
   async clear(): Promise<void> {
+    this.#log.stop();
     try {
       await this.#page.goto("about:blank", { timeout: this.#timeout });
     } catch {

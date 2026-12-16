@@ -255,6 +255,7 @@ class FakeBrowser implements Browser {
       focus: { changed: [], revealed: [] },
     },
     running: { animations: [], truncated: false },
+    network: { requests: [], truncated: false },
     accessibility: [],
     screenshot: Uint8Array.from([137, 80, 78, 71]),
     limitations: [],
@@ -1261,7 +1262,7 @@ describe("SessionManager section capture", () => {
     expect(dom).not.toContain("Outside");
     expect(dom).not.toContain("The page");
     expect(blueprint).toMatchObject({
-      schemaVersion: 8,
+      schemaVersion: 9,
       target: {
         title: "The page",
         language: "pt-BR",
@@ -1284,7 +1285,7 @@ describe("SessionManager section capture", () => {
     expect(browser.calls.at(-1)).toBe("capture 0");
     expect(snapshot.section).toBeNull();
     expect(
-      blueprint?.schemaVersion === 8 ? blueprint.target.section : undefined,
+      blueprint?.schemaVersion === 9 ? blueprint.target.section : undefined,
     ).toBeNull();
     expect(blueprint?.structure.headings).toHaveLength(2);
   });
@@ -1349,7 +1350,7 @@ describe("SessionManager section capture", () => {
           : { section: { ...section, ancestors } }),
       });
       const { blueprint } = await manager.capture(session.id, ".card");
-      return blueprint?.schemaVersion === 8
+      return blueprint?.schemaVersion === 9
         ? blueprint.accessibility?.contrast
         : undefined;
     };
@@ -1524,7 +1525,7 @@ describe("SessionManager capture blueprints", () => {
     const { blueprint } = await manager.capture(session.id);
 
     const layout =
-      blueprint?.schemaVersion === 8 ? blueprint.layout : undefined;
+      blueprint?.schemaVersion === 9 ? blueprint.layout : undefined;
     expect(layout?.page).toStrictEqual({
       width: 1501,
       height: 3000,
@@ -1553,12 +1554,13 @@ describe("SessionManager capture blueprints", () => {
         focus: { changed: [], revealed: [] },
       },
       running: { animations: [], truncated: false },
+      network: { requests: [], truncated: false },
     });
 
     const { blueprint } = await manager.capture(session.id);
 
     expect(
-      blueprint?.schemaVersion === 8 ? blueprint.states : undefined,
+      blueprint?.schemaVersion === 9 ? blueprint.states : undefined,
     ).toMatchObject({
       targets: 2,
       focusable: 1,
@@ -1569,9 +1571,68 @@ describe("SessionManager capture blueprints", () => {
     const second = await manager.capture(session.id);
 
     expect(
-      second.blueprint?.schemaVersion === 8 ? second.blueprint.states : 0,
+      second.blueprint?.schemaVersion === 9 ? second.blueprint.states : 0,
     ).toBeNull();
     expect(second.blueprint?.limitations).toContain("states_not_captured");
+  });
+
+  it("derives the network from the requests the browser read, without their queries, and records when it read none", async () => {
+    const { manager, session, browser } = await loaded("https://app.example/");
+    const raw = browser.raw;
+    const request = {
+      type: "Script",
+      outcome: "finished" as const,
+      status: 200,
+      protocol: "h2",
+      mimeType: "text/javascript",
+      bytes: 900,
+      redirect: false,
+    };
+    browser.raw = (url) => ({
+      ...raw(url),
+      network: {
+        requests: [
+          { ...request, url: "https://app.example/app.js?session=private" },
+          { ...request, url: "https://cdn.example/lib.js#private" },
+        ],
+        truncated: true,
+      },
+    });
+
+    const { blueprint } = await manager.capture(session.id);
+
+    const network =
+      blueprint?.schemaVersion === 9 ? blueprint.network : undefined;
+    expect(network?.requests).toBe(2);
+    expect(network?.origins).toStrictEqual([
+      {
+        origin: "https://app.example",
+        firstParty: true,
+        requests: 1,
+        bytes: 900,
+      },
+      {
+        origin: "https://cdn.example",
+        firstParty: false,
+        requests: 1,
+        bytes: 900,
+      },
+    ]);
+    expect(network?.largest.map((resource) => resource.path)).toStrictEqual([
+      "/app.js",
+      "/lib.js",
+    ]);
+    expect(JSON.stringify(blueprint)).not.toContain("private");
+    expect(blueprint?.limitations).toContain("network_truncated");
+
+    browser.raw = (url) => ({ ...raw(url), network: undefined });
+    const second = await manager.capture(session.id);
+
+    expect(
+      second.blueprint?.schemaVersion === 9 ? second.blueprint.network : 0,
+    ).toBeNull();
+    expect(second.blueprint?.limitations).toContain("network_not_captured");
+    expect(second.blueprint?.limitations).not.toContain("network_truncated");
   });
 
   it("reads custom properties from the sheets that apply on screen, in their order, and keeps every sheet as evidence", async () => {
@@ -1599,7 +1660,7 @@ describe("SessionManager capture blueprints", () => {
     const { blueprint, evidence } = await manager.capture(session.id);
 
     expect(
-      blueprint?.schemaVersion === 8
+      blueprint?.schemaVersion === 9
         ? blueprint.tokens.customProperties
         : undefined,
     ).toStrictEqual([{ name: "--brand", value: "#333333" }]);
@@ -1638,14 +1699,14 @@ describe("SessionManager capture blueprints", () => {
 
     expect(stored.snapshot.limitations).toStrictEqual(["css_too_large"]);
     expect(
-      stored.blueprint?.schemaVersion === 8
+      stored.blueprint?.schemaVersion === 9
         ? stored.blueprint.layout.breakpoints
         : undefined,
     ).toStrictEqual([{ feature: "min-width", width: "768px", conditions: 1 }]);
     expect(stored.blueprint?.limitations).toStrictEqual(["css_too_large"]);
     expect(unread.snapshot.limitations).toStrictEqual(["css_too_large"]);
     expect(
-      unread.blueprint?.schemaVersion === 8
+      unread.blueprint?.schemaVersion === 9
         ? unread.blueprint.layout.breakpoints
         : undefined,
     ).toStrictEqual([]);
@@ -1733,6 +1794,7 @@ describe("SessionManager capture blueprints", () => {
         focus: { changed: [], revealed: [] },
       },
       running: { animations: [], truncated: false },
+      network: { requests: [], truncated: false },
       accessibility: [],
       screenshot: Uint8Array.from([137, 80, 78, 71]),
       limitations: [],

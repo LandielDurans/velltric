@@ -345,6 +345,20 @@ root.innerHTML = "<style>@keyframes s { to { opacity: .2 } } p { animation: s 1s
 </script>
 </body></html>`;
 
+/**
+ * A page that loads a sheet and a script, an image through a redirect, an
+ * image that is missing, one held in a `data:` URL, and two that the scope
+ * refuses, one on another host. Every query is secret.
+ */
+const networked = `<!doctype html><title>Network</title>
+<link rel="stylesheet" href="/app/net.css?token=net-query-secret">
+<script src="/app/net.js?k=net-query-secret"></script>
+<img src="/app/hop?x=net-query-secret">
+<img src="/app/missing.png">
+<img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/%3E">
+<img src="/outside.png">
+<img src="http://other.invalid/p.png">`;
+
 /** Paths the site was asked for, query strings left out. */
 const served: string[] = [];
 
@@ -373,6 +387,29 @@ async function site(): Promise<string> {
     if (path === "/app/print.css" || path === "/app/alternate.css") {
       response.writeHead(200, { "content-type": "text/css" });
       response.end(`:root { --${path.slice(5, -4)}: 1 }`);
+      return;
+    }
+    if (path === "/app/net.css" || path === "/app/net.js") {
+      response.writeHead(200, {
+        "content-type": path.endsWith(".css") ? "text/css" : "text/javascript",
+        "set-cookie": "session=net-cookie-secret",
+      });
+      response.end(path.endsWith(".css") ? "p { color: red }" : "var x = 1;");
+      return;
+    }
+    if (path === "/app/hop") {
+      response.writeHead(302, { location: "/app/net.png?n=net-query-secret" });
+      response.end();
+      return;
+    }
+    if (path === "/app/net.png") {
+      response.writeHead(200, { "content-type": "image/png" });
+      response.end(Buffer.alloc(2000, 1));
+      return;
+    }
+    if (path === "/app/missing.png") {
+      response.writeHead(404, { "content-type": "text/plain" });
+      response.end("missing");
       return;
     }
     if (path === "/app/frame") {
@@ -410,7 +447,9 @@ async function site(): Promise<string> {
                                 ? sectioned
                                 : path === "/app/motion"
                                   ? moving
-                                  : secrets,
+                                  : path === "/app/network"
+                                    ? networked
+                                    : secrets,
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -715,7 +754,7 @@ describe("layout of real captures", () => {
     const [mobile, desktop] = scanned.map((viewport) => {
       const blueprint =
         "capture" in viewport ? viewport.capture?.blueprint : undefined;
-      return blueprint?.schemaVersion === 8 ? blueprint.layout : undefined;
+      return blueprint?.schemaVersion === 9 ? blueprint.layout : undefined;
     });
     // Boxes that depend on no font: text widths differ between systems.
     const boxes = (layout: typeof mobile) =>
@@ -910,7 +949,7 @@ describe("tokens of real captures", () => {
 
     const { blueprint } = await manager.capture(session.id);
     const tokens =
-      blueprint?.schemaVersion === 8 ? blueprint.tokens : undefined;
+      blueprint?.schemaVersion === 9 ? blueprint.tokens : undefined;
 
     expect(tokens).toStrictEqual({
       colors: {
@@ -991,7 +1030,7 @@ describe("tokens of real captures", () => {
 
     // The inline sheet comes after the linked one, whenever that loaded.
     expect(
-      blueprint?.schemaVersion === 8
+      blueprint?.schemaVersion === 9
         ? blueprint.tokens.customProperties
         : undefined,
     ).toStrictEqual([
@@ -1017,7 +1056,7 @@ describe("accessibility of real captures", () => {
 
     const { blueprint } = await manager.capture(session.id);
     const accessibility =
-      blueprint?.schemaVersion === 8 ? blueprint.accessibility : undefined;
+      blueprint?.schemaVersion === 9 ? blueprint.accessibility : undefined;
 
     expect(blueprint?.limitations).toStrictEqual([]);
     expect(accessibility?.roles).toStrictEqual({
@@ -1123,7 +1162,7 @@ describe("accessibility of real captures", () => {
     const { blueprint } = await manager.capture(session.id);
 
     expect(
-      blueprint?.schemaVersion === 8 && blueprint.accessibility?.contrast,
+      blueprint?.schemaVersion === 9 && blueprint.accessibility?.contrast,
     ).toStrictEqual({
       checked: 1,
       unknown: 1,
@@ -1138,11 +1177,11 @@ describe("accessibility of real captures", () => {
 
     const { blueprint } = await manager.capture(session.id);
 
-    expect(blueprint?.schemaVersion === 8 && blueprint.accessibility).toBe(
+    expect(blueprint?.schemaVersion === 9 && blueprint.accessibility).toBe(
       null,
     );
-    expect(blueprint?.schemaVersion === 8 && blueprint.states).toBe(null);
-    expect(blueprint?.schemaVersion === 8 && blueprint.motion.running).toBe(
+    expect(blueprint?.schemaVersion === 9 && blueprint.states).toBe(null);
+    expect(blueprint?.schemaVersion === 9 && blueprint.motion.running).toBe(
       null,
     );
     expect(blueprint?.limitations).toStrictEqual([
@@ -1172,7 +1211,7 @@ describe("components of real captures", () => {
     // paths are not part of the card, but count among its elements: the
     // columns hold 25 elements in all, the cards and the plans 21 each.
     expect(
-      blueprint?.schemaVersion === 8 ? blueprint.components : undefined,
+      blueprint?.schemaVersion === 9 ? blueprint.components : undefined,
     ).toStrictEqual({
       found: 3,
       items: [
@@ -1262,7 +1301,7 @@ describe("components of real captures", () => {
     });
     // Headings keep their text in the structure, never in components.
     const text = JSON.stringify(
-      blueprint?.schemaVersion === 8 ? blueprint.components : undefined,
+      blueprint?.schemaVersion === 9 ? blueprint.components : undefined,
     );
     for (const left of ["Basic", "Product", "/app/a", "Menu", "New"]) {
       expect(text).not.toContain(left);
@@ -1283,7 +1322,7 @@ describe("states of real captures", () => {
 
     expect(blueprint?.limitations).toStrictEqual([]);
     const states =
-      blueprint?.schemaVersion === 8 ? blueprint.states : undefined;
+      blueprint?.schemaVersion === 9 ? blueprint.states : undefined;
     const summary = (state: "hover" | "focus") => ({
       changed: states?.[state].changed,
       groups: states?.[state].groups.map(({ boxes, ...group }) => ({
@@ -1384,7 +1423,7 @@ describe("states of real captures", () => {
     const again = await manager.capture(session.id);
     expect(again.blueprint?.style).toStrictEqual(blueprint?.style);
     expect(
-      again.blueprint?.schemaVersion === 8 ? again.blueprint.states : null,
+      again.blueprint?.schemaVersion === 9 ? again.blueprint.states : null,
     ).toStrictEqual(states);
     // A hover background is requested: inside the scope it is served,
     // outside it is blocked.
@@ -1402,7 +1441,7 @@ describe("motion of real captures", () => {
 
     expect(blueprint?.limitations).toStrictEqual(["shadow_roots_not_captured"]);
     const motion =
-      blueprint?.schemaVersion === 8 ? blueprint.motion : undefined;
+      blueprint?.schemaVersion === 9 ? blueprint.motion : undefined;
     const withoutBoxes = <T extends { boxes: readonly unknown[] }>({
       boxes,
       ...group
@@ -1617,7 +1656,7 @@ describe("motion of real captures", () => {
     const { blueprint } = await manager.capture(session.id, ".hero-wrap");
 
     const motion =
-      blueprint?.schemaVersion === 8 ? blueprint.motion : undefined;
+      blueprint?.schemaVersion === 9 ? blueprint.motion : undefined;
     expect(motion?.transitions.elements).toBe(0);
     expect(motion?.animations.elements).toBe(1);
     expect(motion?.keyframes?.map((rule) => rule.name)).toStrictEqual([
@@ -1630,6 +1669,106 @@ describe("motion of real captures", () => {
       groups: [],
     });
     expect(motion?.reducedMotion).toStrictEqual({ rules: 1 });
+  }, 60_000);
+});
+
+describe("network of real captures", () => {
+  it("records the page's requests, refused ones included, without queries, headers or bodies", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(
+      session.id,
+      `${origin}/app/network?v=net-query-secret`,
+    );
+
+    const { blueprint } = await manager.capture(session.id);
+
+    expect(blueprint?.limitations).toStrictEqual([]);
+    const network =
+      blueprint?.schemaVersion === 9 ? blueprint.network : undefined;
+    const requests = (type: keyof NonNullable<typeof network>["types"]) =>
+      network?.types[type].requests;
+    expect(network).toMatchObject({
+      requests: 8,
+      inline: 1,
+      redirects: 1,
+      statuses: {
+        "2xx": 4,
+        "3xx": 1,
+        "4xx": 1,
+        "5xx": 0,
+        other: 0,
+        failed: 0,
+        refused: 2,
+        pending: 0,
+      },
+      protocols: { "http/1.1": 6, h2: 0, h3: 0, other: 0 },
+    });
+    expect(requests("document")).toBe(1);
+    expect(requests("stylesheet")).toBe(1);
+    expect(requests("script")).toBe(1);
+    expect(network?.types.image).toMatchObject({ requests: 5, refused: 2 });
+    expect(network?.origins).toStrictEqual([
+      {
+        origin,
+        firstParty: true,
+        requests: 6,
+        bytes: network?.bytes,
+      },
+    ]);
+    expect(network?.largest[0]).toMatchObject({
+      type: "image",
+      origin,
+      path: "/app/net.png",
+      mimeType: "image/png",
+      status: 200,
+    });
+    expect(
+      network?.largest.map((resource) => resource.path).toSorted(),
+    ).toStrictEqual([
+      "/app/hop",
+      "/app/missing.png",
+      "/app/net.css",
+      "/app/net.js",
+      "/app/net.png",
+      "/app/network",
+    ]);
+    expect(network?.largest.find((r) => r.path === "/app/hop")?.status).toBe(
+      302,
+    );
+    const stored = JSON.stringify(blueprint);
+    expect(stored).not.toContain("net-query-secret");
+    expect(stored).not.toContain("net-cookie-secret");
+    expect(stored).not.toContain("other.invalid");
+  }, 60_000);
+
+  it("records the same requests at every capture of a navigation, none the forced states made", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/states`);
+
+    const first = await manager.capture(session.id);
+    const second = await manager.capture(session.id);
+
+    const networkOf = (blueprint: typeof first.blueprint) =>
+      blueprint?.schemaVersion === 9 ? blueprint.network : undefined;
+    // Forcing hover loaded the background image, after the requests were read.
+    expect(served).toContain("/app/hover.png");
+    expect(networkOf(first.blueprint)?.types.document.requests).toBe(1);
+    expect(networkOf(first.blueprint)?.types.image.requests).toBe(0);
+    expect(networkOf(second.blueprint)).toStrictEqual(
+      networkOf(first.blueprint),
+    );
+  }, 60_000);
+
+  it("records a section's blueprint with the page's requests", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/sections`);
+
+    const { blueprint } = await manager.capture(session.id, ".card");
+
+    const network =
+      blueprint?.schemaVersion === 9 ? blueprint.network : undefined;
+    expect(network?.types.document.requests).toBe(1);
+    expect(network?.origins[0]).toMatchObject({ origin, firstParty: true });
   }, 60_000);
 });
 
@@ -1646,9 +1785,9 @@ describe("sections of real captures", () => {
     );
 
     expect(snapshot.section).toBe(".card");
-    expect(blueprint?.schemaVersion).toBe(8);
-    if (blueprint?.schemaVersion !== 8) {
-      throw new Error("Expected a blueprint of schema version 8.");
+    expect(blueprint?.schemaVersion).toBe(9);
+    if (blueprint?.schemaVersion !== 9) {
+      throw new Error("Expected a blueprint of schema version 9.");
     }
     expect(blueprint.target).toMatchObject({
       title: "Sections",
@@ -1732,7 +1871,7 @@ describe("sections of real captures", () => {
 
     // White text on the dark background of an element around the section.
     expect(
-      blueprint?.schemaVersion === 8
+      blueprint?.schemaVersion === 9
         ? blueprint.accessibility?.contrast
         : undefined,
     ).toMatchObject({ checked: 1, unknown: 0, below: { normal: 0 } });
@@ -1753,7 +1892,7 @@ describe("sections of real captures", () => {
       scanned.map((viewport) =>
         "error" in viewport
           ? viewport.error instanceof SectionNotFoundError
-          : viewport.capture?.blueprint?.schemaVersion === 8
+          : viewport.capture?.blueprint?.schemaVersion === 9
             ? [
                 viewport.capture.snapshot.section,
                 viewport.capture.blueprint.target.section?.matches,

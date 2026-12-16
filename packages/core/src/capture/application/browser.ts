@@ -2,6 +2,7 @@ import type { ScopeDecision } from "../../workspace/index.js";
 import type { AccessibleNode } from "../domain/derive-accessibility.js";
 import type { StyledElement } from "../domain/derive-blueprint.js";
 import type { RunningCapture } from "../domain/derive-motion.js";
+import type { NetworkCapture } from "../domain/derive-network.js";
 import type { StatesCapture } from "../domain/derive-states.js";
 import type { DomNode } from "../domain/sanitize.js";
 import type { CaptureLimitation, Viewport } from "../domain/snapshot.js";
@@ -142,6 +143,13 @@ export interface RawCapture {
    * failed or there was too little time left.
    */
   readonly running: RunningCapture | undefined;
+  /**
+   * The requests the page made from the session's last navigation to its
+   * first capture, read before that capture forced the states, at most
+   * `blueprintLimits.networkRequests`; every capture of a navigation reads
+   * the same. `undefined` when the page was not navigated or was cleared.
+   */
+  readonly network: NetworkCapture | undefined;
   /** The section the capture was restricted to; absent for the whole page. */
   readonly section?: RawSection;
   /**

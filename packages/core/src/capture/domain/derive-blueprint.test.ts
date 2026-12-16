@@ -98,6 +98,7 @@ function source(
       focus: { changed: [], revealed: [] },
     },
     running: { animations: [], truncated: false },
+    network: { requests: [], truncated: false },
     accessibility: [],
     limitations: [],
     snapshotId: ids.snapshot,
@@ -1563,6 +1564,123 @@ describe("deriveBlueprint motion", () => {
   });
 });
 
+describe("deriveBlueprint network", () => {
+  const request = (url: string, status: number | null = 200) => ({
+    url,
+    type: "Script",
+    outcome: status === null ? ("refused" as const) : ("finished" as const),
+    status,
+    protocol: "h2",
+    mimeType: "text/javascript",
+    bytes: 100,
+    redirect: false,
+  });
+
+  it("locates requests as the page, its own origin first party, paths without query, fragment, dot segments or secrets", () => {
+    const blueprint = derive(page(), {
+      network: {
+        requests: [
+          request("https://APP.example:443/a/../app.js?token=private"),
+          request(`https://cdn.example/t/${fakeJwt}.js#private`),
+          request("ftp://files.example/data.js"),
+          request("https://blocked.example/x.js", null),
+        ],
+        truncated: false,
+      },
+    });
+
+    expect(blueprint.network?.requests).toBe(4);
+    expect(blueprint.network?.origins).toStrictEqual([
+      {
+        origin: "https://app.example",
+        firstParty: true,
+        requests: 1,
+        bytes: 100,
+      },
+      {
+        origin: "https://cdn.example",
+        firstParty: false,
+        requests: 1,
+        bytes: 100,
+      },
+    ]);
+    expect(
+      blueprint.network?.largest.map((resource) => resource.path),
+    ).toStrictEqual(["/app.js", "/t/[redacted]"]);
+    expect(JSON.stringify(blueprint)).not.toContain("private");
+    expect(JSON.stringify(blueprint)).not.toContain(fakeJwt);
+    expect(blueprint.limitations).toStrictEqual([]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("derives origins its check takes, token-like labels before a port included", () => {
+    const token = ["a0123456789", "bcdefghijk"].join("");
+    const blueprint = derive(page(), {
+      url: `https://${token}.internalservices:8443/`,
+      network: {
+        requests: [request(`https://${token}.internalservices:8443/app.js`)],
+        truncated: false,
+      },
+    });
+
+    expect(blueprint.network?.origins).toStrictEqual([
+      {
+        origin: "https://[redacted].internalservices:8443",
+        firstParty: true,
+        requests: 1,
+        bytes: 100,
+      },
+    ]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("never keeps a request's credentials, and counts its origin", () => {
+    const blueprint = derive(page(), {
+      network: {
+        requests: [request("https://user:private@cdn.example/lib.js")],
+        truncated: false,
+      },
+    });
+
+    expect(blueprint.network?.origins.map((o) => o.origin)).toStrictEqual([
+      "https://cdn.example",
+    ]);
+    expect(JSON.stringify(blueprint)).not.toContain("private");
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("takes no origin as first party when the page has none", () => {
+    const blueprint = derive(page(), {
+      url: "about:blank",
+      network: {
+        requests: [request("https://app.example/app.js")],
+        truncated: false,
+      },
+    });
+
+    expect(blueprint.network?.origins[0]?.firstParty).toBe(false);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("records network_not_captured when the requests were not read", () => {
+    const blueprint = derive(page(), { network: undefined });
+
+    expect(blueprint.network).toBeNull();
+    expect(blueprint.limitations).toStrictEqual(["network_not_captured"]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("records network_truncated when requests were left out", () => {
+    const blueprint = derive(page(), {
+      network: { requests: [], truncated: true },
+    });
+
+    expect(blueprint.network?.requests).toBe(0);
+    expect(blueprint.limitations).toStrictEqual(["network_truncated"]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+});
+
 describe("deriveBlueprint identity, coverage and provenance", () => {
   it("states what it covers, what it does not, and where it comes from", () => {
     const blueprint = derive(page(), {
@@ -1570,7 +1688,7 @@ describe("deriveBlueprint identity, coverage and provenance", () => {
     });
 
     expect(blueprint).toMatchObject({
-      schemaVersion: 8,
+      schemaVersion: 9,
       kind: "reference",
       id: ids.blueprint,
       projectId: ids.project,
