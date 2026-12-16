@@ -692,6 +692,7 @@ export class SessionManager {
             accessibility: input.raw.accessibility,
             states: input.raw.states,
             running: input.raw.running,
+            network: input.raw.network,
             ...(input.section === undefined ? {} : { section: input.section }),
             limitations: input.limitations,
             snapshotId: input.snapshotId,

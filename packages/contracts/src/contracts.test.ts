@@ -882,6 +882,82 @@ describe("blueprint contract", () => {
     ...version8,
     motion: { ...motion, ...change },
   });
+  const none = { requests: 0, refused: 0, bytes: 0 };
+  const network = {
+    requests: 4,
+    bytes: 3100,
+    inline: 1,
+    redirects: 1,
+    types: {
+      document: { requests: 1, refused: 0, bytes: 2000 },
+      stylesheet: none,
+      script: { requests: 2, refused: 1, bytes: 1100 },
+      image: { requests: 1, refused: 0, bytes: 0 },
+      font: none,
+      media: none,
+      fetch: none,
+      xhr: none,
+      websocket: none,
+      other: none,
+    },
+    statuses: {
+      "2xx": 1,
+      "3xx": 1,
+      "4xx": 0,
+      "5xx": 0,
+      other: 0,
+      failed: 0,
+      refused: 1,
+      pending: 1,
+    },
+    protocols: { "http/1.1": 0, h2: 2, h3: 0, other: 0 },
+    origins: [
+      {
+        origin: "https://app.example",
+        firstParty: true,
+        requests: 2,
+        bytes: 2000,
+      },
+      {
+        origin: "https://cdn.example:8443",
+        firstParty: false,
+        requests: 1,
+        bytes: 1100,
+      },
+    ],
+    largest: [
+      {
+        type: "document",
+        origin: "https://app.example",
+        path: "/",
+        mimeType: "text/html",
+        status: 200,
+        bytes: 2000,
+      },
+      {
+        type: "script",
+        origin: "https://cdn.example:8443",
+        path: "/lib.js",
+        mimeType: "",
+        status: 301,
+        bytes: 1100,
+      },
+    ],
+  };
+  const version9 = {
+    ...version8,
+    schemaVersion: 9,
+    network,
+    limitations: ["motion_truncated", "network_truncated"],
+  };
+  const networked = (change: Record<string, unknown>) => ({
+    ...version9,
+    network: { ...network, ...change },
+  });
+  const origin = (change: Record<string, unknown>) =>
+    networked({ origins: [{ ...network.origins[0], ...change }] });
+  const resource = (change: Record<string, unknown>) =>
+    networked({ largest: [{ ...network.largest[0], ...change }] });
   const sectionOf = (section: Record<string, unknown>) => ({
     ...version7,
     target: { ...version7.target, section },
@@ -913,6 +989,14 @@ describe("blueprint contract", () => {
     expect(blueprintBody.parse(version6)).toStrictEqual(version6);
     expect(blueprintBody.parse(version7)).toStrictEqual(version7);
     expect(blueprintBody.parse(version8)).toStrictEqual(version8);
+    expect(blueprintBody.parse(version9)).toStrictEqual(version9);
+    expect(
+      blueprintBody.safeParse({
+        ...version9,
+        network: null,
+        limitations: ["network_not_captured"],
+      }).success,
+    ).toBe(true);
     expect(
       blueprintBody.safeParse({
         ...sectionOf(section),
@@ -1149,7 +1233,113 @@ describe("blueprint contract", () => {
   });
 
   it.each<[string, unknown]>([
-    ["a newer schema version", { ...version8, schemaVersion: 9 }],
+    ["a newer schema version", { ...version9, schemaVersion: 10 }],
+    ["version 8 with network", { ...version9, schemaVersion: 8 }],
+    ["version 9 without network", { ...version8, schemaVersion: 9 }],
+    [
+      "version 8 with network limitations",
+      { ...version8, limitations: ["network_not_captured"] },
+    ],
+    ["network with an extra field", networked({ cookies: [] })],
+    ["more requests than the bound", networked({ requests: 5_001 })],
+    ["requests not counted by type", networked({ requests: 5 })],
+    [
+      "a type counting a request twice",
+      networked({
+        types: {
+          ...network.types,
+          document: { requests: 2, refused: 0, bytes: 2000 },
+        },
+      }),
+    ],
+    [
+      "version 8 with network",
+      { ...version9, schemaVersion: 8, limitations: ["motion_truncated"] },
+    ],
+    ["bytes not counted by type", networked({ bytes: 3_101 })],
+    ["fractional inline resources", networked({ inline: 0.5 })],
+    [
+      "an unknown type",
+      networked({ types: { ...network.types, beacon: none } }),
+    ],
+    [
+      "more refused than requests of a type",
+      networked({
+        types: {
+          ...network.types,
+          script: { requests: 2, refused: 0, bytes: 1100 },
+          font: { requests: 0, refused: 1, bytes: 0 },
+        },
+        requests: 4,
+      }),
+    ],
+    [
+      "refused requests the statuses do not count",
+      networked({ statuses: { ...network.statuses, refused: 0, pending: 2 } }),
+    ],
+    [
+      "statuses not counting every request",
+      networked({ statuses: { ...network.statuses, pending: 0 } }),
+    ],
+    [
+      "more responses by protocol than requests",
+      networked({ protocols: { ...network.protocols, other: 3 } }),
+    ],
+    ["more redirects than 3xx statuses", networked({ redirects: 2 })],
+    ["an origin with a path", origin({ origin: "https://app.example/x" })],
+    ["an origin in uppercase", origin({ origin: "https://App.example" })],
+    ["an origin of another scheme", origin({ origin: "ftp://app.example" })],
+    ["an origin of no requests", origin({ requests: 0 })],
+    [
+      "two first-party origins",
+      networked({
+        origins: network.origins.map((entry) => ({
+          ...entry,
+          firstParty: true,
+        })),
+      }),
+    ],
+    [
+      "a repeated origin",
+      networked({ origins: [network.origins[1], network.origins[1]] }),
+    ],
+    ["origins holding a refused request", origin({ requests: 4 })],
+    ["origins holding more bytes than read", origin({ bytes: 3_101 })],
+    [
+      "more origins than the bound",
+      networked({
+        // Every count agrees: only the bound is past.
+        requests: 30,
+        types: {
+          ...network.types,
+          other: { requests: 26, refused: 0, bytes: 0 },
+        },
+        statuses: { ...network.statuses, other: 26 },
+        origins: Array.from({ length: 21 }, (_, at) => ({
+          origin: `https://host-${String(at)}.example`,
+          firstParty: false,
+          requests: 1,
+          bytes: 0,
+        })),
+      }),
+    ],
+    ["a relative resource path", resource({ path: "lib.js" })],
+    [
+      "a resource path beyond its bound",
+      resource({ path: `/${"x".repeat(200)}` }),
+    ],
+    ["a MIME type beyond its bound", resource({ mimeType: "x".repeat(101) })],
+    ["a status below 100", resource({ status: 99 })],
+    ["a status above 599", resource({ status: 600 })],
+    ["a resource of no bytes", resource({ bytes: 0 })],
+    ["a resource larger than the total", resource({ bytes: 3_101 })],
+    ["a resource of an unknown type", resource({ type: "beacon" })],
+    [
+      "more resources than the bound",
+      networked({
+        largest: Array.from({ length: 11 }, () => network.largest[1]),
+      }),
+    ],
     ["version 7 with motion", { ...version8, schemaVersion: 7 }],
     ["version 8 without motion", { ...version7, schemaVersion: 8 }],
     [

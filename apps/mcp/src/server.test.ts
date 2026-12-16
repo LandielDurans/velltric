@@ -370,7 +370,10 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         "the custom properties the style sheets declare on the root, as observed and never named; a blueprint stored before schema version 3 has none.",
       );
       expect(byName.get("velltric_blueprint_get")?.description).toContain(
-        "class names, custom property names, component outlines, keyframe names, and style, layout, token, contrast, state and motion values come from the page",
+        "class names, custom property names, component outlines, keyframe names, and style, layout, token, contrast, state, motion and network values come from the page",
+      );
+      expect(byName.get("velltric_blueprint_get")?.description).toContain(
+        "No query, header, cookie, body, address or timing is kept and requests made by workers are not seen; the network is of the whole page even for a section, null when the requests were not read, and a blueprint stored before schema version 9 has none.",
       );
       expect(byName.get("velltric_blueprint_get")?.description).toContain(
         "with the Web Animations grouped by timing and their identifiers not kept, null when they were not read",
@@ -772,12 +775,12 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           derivedAt: "2026-11-30T12:00:01.000Z",
         },
       };
-      // The newest is of schema version 8, with its layout, tokens,
-      // accessibility, components, states, section and motion; the
+      // The newest is of schema version 9, with its layout, tokens,
+      // accessibility, components, states, section, motion and network; the
       // snapshot's was stored as version 1, before them.
       const blueprint = {
         ...version1,
-        schemaVersion: 8,
+        schemaVersion: 9,
         target: { ...version1.target, section: null },
         layout: {
           page: { width: 1280, height: 800, horizontalOverflow: false },
@@ -927,6 +930,59 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           easings: [{ value: "ease-out", elements: 1 }],
           reducedMotion: { rules: 1 },
         },
+        network: {
+          requests: 2,
+          bytes: 1500,
+          inline: 0,
+          redirects: 0,
+          types: {
+            ...Object.fromEntries(
+              [
+                "document",
+                "stylesheet",
+                "script",
+                "image",
+                "font",
+                "media",
+                "fetch",
+                "xhr",
+                "websocket",
+                "other",
+              ].map((type) => [type, { requests: 0, refused: 0, bytes: 0 }]),
+            ),
+            document: { requests: 1, refused: 0, bytes: 1500 },
+            image: { requests: 1, refused: 1, bytes: 0 },
+          },
+          statuses: {
+            "2xx": 1,
+            "3xx": 0,
+            "4xx": 0,
+            "5xx": 0,
+            other: 0,
+            failed: 0,
+            refused: 1,
+            pending: 0,
+          },
+          protocols: { "http/1.1": 1, h2: 0, h3: 0, other: 0 },
+          origins: [
+            {
+              origin: "https://shop.example",
+              firstParty: true,
+              requests: 1,
+              bytes: 1500,
+            },
+          ],
+          largest: [
+            {
+              type: "document",
+              origin: "https://shop.example",
+              path: "/",
+              mimeType: "text/html",
+              status: 200,
+              bytes: 1500,
+            },
+          ],
+        },
         limitations: [
           "accessibility_not_captured",
           "layout_truncated",
@@ -934,6 +990,7 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           "components_truncated",
           "states_truncated",
           "motion_truncated",
+          "network_truncated",
         ],
       };
       const markdown =

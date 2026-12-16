@@ -7,18 +7,19 @@ import {
   evidenceKinds,
   isSha256,
 } from "./snapshot.js";
+import { reportedOrigins } from "./sanitize.js";
 import { isSectionSelector } from "./section.js";
 
 /** The blueprint schema version this code writes. */
-export const blueprintSchemaVersion = 8;
+export const blueprintSchemaVersion = 9;
 
 /**
  * The blueprint schema versions this code reads. A stored blueprint keeps the
  * version it was derived with: version 1 has no layout, version 2 no tokens,
  * version 3 no accessibility, version 4 no components, version 5 no states,
- * version 6 no section, version 7 no motion.
+ * version 6 no section, version 7 no motion, version 8 no network.
  */
-export const blueprintSchemaVersions = [1, 2, 3, 4, 5, 6, 7, 8] as const;
+export const blueprintSchemaVersions = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 
 /** Bounds on what a blueprint holds. */
 export const blueprintLimits = {
@@ -129,6 +130,16 @@ export const blueprintLimits = {
    * keeps the blueprint within `contentBytes`: entries past it are left out.
    */
   motionBytes: 8 * 1024,
+  /** Requests of a page read from the browser, from its navigation on. */
+  networkRequests: 5_000,
+  /** Origins listed, most bytes first. */
+  networkOrigins: 20,
+  /** Largest resources listed. */
+  networkResources: 10,
+  /** Characters of one resource's path. */
+  networkPathLength: 200,
+  /** Characters of one resource's MIME type. */
+  mimeTypeLength: 100,
   /** Largest coordinate or size of a layout box, in CSS pixels. */
   coordinate: 100_000_000,
   /** Largest stored blueprint, in bytes of JSON. */
@@ -472,7 +483,9 @@ export type BlueprintLimitation =
   | "states_not_captured"
   | "states_truncated"
   | "motion_truncated"
-  | "running_animations_not_captured";
+  | "running_animations_not_captured"
+  | "network_truncated"
+  | "network_not_captured";
 
 export const blueprintLimitations: readonly BlueprintLimitation[] = [
   ...captureLimitations,
@@ -488,11 +501,21 @@ export const blueprintLimitations: readonly BlueprintLimitation[] = [
   "states_truncated",
   "motion_truncated",
   "running_animations_not_captured",
+  "network_truncated",
+  "network_not_captured",
 ];
+
+/** The limitations a blueprint of schema version 8 can hold. */
+const version8Limitations: readonly BlueprintLimitation[] =
+  blueprintLimitations.filter(
+    (limitation) =>
+      limitation !== "network_truncated" &&
+      limitation !== "network_not_captured",
+  );
 
 /** The limitations a blueprint of schema version 6 or 7 can hold. */
 const version7Limitations: readonly BlueprintLimitation[] =
-  blueprintLimitations.filter(
+  version8Limitations.filter(
     (limitation) =>
       limitation !== "motion_truncated" &&
       limitation !== "running_animations_not_captured",
@@ -1108,6 +1131,98 @@ export interface BlueprintMotion {
   readonly reducedMotion: { readonly rules: number } | null;
 }
 
+/** The kinds of resource the network section counts requests by. */
+export const networkResourceTypes = [
+  "document",
+  "stylesheet",
+  "script",
+  "image",
+  "font",
+  "media",
+  "fetch",
+  "xhr",
+  "websocket",
+  "other",
+] as const;
+export type NetworkResourceType = (typeof networkResourceTypes)[number];
+
+/**
+ * How requests ended: by the class of their status, `other` outside 200 to
+ * 599; `failed` without a response; `refused` by the scope; `pending` still
+ * without a response when the page was captured.
+ */
+export const networkStatuses = [
+  "2xx",
+  "3xx",
+  "4xx",
+  "5xx",
+  "other",
+  "failed",
+  "refused",
+  "pending",
+] as const;
+export type NetworkStatus = (typeof networkStatuses)[number];
+
+/** The protocols of responses: `http/1.1` counts HTTP/1.0 too. */
+export const networkProtocols = ["http/1.1", "h2", "h3", "other"] as const;
+export type NetworkProtocol = (typeof networkProtocols)[number];
+
+/** The requests of one kind of resource. */
+export interface NetworkTypeCount {
+  /** Requests of this kind, refused ones included. */
+  readonly requests: number;
+  /** Of them, those the scope refused. */
+  readonly refused: number;
+  /** Bytes the browser counted as transferred, usually with the response headers. */
+  readonly bytes: number;
+}
+
+/** An origin the page loaded from, as navigations report origins. */
+export interface NetworkOrigin {
+  readonly origin: string;
+  /** Whether it is the page's own origin. */
+  readonly firstParty: boolean;
+  /** Requests to it, refused ones apart. */
+  readonly requests: number;
+  readonly bytes: number;
+}
+
+/** One of the largest resources the page loaded. */
+export interface NetworkResource {
+  readonly type: NetworkResourceType;
+  readonly origin: string;
+  /** Its path, without query or fragment, secrets redacted, bounded. */
+  readonly path: string;
+  /** Its MIME type as the browser read it, in lowercase, or empty. */
+  readonly mimeType: string;
+  readonly status: number;
+  readonly bytes: number;
+}
+
+/**
+ * The requests the page made from its navigation to its capture, as the
+ * browser reported them: never a query, header, cookie, body, address or
+ * timing.
+ */
+export interface BlueprintNetwork {
+  /** Requests read, refused and pending ones included, `data:` and `blob:` apart. */
+  readonly requests: number;
+  /** Bytes the browser counted as transferred, usually with the response headers. */
+  readonly bytes: number;
+  /** Resources the page held itself, `data:` and `blob:` URLs, without bytes. */
+  readonly inline: number;
+  /** Redirect hops followed, each a request of its own. */
+  readonly redirects: number;
+  readonly types: Readonly<Record<NetworkResourceType, NetworkTypeCount>>;
+  readonly statuses: Readonly<Record<NetworkStatus, number>>;
+  /** Responses by protocol. */
+  readonly protocols: Readonly<Record<NetworkProtocol, number>>;
+  /** Origins loaded from, refused ones apart, most bytes first. */
+  readonly origins: readonly NetworkOrigin[];
+  /** The resources that transferred the most bytes, most first. */
+  readonly largest: readonly NetworkResource[];
+}
+
 /** What a blueprint holds whatever its schema version. */
 export interface BlueprintFields {
   readonly kind: "reference";
@@ -1268,8 +1383,8 @@ export interface BlueprintV7 extends Omit<BlueprintFields, "target"> {
 }
 
 /**
- * A blueprint as this code derives it: that of version 7 with its motion,
- * observed, like the rest, within the section when it has one.
+ * A blueprint of version 7 with its motion, observed, like the rest, within
+ * the section when it has one.
  */
 export interface BlueprintV8 extends Omit<BlueprintV7, "schemaVersion"> {
   readonly schemaVersion: 8;
@@ -1277,8 +1392,18 @@ export interface BlueprintV8 extends Omit<BlueprintV7, "schemaVersion"> {
 }
 
 /**
+ * A blueprint as this code derives it: that of version 8 with the requests
+ * its page made, those of the whole page even for a section, `null` when
+ * they were not read.
+ */
+export interface BlueprintV9 extends Omit<BlueprintV8, "schemaVersion"> {
+  readonly schemaVersion: 9;
+  readonly network: BlueprintNetwork | null;
+}
+
+/**
  * A reference blueprint: what one snapshot shows of a page, derived once and
- * never rewritten, of schema version 1 to 8. Plain data, as it is stored
+ * never rewritten, of schema version 1 to 9. Plain data, as it is stored
  * and returned. Every text in it comes from the page, sanitized: it is
  * untrusted data, not instructions.
  */
@@ -1290,7 +1415,8 @@ export type Blueprint =
   | BlueprintV5
   | BlueprintV6
   | BlueprintV7
-  | BlueprintV8;
+  | BlueprintV8
+  | BlueprintV9;
 
 // ---------------------------------------------------------------------------
 // Validation of stored or received blueprints. Written by hand: the core has
@@ -1829,6 +1955,77 @@ const motion: Check = (value) => {
   );
 };
 
+/** An origin as navigations report it, and so unchanged by reporting it. */
+const reportedOrigin: Check = (value) =>
+  typeof value === "string" && reportedOrigins([value])[0] === value;
+
+const networkOrigin = exactly({
+  origin: reportedOrigin,
+  firstParty: (value) => typeof value === "boolean",
+  requests: positive,
+  bytes: count,
+});
+
+const networkResource = exactly({
+  type: oneOf(networkResourceTypes),
+  origin: reportedOrigin,
+  path: (value) =>
+    text(blueprintLimits.networkPathLength)(value) &&
+    (value as string).startsWith("/"),
+  mimeType: text(blueprintLimits.mimeTypeLength),
+  status: (value) =>
+    count(value) && (value as number) >= 100 && (value as number) <= 599,
+  bytes: positive,
+});
+
+const sum = (values: readonly number[]) =>
+  values.reduce((total, value) => total + value, 0);
+
+// Every request is of one type and one status, and every refused one is
+// counted by its type; origins and resources hold no more than the totals.
+const network: Check = (value) => {
+  if (
+    !exactly({
+      requests: (entry) =>
+        count(entry) && (entry as number) <= blueprintLimits.networkRequests,
+      bytes: count,
+      inline: count,
+      redirects: count,
+      types: exactly(
+        Object.fromEntries(
+          networkResourceTypes.map((type) => [
+            type,
+            exactly({ requests: count, refused: count, bytes: count }),
+          ]),
+        ),
+      ),
+      statuses: counts(networkStatuses),
+      protocols: counts(networkProtocols),
+      origins: list(networkOrigin, blueprintLimits.networkOrigins),
+      largest: list(networkResource, blueprintLimits.networkResources),
+    })(value)
+  ) {
+    return false;
+  }
+  const checked = value as BlueprintNetwork;
+  const types = Object.values(checked.types);
+  return (
+    sum(types.map((type) => type.requests)) === checked.requests &&
+    types.every((type) => type.refused <= type.requests) &&
+    sum(types.map((type) => type.refused)) === checked.statuses.refused &&
+    sum(types.map((type) => type.bytes)) === checked.bytes &&
+    sum(Object.values(checked.statuses)) === checked.requests &&
+    sum(Object.values(checked.protocols)) <= checked.requests &&
+    checked.redirects <= checked.statuses["3xx"] &&
+    distinct(checked.origins, (origin) => origin.origin) &&
+    checked.origins.filter((origin) => origin.firstParty).length <= 1 &&
+    sum(checked.origins.map((origin) => origin.requests)) <=
+      checked.requests - checked.statuses.refused &&
+    sum(checked.origins.map((origin) => origin.bytes)) <= checked.bytes &&
+    checked.largest.every((resource) => resource.bytes <= checked.bytes)
+  );
+};
+
 const targetFields: Readonly<Record<string, Check>> = {
   url: text(4096),
   title: text(blueprintLimits.titleLength),
@@ -1846,7 +2043,7 @@ const section = exactly({
 
 // The fields of every schema version but `schemaVersion`, `target`,
 // `coverage`, `layout`, `tokens`, `accessibility`, `components`, `states`,
-// `motion` and `limitations`.
+// `motion`, `network` and `limitations`.
 const fields: Readonly<Record<string, Check>> = {
   kind: literal("reference"),
   id: uuid,
@@ -2024,7 +2221,7 @@ const isVersion6 = exactly({
   ),
 });
 
-/** The fields of a blueprint of schema version 7 or 8 but those two. */
+/** The fields of a blueprint of schema version 7 to 9 but those three. */
 const sectionFields = (limitations: readonly BlueprintLimitation[]) => ({
   ...fields,
   target: exactly({ ...targetFields, section: nullable(section) }),
@@ -2046,13 +2243,21 @@ const isVersion7 = (value: unknown) =>
 const isVersion8 = (value: unknown) =>
   exactly({
     schemaVersion: literal(8),
+    ...sectionFields(version8Limitations),
+    motion,
+  })(value) && sectionCoverage(value);
+
+const isVersion9 = (value: unknown) =>
+  exactly({
+    schemaVersion: literal(9),
     ...sectionFields(blueprintLimitations),
     motion,
+    network: nullable(network),
   })(value) && sectionCoverage(value);
 
 /**
  * Checks that `value` is a blueprint this code can read: exactly the fields
- * of schema version 1 to 8, within their bounds. Raises
+ * of schema version 1 to 9, within their bounds. Raises
  * `CaptureValidationError` with the code `invalid_blueprint` otherwise; an
  * unsupported schema version is rejected, never guessed.
  */
@@ -2065,11 +2270,12 @@ export function parseBlueprint(value: unknown): Blueprint {
     !isVersion5(value) &&
     !isVersion6(value) &&
     !isVersion7(value) &&
-    !isVersion8(value)
+    !isVersion8(value) &&
+    !isVersion9(value)
   ) {
     throw new CaptureValidationError(
       "invalid_blueprint",
-      "A blueprint must hold exactly the fields of schema version 1 to 8, within their bounds.",
+      "A blueprint must hold exactly the fields of schema version 1 to 9, within their bounds.",
     );
   }
 

@@ -673,7 +673,7 @@ export function documentSheets(
  * main frame's style sheets, a full-page PNG clipped to `screenshotLimit`,
  * the nodes of its accessibility tree, without their names, the animations
  * running on its elements, and what its interactive elements show with
- * `hover` and `focus` forced. Fails with
+ * `hover` and `focus` forced; not its requests, which `NetworkLog` reads. Fails with
  * `CaptureTimeoutError` after `captureTimeout`.
  *
  * With `section`, a CSS selector, the capture is restricted to the first
@@ -689,7 +689,7 @@ export async function collectPage(
   viewport: Viewport = desktopViewport,
   timeout: number = captureTimeout,
   section?: string,
-): Promise<RawCapture> {
+): Promise<Omit<RawCapture, "network">> {
   const deadline = Date.now() + timeout;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_resolve, reject) => {
@@ -739,7 +739,7 @@ async function collect(
   viewport: Viewport,
   deadline: number,
   selector: string | undefined,
-): Promise<RawCapture> {
+): Promise<Omit<RawCapture, "network">> {
   const limitations: CaptureLimitation[] = [];
   const tree = await session.send("Page.getFrameTree");
   const mainFrame = tree.frameTree.frame.id;

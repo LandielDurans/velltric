@@ -161,6 +161,7 @@ const blueprint = deriveBlueprint(
       focus: { changed: [], revealed: [] },
     },
     running: { animations: [], truncated: false },
+    network: { requests: [], truncated: false },
     accessibility: [],
     limitations: ["frames_not_captured"],
     snapshotId: "01890000-0000-7000-a000-000000000001",
@@ -330,7 +331,7 @@ describe("blueprintMarkdown section", () => {
       "- Section: ` main > .card `, the first of 3 matching elements, at (0, 900), 1280 × 400",
     );
     expect(lines[at + 2]).toBe(
-      "- Everything below is observed within the section, apart from the page's title, language, size, breakpoints, custom properties, keyframes and reduced-motion rules. Boxes are in page coordinates; the screenshot shows the section's box only.",
+      "- Everything below is observed within the section, apart from the page's title, language, size, breakpoints, custom properties, keyframes, reduced-motion rules and network. Boxes are in page coordinates; the screenshot shows the section's box only.",
     );
     expect(lines[at + 3]).toBe("");
     expect(sectioned("a", 1)).toContain("the first of 1 matching element, ");
@@ -573,7 +574,7 @@ describe("blueprintMarkdown layout", () => {
     expect(components.found).toBe(0);
     expect(motion.transitions.elements).toBe(0);
     expect(markdown).toContain(
-      "## Layout\n\nNot recorded: a blueprint of schema version 1 has no layout.\n\n## Design tokens\n\nNot recorded: a blueprint of schema version 1 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 1 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 1 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 1 has no states.\n\n## Motion\n\nNot recorded: a blueprint of schema version 1 has no motion.\n\n## Provenance",
+      "## Layout\n\nNot recorded: a blueprint of schema version 1 has no layout.\n\n## Design tokens\n\nNot recorded: a blueprint of schema version 1 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 1 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 1 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 1 has no states.\n\n## Motion\n\nNot recorded: a blueprint of schema version 1 has no motion.\n\n## Network\n\nNot recorded: a blueprint of schema version 1 has no network.\n\n## Provenance",
     );
     expect(markdown).toContain(", schema version 1, revision 1");
   });
@@ -722,7 +723,7 @@ describe("blueprintMarkdown tokens", () => {
     expect(components.items).toHaveLength(0);
     expect(markdown).toContain("## Layout\n\n- Page: 1280 × 800");
     expect(markdown).toContain(
-      "## Design tokens\n\nNot recorded: a blueprint of schema version 2 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 2 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 2 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 2 has no states.\n\n## Motion\n\nNot recorded: a blueprint of schema version 2 has no motion.\n\n## Provenance",
+      "## Design tokens\n\nNot recorded: a blueprint of schema version 2 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 2 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 2 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 2 has no states.\n\n## Motion\n\nNot recorded: a blueprint of schema version 2 has no motion.\n\n## Network\n\nNot recorded: a blueprint of schema version 2 has no network.\n\n## Provenance",
     );
   });
 });
@@ -906,7 +907,7 @@ describe("blueprintMarkdown accessibility", () => {
     expect(components.found).toBe(0);
     expect(markdown).toContain("## Design tokens\n\nValues used");
     expect(markdown).toContain(
-      "## Accessibility\n\nNot recorded: a blueprint of schema version 3 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 3 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 3 has no states.\n\n## Motion\n\nNot recorded: a blueprint of schema version 3 has no motion.\n\n## Provenance",
+      "## Accessibility\n\nNot recorded: a blueprint of schema version 3 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 3 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 3 has no states.\n\n## Motion\n\nNot recorded: a blueprint of schema version 3 has no motion.\n\n## Network\n\nNot recorded: a blueprint of schema version 3 has no network.\n\n## Provenance",
     );
   });
 });
@@ -1030,7 +1031,7 @@ describe("blueprintMarkdown components", () => {
     expect(components.items).toHaveLength(0);
     expect(markdown).toContain("## Accessibility\n\nObservations");
     expect(markdown).toContain(
-      "## Components\n\nNot recorded: a blueprint of schema version 4 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 4 has no states.\n\n## Motion\n\nNot recorded: a blueprint of schema version 4 has no motion.\n\n## Provenance",
+      "## Components\n\nNot recorded: a blueprint of schema version 4 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 4 has no states.\n\n## Motion\n\nNot recorded: a blueprint of schema version 4 has no motion.\n\n## Network\n\nNot recorded: a blueprint of schema version 4 has no network.\n\n## Provenance",
     );
   });
 
@@ -1143,7 +1144,7 @@ describe("blueprintMarkdown states", () => {
 
   it("names state values in its notice", () => {
     expect(markdown).toContain(
-      "token, contrast, state and motion values come from",
+      "token, contrast, state, motion and network values come from",
     );
   });
 });
@@ -1262,11 +1263,11 @@ describe("blueprintMarkdown motion", () => {
   const markdown = blueprintMarkdown({ ...blueprint, motion });
   const lines = markdown.split("\n");
 
-  it("writes the Motion section between States and Provenance", () => {
+  it("writes the Motion section between States and Network", () => {
     const at = (line: string) => lines.indexOf(line);
 
     expect(at("## Motion")).toBeGreaterThan(at("## States"));
-    expect(at("## Motion")).toBeLessThan(at("## Provenance"));
+    expect(at("## Motion")).toBeLessThan(at("## Network"));
     expect(markdown).toContain(
       [
         "## Motion",
@@ -1309,7 +1310,7 @@ describe("blueprintMarkdown motion", () => {
         "  - ` ease-out ` on 3 elements",
         "- Reduced motion: 2 rules of the style sheets naming ` prefers-reduced-motion `",
         "",
-        "## Provenance",
+        "## Network",
       ].join("\n"),
     );
   });
@@ -1371,7 +1372,140 @@ describe("blueprintMarkdown motion", () => {
 
     expect(derived.running).not.toBeNull();
     expect(blueprintMarkdown({ ...fields, schemaVersion: 7 })).toContain(
-      "## Motion\n\nNot recorded: a blueprint of schema version 7 has no motion.\n\n## Provenance",
+      "## Motion\n\nNot recorded: a blueprint of schema version 7 has no motion.\n\n## Network\n\nNot recorded: a blueprint of schema version 7 has no network.\n\n## Provenance",
+    );
+  });
+});
+
+describe("blueprintMarkdown network", () => {
+  const counts = { requests: 0, refused: 0, bytes: 0 };
+  const network = {
+    requests: 4,
+    bytes: 3101,
+    inline: 2,
+    redirects: 1,
+    types: {
+      document: { requests: 2, refused: 0, bytes: 2100 },
+      stylesheet: counts,
+      script: { requests: 2, refused: 1, bytes: 1001 },
+      image: counts,
+      font: counts,
+      media: counts,
+      fetch: counts,
+      xhr: counts,
+      websocket: counts,
+      other: counts,
+    },
+    statuses: {
+      "2xx": 2,
+      "3xx": 1,
+      "4xx": 0,
+      "5xx": 0,
+      other: 0,
+      failed: 0,
+      refused: 1,
+      pending: 0,
+    },
+    protocols: { "http/1.1": 0, h2: 2, h3: 1, other: 0 },
+    origins: [
+      {
+        origin: "https://app.example",
+        firstParty: true,
+        requests: 2,
+        bytes: 2100,
+      },
+      {
+        origin: "https://cdn.example",
+        firstParty: false,
+        requests: 1,
+        bytes: 1001,
+      },
+    ],
+    largest: [
+      {
+        type: "document" as const,
+        origin: "https://app.example",
+        path: "/shop",
+        mimeType: "text/html",
+        status: 200,
+        bytes: 2000,
+      },
+      {
+        type: "script" as const,
+        origin: "https://cdn.example",
+        path: "/<b>`evil`</b>/[x](https:/evil.example)",
+        mimeType: "",
+        status: 200,
+        bytes: 1001,
+      },
+    ],
+  };
+  const markdown = blueprintMarkdown({ ...blueprint, network });
+  const lines = markdown.split("\n");
+
+  it("writes the Network section between Motion and Provenance", () => {
+    const at = (line: string) => lines.indexOf(line);
+
+    expect(at("## Network")).toBeGreaterThan(at("## Motion"));
+    expect(markdown).toContain(
+      [
+        "## Network",
+        "",
+        "Read from the browser's records of the requests the page made from its navigation to its capture, with the HTTP cache off: never a query, header, cookie, body, address or timing. Requests made by workers are not seen, and the script a worker starts from counts as pending. Bytes are those the browser counted as transferred, usually with the response headers.",
+        "",
+        "- 4 requests, 3101 bytes, 1 redirect hop, 2 inline resources (` data: ` and ` blob: ` URLs) apart",
+        "- Types: document 2, 2100 bytes; script 2 (1 refused), 1001 bytes",
+        "- Statuses: 2xx 2, 3xx 1, refused 1",
+        "- Protocols: h2 2, h3 1",
+        "",
+        "### Origins",
+        "",
+        "- ` https://app.example ` (the page's own): 2 requests, 2100 bytes",
+        "- ` https://cdn.example `: 1 request, 1001 bytes",
+        "",
+        "### Largest resources",
+        "",
+        "- document ` https://app.example ` ` /shop `: ` text/html `, status 200, 2000 bytes",
+        "- script ` https://cdn.example ` `` /<b>`evil`</b>/[x](https:/evil.example) ``: no MIME type, status 200, 1001 bytes",
+        "",
+        "## Provenance",
+      ].join("\n"),
+    );
+  });
+
+  it("lets no value become a link or HTML", () => {
+    for (const line of lines) {
+      const markup = outsideCode(line);
+      expect(markup).not.toMatch(/<[a-z/!]/i);
+      expect(markup).not.toMatch(/\]\(/);
+    }
+  });
+
+  it("says when nothing was loaded, and when the requests were not read", () => {
+    expect(
+      blueprintMarkdown({
+        ...blueprint,
+        network: { ...network, origins: [], largest: [] },
+      }),
+    ).toContain(
+      "### Origins\n\n- None\n\n### Largest resources\n\n- None\n\n## Provenance",
+    );
+    expect(blueprint.network?.requests).toBe(0);
+    expect(blueprintMarkdown(blueprint)).toContain("- Types: none\n");
+    expect(blueprintMarkdown({ ...blueprint, network: null })).toContain(
+      "## Network\n\nNot recorded: the requests were not read.\n\n## Provenance",
+    );
+  });
+
+  it("says that a blueprint of schema version 8 has no network", () => {
+    const { network: derived, ...fields } = blueprint;
+
+    expect(derived).not.toBeNull();
+    expect(blueprintMarkdown({ ...fields, schemaVersion: 8 })).toContain(
+      "## Motion\n\nRead from",
+    );
+    expect(blueprintMarkdown({ ...fields, schemaVersion: 8 })).toContain(
+      "## Network\n\nNot recorded: a blueprint of schema version 8 has no network.\n\n## Provenance",
     );
   });
 });

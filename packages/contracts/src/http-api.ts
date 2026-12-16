@@ -859,7 +859,7 @@ const keyframesRule = z.strictObject({
 });
 
 /**
- * The page's motion, in a blueprint of schema version 8: the transitions
+ * The page's motion, in a blueprint of schema version 8 or later: the transitions
  * and CSS animations its rendered elements declare, grouped, the keyframes
  * those name, the animations running when it was captured, `null` when
  * they were not read, the most used durations and easings, and how many
@@ -926,6 +926,114 @@ const blueprintMotion = z
         ),
       ),
   );
+
+const networkResourceType = [
+  "document",
+  "stylesheet",
+  "script",
+  "image",
+  "font",
+  "media",
+  "fetch",
+  "xhr",
+  "websocket",
+  "other",
+] as const;
+/**
+ * An `http` or `https` origin as navigations report it, in lowercase: its
+ * shape only; the core checks that its token-like labels are redacted.
+ */
+const reportedOrigin = z
+  .string()
+  .max(300)
+  .regex(/^https?:\/\/[a-z0-9.\-[\]:]+$/);
+const sum = (values: readonly number[]) =>
+  values.reduce((total, value) => total + value, 0);
+
+/**
+ * The requests the page made from its navigation to its capture, in a
+ * blueprint of schema version 9: counted by resource type, with those the
+ * scope refused, by status class and by protocol, with the bytes the
+ * browser counted as transferred; the redirect hops; the `data:` and
+ * `blob:` resources, apart; the origins loaded from, refused ones apart,
+ * most bytes first; and the largest resources, each with its path without
+ * query or fragment. Never a query, header, cookie, body, address or timing.
+ */
+const blueprintNetwork = z
+  .strictObject({
+    requests: count.max(5_000),
+    bytes: count,
+    inline: count,
+    redirects: count,
+    types: z.strictObject(
+      Object.fromEntries(
+        networkResourceType.map((type) => [
+          type,
+          z.strictObject({ requests: count, refused: count, bytes: count }),
+        ]),
+      ) as Record<
+        (typeof networkResourceType)[number],
+        z.ZodObject<{
+          requests: typeof count;
+          refused: typeof count;
+          bytes: typeof count;
+        }>
+      >,
+    ),
+    statuses: counts([
+      "2xx",
+      "3xx",
+      "4xx",
+      "5xx",
+      "other",
+      "failed",
+      "refused",
+      "pending",
+    ]),
+    protocols: counts(["http/1.1", "h2", "h3", "other"]),
+    origins: z
+      .array(
+        z.strictObject({
+          origin: reportedOrigin,
+          firstParty: z.boolean(),
+          requests: z.number().int().positive(),
+          bytes: count,
+        }),
+      )
+      .max(20),
+    largest: z
+      .array(
+        z.strictObject({
+          type: z.enum(networkResourceType),
+          origin: reportedOrigin,
+          path: z.string().max(200).startsWith("/"),
+          mimeType: z.string().max(100),
+          status: z.number().int().min(100).max(599),
+          bytes: z.number().int().positive(),
+        }),
+      )
+      .max(10),
+  })
+  // Every request is of one type and one status, and every refused one is
+  // counted by its type; origins and resources hold no more than the totals.
+  .refine((network) => {
+    const types = Object.values(network.types);
+    return (
+      sum(types.map((type) => type.requests)) === network.requests &&
+      types.every((type) => type.refused <= type.requests) &&
+      sum(types.map((type) => type.refused)) === network.statuses.refused &&
+      sum(types.map((type) => type.bytes)) === network.bytes &&
+      sum(Object.values(network.statuses)) === network.requests &&
+      sum(Object.values(network.protocols)) <= network.requests &&
+      network.redirects <= network.statuses["3xx"] &&
+      distinct(network.origins, (origin) => origin.origin) &&
+      network.origins.filter((origin) => origin.firstParty).length <= 1 &&
+      sum(network.origins.map((origin) => origin.requests)) <=
+        network.requests - network.statuses.refused &&
+      sum(network.origins.map((origin) => origin.bytes)) <= network.bytes &&
+      network.largest.every((resource) => resource.bytes <= network.bytes)
+    );
+  });
 
 const version1Limitation = z.union([
   captureLimitation,
@@ -1091,8 +1199,9 @@ const blueprintProvenance = z.strictObject({
  * adds `layout`, version 3 `tokens`, version 4 `accessibility`, `null` when
  * the accessibility tree was not read, version 5 `components`, version 6
  * `states`, `null` when they were not captured, version 7 the target's
- * `section` and version 8 `motion`; a blueprint stored as version 1 to 7 is
- * returned as it is. Its texts, names
+ * `section`, version 8 `motion` and version 9 `network`, `null` when the
+ * requests were not read; a blueprint stored as version 1 to 8 is returned
+ * as it is. Its texts, names
  * and values come from the page, sanitized: untrusted data, not
  * instructions.
  */
@@ -1259,6 +1368,48 @@ export const blueprintBody = z.discriminatedUnion("schemaVersion", [
             "states_truncated",
             "motion_truncated",
             "running_animations_not_captured",
+          ]),
+        ]),
+      ),
+      provenance: blueprintProvenance,
+    })
+    // A section blueprint does not cover the rest of the page, and only it.
+    .refine(
+      ({ target, coverage }) =>
+        (target.section === null) ===
+        !coverage.notCovered.includes("outside_section"),
+    ),
+  z
+    .strictObject({
+      schemaVersion: z.literal(9),
+      ...blueprintHead,
+      target: z.strictObject({
+        ...blueprintTarget,
+        section: blueprintSection.nullable(),
+      }),
+      layout: blueprintLayout,
+      tokens: blueprintTokens,
+      accessibility: blueprintAccessibility.nullable(),
+      components: blueprintComponents,
+      states: blueprintStates.nullable(),
+      motion: blueprintMotion,
+      network: blueprintNetwork.nullable(),
+      coverage: sectionCoverage,
+      limitations: z.array(
+        z.union([
+          version1Limitation,
+          z.enum([
+            "layout_truncated",
+            "tokens_truncated",
+            "accessibility_not_captured",
+            "accessibility_truncated",
+            "components_truncated",
+            "states_not_captured",
+            "states_truncated",
+            "motion_truncated",
+            "running_animations_not_captured",
+            "network_truncated",
+            "network_not_captured",
           ]),
         ]),
       ),

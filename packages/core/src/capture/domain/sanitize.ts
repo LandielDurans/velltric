@@ -299,10 +299,23 @@ function reportedOrigin(origin: string): string | undefined {
   }
   const lower = origin.toLowerCase();
   const start = lower.indexOf("//") + 2;
-  // A port, or an IPv6 address in brackets, is not a label.
+  // A port, or an IPv6 address in brackets, is not a label. A redacted
+  // label is in brackets too, but is no address: the origin reported is
+  // reported unchanged. An address is followed by its port or nothing.
+  const literal = /^\[[0-9a-f:.]*\]/.exec(lower.slice(start))?.[0];
+  if (
+    literal !== undefined &&
+    !/^(?::[0-9]+)?$/.test(lower.slice(start + literal.length))
+  ) {
+    return undefined;
+  }
   const colon = lower.indexOf(":", start);
   const end =
-    lower.startsWith("[", start) || colon === -1 ? lower.length : colon;
+    literal !== undefined
+      ? start + literal.length
+      : colon === -1
+        ? lower.length
+        : colon;
   const host = lower
     .slice(start, end)
     .split(".")
@@ -1231,4 +1244,13 @@ export function encodeUtf8(text: string): Uint8Array {
   }
 
   return bytes.slice(0, length);
+}
+
+/** At most `limit` UTF-16 units, never splitting a surrogate pair. */
+export function cut(text: string, limit: number): string {
+  if (text.length <= limit) {
+    return text;
+  }
+  const code = text.charCodeAt(limit);
+  return text.slice(0, code >= 0xdc00 && code <= 0xdfff ? limit - 1 : limit);
 }

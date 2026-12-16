@@ -10,6 +10,7 @@ import {
 } from "./blueprint.js";
 import { CaptureValidationError } from "./capture-validation-error.js";
 import { deriveBlueprint } from "./derive-blueprint.js";
+import type { NetworkRequest } from "./derive-network.js";
 
 /** The layout of a block box at the page's top left, inside no other. */
 const blockLayout = {
@@ -85,20 +86,41 @@ const stateValues = (changes: Partial<Record<StateProperty, string>>) =>
   );
 
 const parser: UrlParser = {
-  parse: (text) =>
-    text.startsWith("https://app.example/")
-      ? {
+  parse: (text) => {
+    const host = /^https:\/\/((?:app|cdn)\.example)\//.exec(text)?.[1];
+    return host === undefined
+      ? undefined
+      : {
           scheme: "https",
           username: "",
           password: "",
-          host: "app.example",
+          host,
           port: "",
-          path: text.slice("https://app.example".length),
+          path: text.slice(`https://${host}`.length),
           hasQuery: false,
           hasFragment: false,
-        }
-      : undefined,
+        };
+  },
 };
+
+/** A request the page made, finished unless told otherwise. */
+const request = (
+  url: string,
+  type: string,
+  status: number | null,
+  bytes: number,
+  fields: Partial<NetworkRequest> = {},
+): NetworkRequest => ({
+  url,
+  type,
+  outcome: "finished",
+  status,
+  protocol: "h2",
+  mimeType: "",
+  bytes,
+  redirect: false,
+  ...fields,
+});
 
 const valid: Blueprint = deriveBlueprint(
   {
@@ -289,6 +311,38 @@ const valid: Blueprint = deriveBlueprint(
       ],
       truncated: false,
     },
+    network: {
+      requests: [
+        request("https://app.example/", "Document", 200, 5000, {
+          mimeType: "text/html",
+        }),
+        request("https://app.example/site.css", "Stylesheet", 200, 2000, {
+          mimeType: "text/css",
+        }),
+        request("https://cdn.example/lib.js", "Script", 200, 9000, {
+          protocol: "h3",
+          mimeType: "text/javascript",
+        }),
+        request("https://app.example/old.png", "Image", 301, 300, {
+          redirect: true,
+        }),
+        request("https://app.example/new.png", "Image", 200, 1200, {
+          mimeType: "image/png",
+        }),
+        request("https://tracker.example/pixel", "Image", null, Number.NaN, {
+          outcome: "refused",
+        }),
+        request("data:image/png;base64,AAAA", "Image", 200, 0),
+        request("https://cdn.example/font.woff2", "Font", null, Number.NaN, {
+          outcome: "pending",
+        }),
+        request("https://app.example/missing", "XHR", 404, 100, {
+          protocol: "http/1.1",
+          mimeType: "text/plain",
+        }),
+      ],
+      truncated: false,
+    },
     accessibility: [
       { role: "banner", name: null, level: null, element: "HEADER", styled: 1 },
       {
@@ -381,6 +435,12 @@ const { motion } = valid;
 const transitionPath = ["motion", "transitions", "groups", 0] as const;
 const animationPath = ["motion", "animations", "groups", 0] as const;
 const firstBox = motion.transitions.groups[0]?.boxes[0];
+if (valid.network === null) {
+  throw new Error("Expected a network.");
+}
+const { network } = valid;
+const originPath = ["network", "origins", 0] as const;
+const resourcePath = ["network", "largest", 0] as const;
 const buttonPath = ["states", "hover", "groups", 1] as const;
 const focusPath = ["states", "focus", "groups", 0] as const;
 const [, buttonGroup] = states.hover.groups;
@@ -399,13 +459,16 @@ describe("parseBlueprint", () => {
 
   /** `valid` as an older schema version wrote it. */
   const older = (
-    schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7,
+    schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8,
   ): Record<string, unknown> => {
-    const copy = changed(["motion"], remove) as Record<string, unknown> & {
+    const copy = changed(["network"], remove) as Record<string, unknown> & {
       target: Record<string, unknown>;
     };
     copy["schemaVersion"] = schemaVersion;
     copy["limitations"] = [];
+    if (schemaVersion <= 7) {
+      delete copy["motion"];
+    }
     if (schemaVersion <= 6) {
       delete copy.target["section"];
     }
@@ -471,6 +534,25 @@ describe("parseBlueprint", () => {
     expect(parseBlueprint(version7)).toBe(version7);
   });
 
+  it("accepts a blueprint of schema version 8, which has no network, as it is", () => {
+    const version8 = older(8);
+
+    expect(parseBlueprint(version8)).toBe(version8);
+  });
+
+  it.each(["network_truncated", "network_not_captured"])(
+    "takes %s only from schema version 9",
+    (limitation) => {
+      const version8 = older(8);
+      version8["limitations"] = [limitation];
+
+      expect(rejection(version8).code).toBe("invalid_blueprint");
+      expect(
+        parseBlueprint(changed(["limitations"], [limitation])),
+      ).toBeDefined();
+    },
+  );
+
   it.each(["motion_truncated", "running_animations_not_captured"])(
     "takes %s only from schema version 8",
     (limitation) => {
@@ -487,7 +569,7 @@ describe("parseBlueprint", () => {
   );
 
   it("holds motion of every kind, to check it entry by entry", () => {
-    expect(valid.schemaVersion).toBe(8);
+    expect(valid.schemaVersion).toBe(9);
     expect(motion.transitions.groups).toHaveLength(1);
     expect(motion.animations.groups).toHaveLength(1);
     expect(motion.keyframes).toHaveLength(1);
@@ -495,6 +577,128 @@ describe("parseBlueprint", () => {
     expect(motion.durations).toHaveLength(4);
     expect(motion.easings).toHaveLength(3);
     expect(motion.reducedMotion).toStrictEqual({ rules: 1 });
+  });
+
+  it("holds a network of every kind of request, to check it entry by entry", () => {
+    expect(network).toStrictEqual({
+      requests: 8,
+      bytes: 17_600,
+      inline: 1,
+      redirects: 1,
+      types: {
+        document: { requests: 1, refused: 0, bytes: 5000 },
+        stylesheet: { requests: 1, refused: 0, bytes: 2000 },
+        script: { requests: 1, refused: 0, bytes: 9000 },
+        image: { requests: 3, refused: 1, bytes: 1500 },
+        font: { requests: 1, refused: 0, bytes: 0 },
+        media: { requests: 0, refused: 0, bytes: 0 },
+        fetch: { requests: 0, refused: 0, bytes: 0 },
+        xhr: { requests: 1, refused: 0, bytes: 100 },
+        websocket: { requests: 0, refused: 0, bytes: 0 },
+        other: { requests: 0, refused: 0, bytes: 0 },
+      },
+      statuses: {
+        "2xx": 4,
+        "3xx": 1,
+        "4xx": 1,
+        "5xx": 0,
+        other: 0,
+        failed: 0,
+        refused: 1,
+        pending: 1,
+      },
+      protocols: { "http/1.1": 1, h2: 4, h3: 1, other: 0 },
+      origins: [
+        {
+          origin: "https://cdn.example",
+          firstParty: false,
+          requests: 2,
+          bytes: 9000,
+        },
+        {
+          origin: "https://app.example",
+          firstParty: true,
+          requests: 5,
+          bytes: 8600,
+        },
+      ],
+      largest: [
+        {
+          type: "script",
+          origin: "https://cdn.example",
+          path: "/lib.js",
+          mimeType: "text/javascript",
+          status: 200,
+          bytes: 9000,
+        },
+        {
+          type: "document",
+          origin: "https://app.example",
+          path: "/",
+          mimeType: "text/html",
+          status: 200,
+          bytes: 5000,
+        },
+        {
+          type: "stylesheet",
+          origin: "https://app.example",
+          path: "/site.css",
+          mimeType: "text/css",
+          status: 200,
+          bytes: 2000,
+        },
+        {
+          type: "image",
+          origin: "https://app.example",
+          path: "/new.png",
+          mimeType: "image/png",
+          status: 200,
+          bytes: 1200,
+        },
+        {
+          type: "image",
+          origin: "https://app.example",
+          path: "/old.png",
+          mimeType: "",
+          status: 301,
+          bytes: 300,
+        },
+        {
+          type: "xhr",
+          origin: "https://app.example",
+          path: "/missing",
+          mimeType: "text/plain",
+          status: 404,
+          bytes: 100,
+        },
+      ],
+    });
+  });
+
+  it("accepts a network that was not read, or of no requests", () => {
+    expect(parseBlueprint(changed(["network"], null))).toBeDefined();
+    const empty = {
+      ...network,
+      requests: 0,
+      bytes: 0,
+      redirects: 0,
+      types: Object.fromEntries(
+        Object.keys(network.types).map((type) => [
+          type,
+          { requests: 0, refused: 0, bytes: 0 },
+        ]),
+      ),
+      statuses: Object.fromEntries(
+        Object.keys(network.statuses).map((status) => [status, 0]),
+      ),
+      protocols: Object.fromEntries(
+        Object.keys(network.protocols).map((protocol) => [protocol, 0]),
+      ),
+      origins: [],
+      largest: [],
+    };
+
+    expect(parseBlueprint(changed(["network"], empty))).toBeDefined();
   });
 
   it("accepts motion whose sheets were not read, with nothing declared known", () => {
@@ -691,7 +895,7 @@ describe("parseBlueprint", () => {
   });
 
   it("holds a layout with every kind of entry, to check them one by one", () => {
-    expect(valid.schemaVersion).toBe(8);
+    expect(valid.schemaVersion).toBe(9);
     const { layout } = valid;
     expect(layout.regions.map((region) => region.element)).toStrictEqual([
       "header",
@@ -983,8 +1187,119 @@ describe("parseBlueprint", () => {
   });
 
   it.each([
-    ["a newer schema version", ["schemaVersion"], 9],
+    ["a newer schema version", ["schemaVersion"], 10],
     ["version 7 with motion", ["schemaVersion"], 7],
+    ["version 8 with network", ["schemaVersion"], 8],
+    ["version 9 without network", ["network"], remove],
+    ["an extra network field", ["network", "cookies"], []],
+    ["requests beyond the bound", ["network", "requests"], 5001],
+    ["requests not counted by type", ["network", "requests"], 9],
+    [
+      "a type counting a request twice",
+      ["network", "types", "document", "requests"],
+      2,
+    ],
+    [
+      "requests beyond the bound, every count agreeing",
+      ["network"],
+      {
+        ...network,
+        requests: blueprintLimits.networkRequests + 1,
+        types: {
+          ...network.types,
+          other: {
+            requests: blueprintLimits.networkRequests + 1 - network.requests,
+            refused: 0,
+            bytes: 0,
+          },
+        },
+        statuses: {
+          ...network.statuses,
+          other: blueprintLimits.networkRequests + 1 - network.requests,
+        },
+      },
+    ],
+    ["fractional bytes", ["network", "bytes"], 17600.5],
+    ["bytes not counted by type", ["network", "bytes"], 17601],
+    ["negative inline resources", ["network", "inline"], -1],
+    ["a missing type", ["network", "types", "media"], remove],
+    [
+      "an unknown type",
+      ["network", "types", "beacon"],
+      { requests: 0, refused: 0, bytes: 0 },
+    ],
+    [
+      "more refused than requests of a type",
+      ["network", "types"],
+      {
+        ...network.types,
+        image: { requests: 3, refused: 0, bytes: 1500 },
+        font: { requests: 0, refused: 1, bytes: 0 },
+        fetch: { requests: 1, refused: 0, bytes: 0 },
+      },
+    ],
+    [
+      "refused requests the statuses do not count",
+      ["network", "types", "image", "refused"],
+      0,
+    ],
+    ["statuses not counting every request", ["network", "statuses", "2xx"], 3],
+    ["an unknown status", ["network", "statuses", "1xx"], 0],
+    [
+      "more responses by protocol than requests",
+      ["network", "protocols", "other"],
+      3,
+    ],
+    ["more redirects than 3xx statuses", ["network", "redirects"], 2],
+    [
+      "an origin with a path",
+      [...originPath, "origin"],
+      "https://cdn.example/x",
+    ],
+    [
+      "an origin in uppercase",
+      [...originPath, "origin"],
+      "https://CDN.example",
+    ],
+    ["an origin of no requests", [...originPath, "requests"], 0],
+    ["two first-party origins", [...originPath, "firstParty"], true],
+    ["a repeated origin", [...originPath, "origin"], "https://app.example"],
+    ["origins holding a refused request", [...originPath, "requests"], 3],
+    ["origins holding more bytes than read", [...originPath, "bytes"], 9001],
+    [
+      "more origins than the bound",
+      ["network", "origins"],
+      Array.from({ length: blueprintLimits.networkOrigins + 1 }, (_, at) => ({
+        origin: `https://host-${String(at)}.example`,
+        firstParty: false,
+        requests: 1,
+        bytes: 0,
+      })),
+    ],
+    ["a relative resource path", [...resourcePath, "path"], "lib.js"],
+    [
+      "a resource path beyond the bound",
+      [...resourcePath, "path"],
+      `/${"x".repeat(blueprintLimits.networkPathLength)}`,
+    ],
+    [
+      "a MIME type beyond the bound",
+      [...resourcePath, "mimeType"],
+      "x".repeat(blueprintLimits.mimeTypeLength + 1),
+    ],
+    ["a status below 100", [...resourcePath, "status"], 99],
+    ["a status above 599", [...resourcePath, "status"], 600],
+    ["a resource of no bytes", [...resourcePath, "bytes"], 0],
+    ["a resource larger than the total", [...resourcePath, "bytes"], 17601],
+    ["a resource of an unknown type", [...resourcePath, "type"], "beacon"],
+    [
+      "more resources than the bound",
+      ["network", "largest"],
+      Array.from(
+        { length: blueprintLimits.networkResources + 1 },
+        () => network.largest[0],
+      ),
+    ],
     ["version 8 without motion", ["motion"], remove],
     ["motion that is null", ["motion"], null],
     ["an extra motion field", ["motion", "views"], []],

@@ -50,6 +50,17 @@ export {
   type BlueprintV6,
   type BlueprintV7,
   type BlueprintV8,
+  type BlueprintV9,
+  type BlueprintNetwork,
+  type NetworkOrigin,
+  type NetworkProtocol,
+  networkProtocols,
+  type NetworkResource,
+  type NetworkResourceType,
+  networkResourceTypes,
+  type NetworkStatus,
+  networkStatuses,
+  type NetworkTypeCount,
   type AnimationDirection,
   animationDirections,
   type AnimationFillMode,
@@ -171,6 +182,14 @@ export {
   runningAnimationTypes,
   type RunningCapture,
 } from "./domain/derive-motion.js";
+export {
+  deriveNetwork,
+  type NetworkCapture,
+  type NetworkOutcome,
+  networkOutcomes,
+  type NetworkRequest,
+  type NetworkSource,
+} from "./domain/derive-network.js";
 export {
   deriveStates,
   type StateElement,
