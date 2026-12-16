@@ -1,6 +1,8 @@
 import {
   CaptureNotInScopeError,
   CaptureTimeoutError,
+  InvalidSectionError,
+  SectionNotFoundError,
   BlueprintNotFoundError,
   JobFinishedError,
   JobNotFoundError,
@@ -134,6 +136,14 @@ export function mapError(error: unknown): MappedError {
 
   if (error instanceof CaptureNotInScopeError) {
     return mapped(422, "capture_not_in_scope", error.message);
+  }
+
+  if (error instanceof InvalidSectionError) {
+    return mapped(422, "invalid_section", error.message);
+  }
+
+  if (error instanceof SectionNotFoundError) {
+    return mapped(422, "section_not_found", error.message);
   }
 
   if (error instanceof CaptureTimeoutError) {

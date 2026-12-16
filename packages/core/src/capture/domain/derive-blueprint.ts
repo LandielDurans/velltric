@@ -4,7 +4,7 @@ import {
   type BlueprintLimitation,
   blueprintLimits,
   blueprintSchemaVersion,
-  type BlueprintV5,
+  type BlueprintV8,
   type FormFieldKind,
   formFieldKinds,
   type LandmarkElement,
@@ -14,6 +14,7 @@ import {
   notCovered,
   type StyleSampleElement,
   styleSampleElements,
+  type MotionValues,
   type StyleValues,
   type TokenValues,
   type UsageCount,
@@ -23,7 +24,9 @@ import {
   deriveAccessibility,
 } from "./derive-accessibility.js";
 import { deriveComponents } from "./derive-components.js";
-import { deriveLayout, type LaidOutElement } from "./derive-layout.js";
+import { boxOf, deriveLayout, type LaidOutElement } from "./derive-layout.js";
+import { deriveMotion, type RunningCapture } from "./derive-motion.js";
+import { deriveStates, type StatesCapture } from "./derive-states.js";
 import { deriveTokens } from "./derive-tokens.js";
 import {
   type DomNode,
@@ -38,7 +41,12 @@ import type { CaptureLimitation, EvidenceKind, Viewport } from "./snapshot.js";
  * browser reports them, and whether it holds text of its own.
  */
 export interface StyledElement
-  extends StyleValues, LaidOutElement, TokenValues, AccessibilityValues {
+  extends
+    StyleValues,
+    LaidOutElement,
+    TokenValues,
+    AccessibilityValues,
+    MotionValues {
   /** Whether it holds a text node with more than whitespace. */
   readonly ownText: boolean;
   /** Its `class` attribute, as read; empty when it has none. */
@@ -73,6 +81,31 @@ export interface BlueprintSource {
    * elements, in document order; `undefined` when it was not read.
    */
   readonly accessibility: readonly AccessibleNode[] | undefined;
+  /**
+   * What forcing the states on the interactive elements showed, joined to
+   * the elements; `undefined` when the states were not captured.
+   */
+  readonly states: StatesCapture | undefined;
+  /**
+   * The animations the browser was running on the elements, joined to
+   * them; `undefined` when they were not read.
+   */
+  readonly running: RunningCapture | undefined;
+  /**
+   * The section the capture was restricted to, absent for the whole page:
+   * its element, one of `document`'s by identity, the selector as recorded,
+   * how many elements matched, its box and the elements it is within (see
+   * `RawSection.ancestors`). The structure is then counted within the
+   * element only; the styles, accessibility nodes and states are already
+   * the section's.
+   */
+  readonly section?: {
+    readonly element: DomNode;
+    readonly selector: string;
+    readonly matches: number;
+    readonly box: LaidOutElement["box"];
+    readonly ancestors: readonly StyledElement[] | undefined;
+  };
   readonly limitations: readonly CaptureLimitation[];
   readonly snapshotId: string;
   readonly evidence: readonly {
@@ -307,7 +340,9 @@ interface OpenHeading {
 
 type Task =
   | { readonly node: DomNode; readonly foreign: boolean }
-  | { readonly close: OpenHeading | "title" | "hidden" | "space" };
+  | {
+      readonly close: OpenHeading | "title" | "hidden" | "space" | "section";
+    };
 
 /**
  * Elements whose start and end separate words in headings and the title,
@@ -353,8 +388,9 @@ const blockElements: ReadonlySet<string> = new Set([
 /**
  * Derives a reference blueprint from one snapshot: the structure of its main
  * document, the computed styles of its rendered elements, their layout,
- * their design tokens, what its accessibility tree exposes and the
- * structures it repeats.
+ * their design tokens, what its accessibility tree exposes, the
+ * structures it repeats, what its interactive elements show when hovered
+ * or focused, and its motion.
  * Pure: every value taken from the page is sanitized as evidence is (URLs
  * lose credentials, query string and fragment; texts have their secrets
  * redacted) and bounded by `blueprintLimits`. The tree is walked without
@@ -365,7 +401,7 @@ const blockElements: ReadonlySet<string> = new Set([
 export function deriveBlueprint(
   source: BlueprintSource,
   urlParser: UrlParser,
-): BlueprintV5 {
+): BlueprintV8 {
   const limitations = new Set<BlueprintLimitation>(source.limitations);
   // The origin is read before secrets are redacted: a host that looks like a
   // token must still match itself.
@@ -390,6 +426,10 @@ export function deriveBlueprint(
   const forms = { total: 0, buttons: 0 };
   const fields = zeroCounts(formFieldKinds);
   const textLimit = (limit: number) => limit + readAhead;
+  // The structure is counted inside the section only; the title, language,
+  // color scheme and base are the page's wherever they are.
+  const section = source.section?.element;
+  let sectionDepth = section === undefined ? 1 : 0;
 
   /** A space in the open headings and the title, as a line break shows. */
   const separateWords = () => {
@@ -419,6 +459,8 @@ export function deriveBlueprint(
         hiddenDepth -= 1;
       } else if (task.close === "space") {
         separateWords();
+      } else if (task.close === "section") {
+        sectionDepth -= 1;
       } else {
         openHeadings.pop();
       }
@@ -451,6 +493,10 @@ export function deriveBlueprint(
     }
 
     let childForeign = foreign;
+    if (node === section) {
+      sectionDepth += 1;
+      pending.push({ close: "section" });
+    }
     if (node.kind === "element") {
       const name = htmlName(node);
       if (foreignRoots.has(name)) {
@@ -486,69 +532,74 @@ export function deriveBlueprint(
           baseHref ??= attribute(node, "href");
         }
 
-        const level = /^H([1-6])$/.exec(name)?.[1];
-        if (level !== undefined && hiddenDepth === 0) {
-          const heading = { level: Number(level), text: "" };
-          if (headings.length < blueprintLimits.headings) {
-            headings.push(heading);
-            openHeadings.push(heading);
-            pending.push({ close: heading });
-          } else {
-            limitations.add("headings_truncated");
+        // Counted within the section only.
+        if (sectionDepth > 0) {
+          const level = /^H([1-6])$/.exec(name)?.[1];
+          if (level !== undefined && hiddenDepth === 0) {
+            const heading = { level: Number(level), text: "" };
+            if (headings.length < blueprintLimits.headings) {
+              headings.push(heading);
+              openHeadings.push(heading);
+              pending.push({ close: heading });
+            } else {
+              limitations.add("headings_truncated");
+            }
           }
-        }
 
-        if (hiddenDepth === 0 && (name === "BR" || blockElements.has(name))) {
-          separateWords();
-          if (name !== "BR" && name !== "HR") {
-            pending.push({ close: "space" });
+          if (hiddenDepth === 0 && (name === "BR" || blockElements.has(name))) {
+            separateWords();
+            if (name !== "BR" && name !== "HR") {
+              pending.push({ close: "space" });
+            }
           }
-        }
 
-        const lower = name.toLowerCase();
-        if (elementLandmarks.has(lower)) {
-          elements[lower as LandmarkElement] += 1;
-        }
-        const role = attribute(node, "role")?.trim().toLowerCase();
-        if (role !== undefined && roleLandmarks.has(role)) {
-          roles[role as LandmarkRole] += 1;
-        }
-
-        const href = attribute(node, "href");
-        if ((name === "A" || name === "AREA") && href !== undefined) {
-          // Classified after the walk: the first base applies to every link,
-          // wherever it is.
-          hrefs.push(href);
-        }
-
-        if (name === "IMG") {
-          images.total += 1;
-          if (attribute(node, "alt") === undefined) {
-            images.withoutAlt += 1;
+          const lower = name.toLowerCase();
+          if (elementLandmarks.has(lower)) {
+            elements[lower as LandmarkElement] += 1;
           }
-        }
-        if (name === "FORM") {
-          forms.total += 1;
-        }
-        if (name === "BUTTON") {
-          forms.buttons += 1;
-        }
-        if (name === "SELECT" || name === "TEXTAREA") {
-          fields[lower as FormFieldKind] += 1;
-        }
-        if (name === "INPUT") {
-          // Browsers do not trim the type: " text " is an unknown type, a
-          // text field.
-          const type = (attribute(node, "type") ?? "text").toLowerCase();
-          if (buttonInputTypes.has(type)) {
+          const role = attribute(node, "role")?.trim().toLowerCase();
+          if (role !== undefined && roleLandmarks.has(role)) {
+            roles[role as LandmarkRole] += 1;
+          }
+
+          const href = attribute(node, "href");
+          if ((name === "A" || name === "AREA") && href !== undefined) {
+            // Classified after the walk: the first base applies to every link,
+            // wherever it is.
+            hrefs.push(href);
+          }
+
+          if (name === "IMG") {
+            images.total += 1;
+            if (attribute(node, "alt") === undefined) {
+              images.withoutAlt += 1;
+            }
+          }
+          if (name === "FORM") {
+            forms.total += 1;
+          }
+          if (name === "BUTTON") {
             forms.buttons += 1;
-          } else {
-            // An unknown type is a text field, as browsers render it.
-            fields[
-              (fieldKinds.has(type) && type !== "select" && type !== "textarea"
-                ? type
-                : "text") as FormFieldKind
-            ] += 1;
+          }
+          if (name === "SELECT" || name === "TEXTAREA") {
+            fields[lower as FormFieldKind] += 1;
+          }
+          if (name === "INPUT") {
+            // Browsers do not trim the type: " text " is an unknown type, a
+            // text field.
+            const type = (attribute(node, "type") ?? "text").toLowerCase();
+            if (buttonInputTypes.has(type)) {
+              forms.buttons += 1;
+            } else {
+              // An unknown type is a text field, as browsers render it.
+              fields[
+                (fieldKinds.has(type) &&
+                type !== "select" &&
+                type !== "textarea"
+                  ? type
+                  : "text") as FormFieldKind
+              ] += 1;
+            }
           }
         }
       }
@@ -622,8 +673,11 @@ export function deriveBlueprint(
     return clean;
   };
   // HTML names are uppercase in an HTML document, where SVG's `a` is not; in
-  // an XHTML document every name is lowercase.
-  const htmlCase = styles.some((element) => element.name === "BODY");
+  // an XHTML document every name is lowercase. A section's body, if any, is
+  // among the elements it is within.
+  const htmlCase = [...styles, ...(source.section?.ancestors ?? [])].some(
+    (element) => element.name === "BODY",
+  );
   const colors = new Map<string, number>();
   const families = new Map<string, number>();
   const sizes = new Map<string, number>();
@@ -692,6 +746,9 @@ export function deriveBlueprint(
   const accessibility = deriveAccessibility({
     nodes: source.accessibility,
     elements: styles,
+    ...(source.section === undefined
+      ? {}
+      : { context: source.section.ancestors }),
     pageScheme,
     clean: value,
   });
@@ -705,9 +762,38 @@ export function deriveBlueprint(
     elements: styles,
     nodes: source.accessibility,
     clean: value,
+    // A section within SVG content is SVG content too.
+    withinSvg:
+      source.section?.ancestors?.some((element) => element.name === "svg") ??
+      false,
   });
   if (components.truncated || styles !== source.styles) {
     limitations.add("components_truncated");
+  }
+  const states = deriveStates({
+    states: source.states,
+    elements: styles,
+    nodes: source.accessibility,
+    components: components.roots,
+    clean: value,
+  });
+  if (states.states === null) {
+    limitations.add("states_not_captured");
+  } else if (states.truncated || styles !== source.styles) {
+    limitations.add("states_truncated");
+  }
+  const motion = deriveMotion({
+    elements: styles,
+    running: source.running,
+    css: source.css,
+    components: components.roots,
+    clean: value,
+  });
+  if (motion.motion.running === null) {
+    limitations.add("running_animations_not_captured");
+  }
+  if (motion.truncated || styles !== source.styles) {
+    limitations.add("motion_truncated");
   }
 
   return {
@@ -727,6 +813,17 @@ export function deriveBlueprint(
       },
       capturedAt: source.capturedAt,
       state: "default",
+      section:
+        source.section === undefined
+          ? null
+          : {
+              selector: source.section.selector,
+              // The section itself matches, whatever the browser counted.
+              matches: Number.isSafeInteger(source.section.matches)
+                ? Math.max(1, source.section.matches)
+                : 1,
+              box: boxOf(source.section.box),
+            },
     },
     structure: {
       headings: headings.map((heading) => ({
@@ -752,13 +849,17 @@ export function deriveBlueprint(
     tokens: tokens.tokens,
     accessibility: accessibility.accessibility,
     components: components.components,
+    states: states.states,
+    motion: motion.motion,
     coverage: {
       pages: 1,
       viewports: [
         { width: source.viewport.width, height: source.viewport.height },
       ],
       states: ["default"],
-      notCovered: [...notCovered],
+      notCovered: notCovered.filter(
+        (entry) => source.section !== undefined || entry !== "outside_section",
+      ),
     },
     limitations: [...limitations].toSorted(),
     provenance: {

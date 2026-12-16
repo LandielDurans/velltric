@@ -20,7 +20,7 @@ import {
   type Response,
 } from "playwright-core";
 
-import { collectPage } from "./cdp-capture.js";
+import { captureTimeout, collectPage } from "./cdp-capture.js";
 import {
   blockedHeader,
   NetworkGuard,
@@ -445,13 +445,15 @@ class PlaywrightSession implements BrowserSession {
    * Collects the page through its own DevTools session, which is detached
    * afterwards; nothing runs in the page.
    */
-  async capture(): Promise<RawCapture> {
+  async capture(section?: string): Promise<RawCapture> {
     const session = await this.#page.context().newCDPSession(this.#page);
     try {
       return await collectPage(
         session,
         this.#page.url(),
         this.#page.viewportSize() ?? desktopViewport,
+        captureTimeout,
+        section,
       );
     } finally {
       await session.detach().catch(() => undefined);

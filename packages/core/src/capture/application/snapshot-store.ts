@@ -19,7 +19,8 @@ import type { SnapshotId } from "../domain/snapshot-id.js";
  * - `findSnapshot`, `listEvidence`, `findEvidence` and the blueprint lookups
  *   return `undefined` or an empty list when nothing matches.
  * - `findLatestBlueprint` returns the blueprint of the project's newest
- *   snapshot that has one.
+ *   snapshot of the whole page that has one: a section's snapshot is never
+ *   taken for the page's.
  * - A stored blueprint that is not valid is reported with an error, never
  *   returned or skipped.
  */
@@ -36,8 +37,8 @@ export interface SnapshotStore {
   findBlueprint(id: BlueprintId): Blueprint | undefined;
   findBlueprintOfSnapshot(snapshotId: SnapshotId): Blueprint | undefined;
   /**
-   * The blueprint of the project's newest snapshot that has one, taken at
-   * `viewport` when it is given.
+   * The blueprint of the project's newest snapshot of the whole page that
+   * has one, taken at `viewport` when it is given.
    */
   findLatestBlueprint(
     projectId: ProjectId,

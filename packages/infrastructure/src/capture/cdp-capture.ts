@@ -7,12 +7,22 @@ import {
   computedStyleProperties,
   desktopViewport,
   type DomNode,
+  InvalidSectionError,
   type NameSource,
   type RawCapture,
+  type RawSection,
+  SectionNotFoundError,
   type StyledElement,
   type Viewport,
 } from "@velltric/core";
 import type { CDPSession } from "playwright-core";
+
+import {
+  readRunningAnimations,
+  runningMargin,
+  runningTimeout,
+} from "./cdp-animations.js";
+import { observeStates, statesMargin, statesTimeout } from "./cdp-states.js";
 
 /** Longest a capture may take, in milliseconds. */
 export const captureTimeout = 60_000;
@@ -83,8 +93,13 @@ type Built =
  * elements named like `::before`; the sanitizer drops them, since HTML
  * cannot carry such names.
  */
-export function domTreeOf(snapshot: DomSnapshot): {
+export function domTreeOf(
+  snapshot: DomSnapshot,
+  sectionIndex?: number,
+): {
   document: DomNode;
+  /** The element at `sectionIndex`, as built in `document`, if any. */
+  section: DomNode | undefined;
   shadowRootsSkipped: boolean;
   /**
    * The elements kept, outside shadow trees, by backend node identifier:
@@ -105,6 +120,7 @@ export function domTreeOf(snapshot: DomSnapshot): {
   if (nodes === undefined) {
     return {
       document: root,
+      section: undefined,
       shadowRootsSkipped: false,
       lightElements,
       elementIndices,
@@ -186,7 +202,155 @@ export function domTreeOf(snapshot: DomSnapshot): {
     }
   }
 
-  return { document: root, shadowRootsSkipped, lightElements, elementIndices };
+  const section = sectionIndex === undefined ? undefined : built[sectionIndex];
+  return {
+    document: root,
+    section: section?.kind === "element" ? section : undefined,
+    shadowRootsSkipped,
+    lightElements,
+    elementIndices,
+  };
+}
+
+/**
+ * The snapshot indices of node `root` and of every node under it, those of
+ * shadow trees included. Nodes come in document order, so a node's parent
+ * is known before it.
+ */
+export function subtreeOf(snapshot: DomSnapshot, root: number): Set<number> {
+  const parents = snapshot.documents[0]?.nodes.parentIndex ?? [];
+  const subtree = new Set<number>([root]);
+  for (let index = root + 1; index < parents.length; index += 1) {
+    const parent = parents[index] ?? -1;
+    if (parent >= 0 && parent < index && subtree.has(parent)) {
+      subtree.add(index);
+    }
+  }
+  return subtree;
+}
+
+/** How Chromium refuses a selector it cannot parse. */
+const selectorRefused = "DOM Error while querying";
+
+/** A section's first match, by backend node identifier, and their number. */
+export interface ResolvedSection {
+  readonly backendNodeId: number;
+  readonly matches: number;
+}
+
+/**
+ * Resolves a section's selector against the main document through the DOM
+ * domain, which runs no page code: the first element it matches, in
+ * document order, and how many it matches. Shadow trees and frames are not
+ * searched. `InvalidSectionError` when the browser refuses the selector,
+ * `SectionNotFoundError` when nothing matches.
+ */
+export async function resolveSection(
+  session: CDPSession,
+  selector: string,
+): Promise<ResolvedSection> {
+  await session.send("DOM.enable");
+  try {
+    const { root } = await session.send("DOM.getDocument", { depth: 0 });
+    let matched: readonly number[];
+    try {
+      ({ nodeIds: matched } = await session.send("DOM.querySelectorAll", {
+        nodeId: root.nodeId,
+        selector,
+      }));
+    } catch (error) {
+      // The browser gives no reason for a selector it cannot parse, the one
+      // failure a caller can fix; any other, such as a page navigating away,
+      // is the capture's.
+      if (error instanceof Error && error.message.includes(selectorRefused)) {
+        throw new InvalidSectionError();
+      }
+      throw error;
+    }
+    const first = matched[0];
+    if (first === undefined || first === 0) {
+      throw new SectionNotFoundError();
+    }
+    const { node } = await session.send("DOM.describeNode", { nodeId: first });
+    return { backendNodeId: node.backendNodeId, matches: matched.length };
+  } finally {
+    await session.send("DOM.disable").catch(() => undefined);
+  }
+}
+
+/**
+ * The snapshot indices of node `index`'s ancestors, those that come before
+ * their child.
+ */
+export function ancestorsOf(snapshot: DomSnapshot, index: number): Set<number> {
+  const parents = snapshot.documents[0]?.nodes.parentIndex ?? [];
+  const ancestors = new Set<number>();
+  let child = index;
+  let parent = parents[child] ?? -1;
+  while (parent >= 0 && parent < child) {
+    ancestors.add(parent);
+    child = parent;
+    parent = parents[child] ?? -1;
+  }
+  return ancestors;
+}
+
+/**
+ * The rendered elements node `index` is within, among `elementIndices`, as
+ * `styledElementsOf` lists them: the context of a section. `undefined` when
+ * there are more than `blueprintLimits.styledElements`.
+ */
+export function sectionContext(
+  snapshot: DomSnapshot,
+  index: number,
+  elementIndices: ReadonlySet<number>,
+): StyledElement[] | undefined {
+  const { styles } = styledElementsOf(
+    snapshot,
+    new Set(
+      [...ancestorsOf(snapshot, index)].filter((ancestor) =>
+        elementIndices.has(ancestor),
+      ),
+    ),
+  );
+  return styles.length > blueprintLimits.styledElements ? undefined : styles;
+}
+
+/** Whether `box` shows anything of a page of `size`, from its origin. */
+export function onPage(
+  box: RawSection["box"],
+  size: { readonly width: number; readonly height: number },
+): boolean {
+  return (
+    box.x < size.width &&
+    box.y < size.height &&
+    box.x + box.width > 0 &&
+    box.y + box.height > 0
+  );
+}
+
+/**
+ * Where a section is in a snapshot: the index of its element, outside
+ * shadow trees, and its border box, the first the layout lists, or
+ * `undefined` when the element is not there or not rendered with a box.
+ */
+export function sectionIn(
+  snapshot: DomSnapshot,
+  backendNodeId: number,
+): { index: number; box: RawSection["box"] } | undefined {
+  const main = snapshot.documents[0];
+  const nodes = main?.nodes;
+  const index = nodes?.backendNodeId?.indexOf(backendNodeId) ?? -1;
+  if (index < 0 || nodes?.nodeType?.[index] !== 1) {
+    return undefined;
+  }
+  const at = main?.layout?.nodeIndex?.indexOf(index) ?? -1;
+  const bounds = at < 0 ? undefined : main?.layout?.bounds?.[at];
+  const [x = 0, y = 0, width = 0, height = 0] = bounds ?? [];
+  if (bounds === undefined || !(width > 0 && height > 0)) {
+    return undefined;
+  }
+  return { index, box: { x, y, width, height } };
 }
 
 const propertyColumns: ReadonlyMap<string, number> = new Map(
@@ -329,6 +493,18 @@ export function styledElementsOf(
       opacity: value("opacity"),
       visibility: value("visibility"),
       colorScheme: value("color-scheme"),
+      transitionProperty: value("transition-property"),
+      transitionDuration: value("transition-duration"),
+      transitionTimingFunction: value("transition-timing-function"),
+      transitionDelay: value("transition-delay"),
+      animationName: value("animation-name"),
+      animationDuration: value("animation-duration"),
+      animationTimingFunction: value("animation-timing-function"),
+      animationDelay: value("animation-delay"),
+      animationIterationCount: value("animation-iteration-count"),
+      animationDirection: value("animation-direction"),
+      animationFillMode: value("animation-fill-mode"),
+      animationPlayState: value("animation-play-state"),
       ownText: textParents.has(index),
       classes: classesOf(index),
     };
@@ -495,14 +671,24 @@ export function documentSheets(
  * code in it: the main document's DOM snapshot with the computed styles,
  * boxes and parents of its rendered elements and the size of the page, the
  * main frame's style sheets, a full-page PNG clipped to `screenshotLimit`,
- * and the nodes of its accessibility tree, without their names. Fails with
+ * the nodes of its accessibility tree, without their names, the animations
+ * running on its elements, and what its interactive elements show with
+ * `hover` and `focus` forced. Fails with
  * `CaptureTimeoutError` after `captureTimeout`.
+ *
+ * With `section`, a CSS selector, the capture is restricted to the first
+ * element of the main document it matches (see `resolveSection`): the
+ * styles, accessibility nodes and states are those of the element and its
+ * descendants, and the screenshot is clipped to its box. The document is
+ * still the whole main document, for the core to read the page's title and
+ * language from, with the section's element in it.
  */
 export async function collectPage(
   session: CDPSession,
   url: string,
   viewport: Viewport = desktopViewport,
   timeout: number = captureTimeout,
+  section?: string,
 ): Promise<RawCapture> {
   const deadline = Date.now() + timeout;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -514,7 +700,7 @@ export async function collectPage(
 
   try {
     return await Promise.race([
-      collect(session, url, viewport, deadline),
+      collect(session, url, viewport, deadline, section),
       expired,
     ]);
   } finally {
@@ -552,16 +738,63 @@ async function collect(
   url: string,
   viewport: Viewport,
   deadline: number,
+  selector: string | undefined,
 ): Promise<RawCapture> {
   const limitations: CaptureLimitation[] = [];
   const tree = await session.send("Page.getFrameTree");
   const mainFrame = tree.frameTree.frame.id;
+  const resolved =
+    selector === undefined
+      ? undefined
+      : await resolveSection(session, selector);
 
   const snapshot = (await session.send("DOMSnapshot.captureSnapshot", {
     computedStyles: [...computedStyleProperties],
   })) as unknown as DomSnapshot;
-  const { document, shadowRootsSkipped, lightElements, elementIndices } =
-    domTreeOf(snapshot);
+  const found =
+    resolved === undefined
+      ? undefined
+      : sectionIn(snapshot, resolved.backendNodeId);
+  if (resolved !== undefined && found === undefined) {
+    throw new SectionNotFoundError();
+  }
+  const built = domTreeOf(snapshot, found?.index);
+  const { document, lightElements } = built;
+  const subtree =
+    found === undefined ? undefined : subtreeOf(snapshot, found.index);
+  // Within a section, only its element and descendants are observed.
+  const elementIndices =
+    subtree === undefined
+      ? built.elementIndices
+      : new Set(
+          [...built.elementIndices].filter((index) => subtree.has(index)),
+        );
+  const observedElements =
+    subtree === undefined
+      ? lightElements
+      : new Map(
+          [...lightElements].filter(([, entry]) => subtree.has(entry.position)),
+        );
+  // The backend node identifiers under the section, for the states.
+  const sectionNodes =
+    subtree === undefined
+      ? undefined
+      : new Set(
+          [...subtree].flatMap((index) => {
+            const id = snapshot.documents[0]?.nodes.backendNodeId?.[index];
+            return id === undefined ? [] : [id];
+          }),
+        );
+  const shadowRootsSkipped =
+    subtree === undefined
+      ? built.shadowRootsSkipped
+      : (snapshot.documents[0]?.nodes.shadowRootType?.index ?? []).some(
+          (index) => subtree.has(index),
+        );
+  const sectionElement = built.section;
+  if (found !== undefined && sectionElement === undefined) {
+    throw new SectionNotFoundError();
+  }
   const { styles, positions } = styledElementsOf(snapshot, elementIndices);
   // Read with the boxes, so both describe the same layout.
   const main = snapshot.documents[0];
@@ -569,6 +802,14 @@ async function collect(
     width: main?.contentWidth ?? viewport.width,
     height: main?.contentHeight ?? viewport.height,
   };
+  // A section drawn wholly outside the page has nothing to show.
+  if (found !== undefined && !onPage(found.box, pageSize)) {
+    throw new SectionNotFoundError();
+  }
+  const context =
+    found === undefined
+      ? undefined
+      : sectionContext(snapshot, found.index, built.elementIndices);
   if (shadowRootsSkipped) {
     limitations.push("shadow_roots_not_captured");
   }
@@ -602,9 +843,13 @@ async function collect(
     await session.send("DOM.disable").catch(() => undefined);
   }
 
+  // The page's content, or the section's box within it.
   const metrics = await session.send("Page.getLayoutMetrics");
-  const width = Math.max(1, Math.ceil(metrics.cssContentSize.width));
-  const height = Math.max(1, Math.ceil(metrics.cssContentSize.height));
+  const area = found === undefined ? undefined : clipOf(found.box);
+  const width =
+    area?.width ?? Math.max(1, Math.ceil(metrics.cssContentSize.width));
+  const height =
+    area?.height ?? Math.max(1, Math.ceil(metrics.cssContentSize.height));
   if (width > screenshotLimit || height > screenshotLimit) {
     limitations.push("screenshot_clipped");
   }
@@ -612,8 +857,8 @@ async function collect(
     format: "png",
     captureBeyondViewport: true,
     clip: {
-      x: 0,
-      y: 0,
+      x: area?.x ?? 0,
+      y: area?.y ?? 0,
       width: Math.min(width, screenshotLimit),
       height: Math.min(height, screenshotLimit),
       scale: 1,
@@ -633,8 +878,45 @@ async function collect(
     wait <= 0
       ? undefined
       : await accessibilityTree(session, wait)
-          .then((nodes) => accessibleNodesOf(nodes, lightElements, positions))
+          .then((nodes) =>
+            accessibleNodesOf(nodes, observedElements, positions),
+          )
           .catch(() => undefined);
+
+  // The running animations come before the states, which run them faster
+  // and start transitions, within the time the capture has left, and on a
+  // page small enough for the accessibility tree. They are left out when
+  // reading them fails.
+  const runningWait = Math.min(
+    runningTimeout,
+    deadline - Date.now() - runningMargin,
+  );
+  const running =
+    elementCountOf(snapshot) > blueprintLimits.accessibilityElements ||
+    runningWait <= 0
+      ? undefined
+      : await readRunningAnimations(session, snapshot, positions, runningWait);
+
+  // The states come after every other read, which they would change, within
+  // the time the capture has left, and on a page small enough for the
+  // accessibility tree. They are left out when forcing them fails.
+  const statesWait = Math.min(
+    statesTimeout,
+    deadline - Date.now() - statesMargin,
+  );
+  const states =
+    elementCountOf(snapshot) > blueprintLimits.accessibilityElements ||
+    statesWait <= 0
+      ? undefined
+      : await observeStates(
+          session,
+          snapshot,
+          styles,
+          observedElements,
+          positions,
+          statesWait,
+          sectionNodes,
+        );
 
   return {
     url,
@@ -644,7 +926,41 @@ async function collect(
     styleSheets,
     styles,
     accessibility,
+    states,
+    running,
+    ...(found === undefined ||
+    sectionElement === undefined ||
+    resolved === undefined
+      ? {}
+      : {
+          section: {
+            element: sectionElement,
+            matches: resolved.matches,
+            box: found.box,
+            ancestors: context,
+          },
+        }),
     screenshot: new Uint8Array(Buffer.from(shot.data, "base64")),
     limitations,
+  };
+}
+
+/**
+ * The area of a section's box within the page, in whole CSS pixels: what of
+ * it lies left of or above the page is left out, and it is never empty.
+ */
+export function clipOf(box: RawSection["box"]): {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+} {
+  const left = Math.max(0, Math.floor(box.x));
+  const top = Math.max(0, Math.floor(box.y));
+  return {
+    x: left,
+    y: top,
+    width: Math.max(1, Math.ceil(box.x + box.width) - left),
+    height: Math.max(1, Math.ceil(box.y + box.height) - top),
   };
 }

@@ -5,6 +5,8 @@ import {
   type Blueprint,
   blueprintLimits,
   parseBlueprint,
+  stateProperties,
+  type StateProperty,
 } from "./blueprint.js";
 import { CaptureValidationError } from "./capture-validation-error.js";
 import { deriveBlueprint } from "./derive-blueprint.js";
@@ -45,9 +47,42 @@ const blockLayout = {
   opacity: "1",
   visibility: "visible",
   colorScheme: "normal",
+  transitionProperty: "all",
+  transitionDuration: "0s",
+  transitionTimingFunction: "ease",
+  transitionDelay: "0s",
+  animationName: "none",
+  animationDuration: "0s",
+  animationTimingFunction: "ease",
+  animationDelay: "0s",
+  animationIterationCount: "1",
+  animationDirection: "normal",
+  animationFillMode: "none",
+  animationPlayState: "running",
   classes: "",
   ownText: false,
 };
+
+/** Values of `stateProperties` of an element in the default state, changed. */
+const stateValues = (changes: Partial<Record<StateProperty, string>>) =>
+  stateProperties.map(
+    (property) =>
+      changes[property] ??
+      {
+        color: "rgb(0, 0, 0)",
+        "background-color": "rgb(255, 255, 255)",
+        "background-image": "none",
+        "border-color": "rgb(0, 0, 0)",
+        "box-shadow": "none",
+        opacity: "1",
+        visibility: "visible",
+        "font-weight": "400",
+        "text-decoration-line": "none",
+        "outline-style": "none",
+        "outline-color": "rgb(0, 0, 0)",
+      }[property as string] ??
+      "0px",
+  );
 
 const parser: UrlParser = {
   parse: (text) =>
@@ -147,6 +182,10 @@ const valid: Blueprint = deriveBlueprint(
         box: { x: 8, y: 68, width: 16, height: 16 },
         parent: 2,
         display: "inline-block",
+        transitionProperty: "background-color, transform",
+        transitionDuration: "0.2s, 0.15s",
+        transitionTimingFunction: "ease-out, cubic-bezier(0.4, 0, 0.2, 1)",
+        transitionDelay: "0s, 0.05s",
       },
       // Three cards in the grid: a component.
       ...[0, 1, 2].flatMap((index) => {
@@ -163,6 +202,11 @@ const valid: Blueprint = deriveBlueprint(
             lineHeight: "normal",
             ...blockLayout,
             box: { x, y: 260, width: 300, height: 200 + index },
+            animationName: "fade-in",
+            animationDuration: "0.6s",
+            animationTimingFunction: "ease-out",
+            animationDelay: "0.2s",
+            animationFillMode: "both",
             parent: 2,
             classes: ["card a", "card", "b card"][index] ?? "",
           },
@@ -182,6 +226,69 @@ const valid: Blueprint = deriveBlueprint(
         ];
       }),
     ],
+    states: {
+      targets: 4,
+      focusable: 1,
+      truncated: false,
+      hover: {
+        changed: [
+          {
+            styled: 3,
+            before: stateValues({}),
+            after: stateValues({ color: "rgb(0, 0, 255)" }),
+          },
+          ...[4, 6, 8].map((styled) => ({
+            styled,
+            before: stateValues({}),
+            after: stateValues({
+              "box-shadow": "rgba(0, 0, 0, 0.3) 0px 4px 8px 0px",
+            }),
+          })),
+        ],
+        revealed: [{ x: 8, y: 84, width: 120, height: 40 }],
+      },
+      focus: {
+        changed: [
+          {
+            styled: 3,
+            before: stateValues({}),
+            after: stateValues({
+              "outline-style": "solid",
+              "outline-color": "rgb(0, 0, 255)",
+              "outline-width": "3px",
+            }),
+          },
+        ],
+        revealed: [],
+      },
+    },
+    running: {
+      animations: [
+        ...[4, 6, 8].map((styled) => ({
+          type: "CSSAnimation" as const,
+          styled,
+          duration: 600,
+          delay: 200,
+          iterations: 1,
+          easing: "linear",
+          direction: "normal",
+          fill: "both",
+          playState: "running",
+        })),
+        {
+          type: "WebAnimation",
+          styled: 1,
+          duration: 800,
+          delay: 0,
+          iterations: null,
+          easing: "ease-in",
+          direction: "normal",
+          fill: "none",
+          playState: "running",
+        },
+      ],
+      truncated: false,
+    },
     accessibility: [
       { role: "banner", name: null, level: null, element: "HEADER", styled: 1 },
       {
@@ -211,6 +318,9 @@ const valid: Blueprint = deriveBlueprint(
     css: [
       { text: "@media (min-width: 768px) { section { gap: 8px } }" },
       { text: ":root { --brand: #123456 }" },
+      {
+        text: "@keyframes fade-in { from { opacity: 0 } to { opacity: 1 } } @media (prefers-reduced-motion: reduce) { * { animation: none } }",
+      },
     ],
     limitations: ["frames_not_captured"],
     snapshotId: "01890000-0000-7000-a000-000000000001",
@@ -262,6 +372,23 @@ function rejection(value: unknown): CaptureValidationError {
   throw new Error("Expected a rejection.");
 }
 
+if (valid.states === null) {
+  throw new Error("Expected states.");
+}
+const { states } = valid;
+const firstGroup = ["states", "hover", "groups", 0] as const;
+const { motion } = valid;
+const transitionPath = ["motion", "transitions", "groups", 0] as const;
+const animationPath = ["motion", "animations", "groups", 0] as const;
+const firstBox = motion.transitions.groups[0]?.boxes[0];
+const buttonPath = ["states", "hover", "groups", 1] as const;
+const focusPath = ["states", "focus", "groups", 0] as const;
+const [, buttonGroup] = states.hover.groups;
+const [focusGroup] = states.focus.groups;
+if (buttonGroup === undefined || focusGroup === undefined) {
+  throw new Error("Expected state groups.");
+}
+
 describe("parseBlueprint", () => {
   it("accepts a derived blueprint and its JSON round trip", () => {
     expect(parseBlueprint(valid)).toBe(valid);
@@ -271,10 +398,23 @@ describe("parseBlueprint", () => {
   });
 
   /** `valid` as an older schema version wrote it. */
-  const older = (schemaVersion: 1 | 2 | 3 | 4): Record<string, unknown> => {
-    const copy = changed(["components"], remove) as Record<string, unknown>;
+  const older = (
+    schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7,
+  ): Record<string, unknown> => {
+    const copy = changed(["motion"], remove) as Record<string, unknown> & {
+      target: Record<string, unknown>;
+    };
     copy["schemaVersion"] = schemaVersion;
     copy["limitations"] = [];
+    if (schemaVersion <= 6) {
+      delete copy.target["section"];
+    }
+    if (schemaVersion <= 5) {
+      delete copy["states"];
+    }
+    if (schemaVersion <= 4) {
+      delete copy["components"];
+    }
     if (schemaVersion <= 3) {
       delete copy["accessibility"];
     }
@@ -312,6 +452,190 @@ describe("parseBlueprint", () => {
     version4["accessibility"] = null;
     expect(parseBlueprint(version4)).toBe(version4);
   });
+
+  it("accepts a blueprint of schema version 5, which has no states, as it is", () => {
+    const version5 = older(5);
+
+    expect(parseBlueprint(version5)).toBe(version5);
+  });
+
+  it("accepts a blueprint of schema version 6, which has no section, as it is", () => {
+    const version6 = older(6);
+
+    expect(parseBlueprint(version6)).toBe(version6);
+  });
+
+  it("accepts a blueprint of schema version 7, which has no motion, as it is", () => {
+    const version7 = older(7);
+
+    expect(parseBlueprint(version7)).toBe(version7);
+  });
+
+  it.each(["motion_truncated", "running_animations_not_captured"])(
+    "takes %s only from schema version 8",
+    (limitation) => {
+      for (const version of [6, 7] as const) {
+        const previous = older(version);
+        previous["limitations"] = [limitation];
+
+        expect(rejection(previous).code).toBe("invalid_blueprint");
+      }
+      expect(
+        parseBlueprint(changed(["limitations"], [limitation])),
+      ).toBeDefined();
+    },
+  );
+
+  it("holds motion of every kind, to check it entry by entry", () => {
+    expect(valid.schemaVersion).toBe(8);
+    expect(motion.transitions.groups).toHaveLength(1);
+    expect(motion.animations.groups).toHaveLength(1);
+    expect(motion.keyframes).toHaveLength(1);
+    expect(motion.running?.groups).toHaveLength(1);
+    expect(motion.durations).toHaveLength(4);
+    expect(motion.easings).toHaveLength(3);
+    expect(motion.reducedMotion).toStrictEqual({ rules: 1 });
+  });
+
+  it("accepts motion whose sheets were not read, with nothing declared known", () => {
+    const unread = changed(["motion", "keyframes"], null) as {
+      motion: {
+        animations: { groups: { animations: { declared: unknown }[] }[] };
+        reducedMotion: unknown;
+      };
+    };
+    unread.motion.reducedMotion = null;
+    for (const group of unread.motion.animations.groups) {
+      for (const animation of group.animations) {
+        animation.declared = null;
+      }
+    }
+
+    expect(parseBlueprint(unread)).toBe(unread);
+    unread.motion.reducedMotion = { rules: 0 };
+    expect(rejection(unread).code).toBe("invalid_blueprint");
+  });
+
+  it("accepts motion whose running animations were not read", () => {
+    const unread = changed(["motion", "running"], null) as Record<
+      string,
+      unknown
+    >;
+    unread["limitations"] = ["running_animations_not_captured"];
+
+    expect(parseBlueprint(unread)).toBe(unread);
+  });
+
+  it("accepts animations that play for ever, and fractional iterations", () => {
+    for (const iterations of [null, 0, 2.5, blueprintLimits.motionTime]) {
+      expect(
+        parseBlueprint(
+          changed(
+            [...animationPath, "animations", 0, "iterations"],
+            iterations,
+          ),
+        ),
+      ).toBeDefined();
+    }
+    expect(
+      parseBlueprint(
+        changed([...transitionPath, "transitions", 1, "delay"], -50),
+      ),
+    ).toBeDefined();
+  });
+
+  /** `valid` as a blueprint of a section. */
+  const sectioned = (): Record<string, unknown> => {
+    const copy = changed(["target", "section"], {
+      selector: "main > .card",
+      matches: 2,
+      box: { x: 0, y: 900, width: 1280, height: 400 },
+    }) as { coverage: { notCovered: string[] } };
+    copy.coverage.notCovered.push("outside_section");
+    return copy;
+  };
+
+  it("accepts a blueprint of a section, which does not cover the rest of the page", () => {
+    const section = sectioned();
+
+    expect(parseBlueprint(section)).toBe(section);
+    expect(valid.target.section).toBeNull();
+    expect(valid.coverage.notCovered).not.toContain("outside_section");
+  });
+
+  it("takes a section only with outside_section, and outside_section only with a section", () => {
+    const withoutCoverage = sectioned() as {
+      coverage: { notCovered: string[] };
+    };
+    withoutCoverage.coverage.notCovered.pop();
+    const withoutSection = changed(
+      ["coverage", "notCovered"],
+      [...valid.coverage.notCovered, "outside_section"],
+    );
+
+    expect(rejection(withoutCoverage).code).toBe("invalid_blueprint");
+    expect(rejection(withoutSection).code).toBe("invalid_blueprint");
+  });
+
+  it("takes a section and outside_section only from schema version 7", () => {
+    const withSection = older(6) as { target: Record<string, unknown> };
+    withSection.target["section"] = null;
+    const withCoverage = older(6) as { coverage: { notCovered: string[] } };
+    withCoverage.coverage.notCovered.push("outside_section");
+
+    expect(rejection(withSection).code).toBe("invalid_blueprint");
+    expect(rejection(withCoverage).code).toBe("invalid_blueprint");
+  });
+
+  it.each([
+    ["an empty selector", "selector", ""],
+    ["a selector over 300 characters", "selector", "a".repeat(301)],
+    ["no match", "matches", 0],
+    ["a fractional match count", "matches", 1.5],
+    ["a negative width", "box", { x: 0, y: 0, width: -1, height: 1 }],
+    ["a box with a missing field", "box", { x: 0, y: 0, width: 1 }],
+  ])("rejects a section with %s", (_description, field, value) => {
+    const section = sectioned() as {
+      target: { section: Record<string, unknown> };
+    };
+    section.target.section[field] = value;
+
+    expect(rejection(section).code).toBe("invalid_blueprint");
+  });
+
+  it("rejects a section with an extra field, and accepts one of 300 characters", () => {
+    const extra = sectioned() as {
+      target: { section: Record<string, unknown> };
+    };
+    extra.target.section["text"] = "x";
+    const longest = sectioned() as {
+      target: { section: Record<string, unknown> };
+    };
+    longest.target.section["selector"] = "a".repeat(300);
+
+    expect(rejection(extra).code).toBe("invalid_blueprint");
+    expect(parseBlueprint(longest)).toBe(longest);
+  });
+
+  it("accepts a blueprint whose states were not captured", () => {
+    const uncaptured = changed(["states"], null) as Record<string, unknown>;
+    uncaptured["limitations"] = ["states_not_captured"];
+
+    expect(parseBlueprint(uncaptured)).toBe(uncaptured);
+  });
+
+  it.each(["states_not_captured", "states_truncated"])(
+    "takes %s only from schema version 6",
+    (limitation) => {
+      const version5 = older(5);
+      version5["limitations"] = [limitation];
+
+      expect(rejection(version5).code).toBe("invalid_blueprint");
+      expect(
+        parseBlueprint(changed(["limitations"], [limitation])),
+      ).toBeDefined();
+    },
+  );
 
   it("accepts a blueprint whose accessibility tree was not read", () => {
     const unread = changed(["accessibility"], null) as Record<string, unknown>;
@@ -367,7 +691,7 @@ describe("parseBlueprint", () => {
   });
 
   it("holds a layout with every kind of entry, to check them one by one", () => {
-    expect(valid.schemaVersion).toBe(5);
+    expect(valid.schemaVersion).toBe(8);
     const { layout } = valid;
     expect(layout.regions.map((region) => region.element)).toStrictEqual([
       "header",
@@ -408,6 +732,96 @@ describe("parseBlueprint", () => {
     );
     expect(contrast.examples).toHaveLength(1);
     expect(targets.examples).toHaveLength(1);
+  });
+
+  it("holds states with every field, to check them one by one", () => {
+    const button = { x: 8, y: 68, width: 16, height: 16 };
+    expect(valid.states).toStrictEqual({
+      targets: 4,
+      focusable: 1,
+      hover: {
+        changed: 4,
+        groups: [
+          {
+            element: "article",
+            role: null,
+            component: "component-1",
+            elements: 3,
+            boxes: [0, 1, 2].map((index) => ({
+              x: 308 * index,
+              y: 260,
+              width: 300,
+              height: 200 + index,
+            })),
+            changes: [
+              {
+                property: "box-shadow",
+                from: "none",
+                to: "rgba(0, 0, 0, 0.3) 0px 4px 8px 0px",
+              },
+            ],
+          },
+          {
+            element: "button",
+            role: "button",
+            component: null,
+            elements: 1,
+            boxes: [button],
+            changes: [{ property: "color", from: "#000000", to: "#0000ff" }],
+          },
+        ],
+        revealed: {
+          elements: 1,
+          boxes: [{ x: 8, y: 84, width: 120, height: 40 }],
+        },
+      },
+      focus: {
+        changed: 1,
+        groups: [
+          {
+            element: "button",
+            role: "button",
+            component: null,
+            elements: 1,
+            boxes: [button],
+            changes: [
+              { property: "outline-style", from: "none", to: "solid" },
+              { property: "outline-color", from: "#000000", to: "#0000ff" },
+              { property: "outline-width", from: "0px", to: "3px" },
+            ],
+          },
+        ],
+        revealed: { elements: 0, boxes: [] },
+      },
+    });
+  });
+
+  it("accepts as many state groups and targets as their bounds", () => {
+    const hover = ["states", "hover"];
+    const groups = Array.from({ length: blueprintLimits.stateGroups }, () => ({
+      element: "a",
+      role: null,
+      component: null,
+      elements: 1,
+      boxes: [{ x: 0, y: 0, width: 1, height: 1 }],
+      changes: [{ property: "opacity", from: "1", to: "0.5" }],
+    }));
+
+    expect(
+      parseBlueprint(
+        changed(hover, {
+          changed: groups.length,
+          groups,
+          revealed: { elements: 0, boxes: [] },
+        }),
+      ),
+    ).toBeDefined();
+    expect(
+      parseBlueprint(
+        changed(["states", "targets"], blueprintLimits.stateTargets),
+      ),
+    ).toBeDefined();
+    expect(parseBlueprint(changed(["states", "focusable"], 4))).toBeDefined();
   });
 
   it("holds a component with every field, to check them one by one", () => {
@@ -569,16 +983,361 @@ describe("parseBlueprint", () => {
   });
 
   it.each([
-    ["a newer schema version", ["schemaVersion"], 6],
+    ["a newer schema version", ["schemaVersion"], 9],
+    ["version 7 with motion", ["schemaVersion"], 7],
+    ["version 8 without motion", ["motion"], remove],
+    ["motion that is null", ["motion"], null],
+    ["an extra motion field", ["motion", "views"], []],
+    [
+      "transitions without a count",
+      ["motion", "transitions", "elements"],
+      remove,
+    ],
+    [
+      "fewer transitioned elements than grouped",
+      ["motion", "transitions", "elements"],
+      0,
+    ],
+    [
+      "fewer animated elements than grouped",
+      ["motion", "animations", "elements"],
+      2,
+    ],
+    [
+      "more transition groups than the bound",
+      ["motion", "transitions"],
+      {
+        elements: blueprintLimits.motionGroups + 1,
+        groups: Array.from(
+          { length: blueprintLimits.motionGroups + 1 },
+          () => motion.transitions.groups[0],
+        ),
+      },
+    ],
+    ["a transition group of no elements", [...transitionPath, "elements"], 0],
+    [
+      "a transition group with fewer boxes than it can list",
+      [...transitionPath, "boxes"],
+      [],
+    ],
+    [
+      "a transition group with more boxes than elements",
+      [...transitionPath, "boxes"],
+      [firstBox, firstBox],
+    ],
+    [
+      "a transition group without transitions",
+      [...transitionPath, "transitions"],
+      [],
+    ],
+    [
+      "more transitions than the bound",
+      [...transitionPath, "transitions"],
+      Array.from(
+        { length: blueprintLimits.motionEntries + 1 },
+        () => motion.transitions.groups[0]?.transitions[0],
+      ),
+    ],
+    [
+      "a transition of no duration",
+      [...transitionPath, "transitions", 0, "duration"],
+      0,
+    ],
+    [
+      "a fractional duration",
+      [...transitionPath, "transitions", 0, "duration"],
+      0.5,
+    ],
+    [
+      "a delay beyond the bound",
+      [...transitionPath, "transitions", 0, "delay"],
+      -blueprintLimits.motionTime - 1,
+    ],
+    [
+      "a duration as text",
+      [...transitionPath, "transitions", 0, "duration"],
+      "200ms",
+    ],
+    [
+      "an easing beyond its bound",
+      [...transitionPath, "transitions", 0, "easing"],
+      "x".repeat(blueprintLimits.styleValueLength + 1),
+    ],
+    [
+      "a transition without a property",
+      [...transitionPath, "transitions", 0, "property"],
+      remove,
+    ],
+    ["a transition group with a role", [...transitionPath, "role"], null],
+    ["a component that is not one", [...transitionPath, "component"], "card"],
+    [
+      "an animation group without animations",
+      [...animationPath, "animations"],
+      [],
+    ],
+    [
+      "a negative animation duration",
+      [...animationPath, "animations", 0, "duration"],
+      -1,
+    ],
+    [
+      "negative iterations",
+      [...animationPath, "animations", 0, "iterations"],
+      -1,
+    ],
+    [
+      "iterations beyond the bound",
+      [...animationPath, "animations", 0, "iterations"],
+      blueprintLimits.motionTime + 1,
+    ],
+    [
+      "infinite iterations as text",
+      [...animationPath, "animations", 0, "iterations"],
+      "infinite",
+    ],
+    [
+      "an unknown direction",
+      [...animationPath, "animations", 0, "direction"],
+      "sideways",
+    ],
+    [
+      "an unknown fill mode",
+      [...animationPath, "animations", 0, "fillMode"],
+      "always",
+    ],
+    [
+      "an unknown play state",
+      [...animationPath, "animations", 0, "playState"],
+      "stopped",
+    ],
+    [
+      "declared keyframes unknown while the sheets were read",
+      [...animationPath, "animations", 0, "declared"],
+      null,
+    ],
+    [
+      "declared keyframes as text",
+      [...animationPath, "animations", 0, "declared"],
+      "yes",
+    ],
+    [
+      "an animation group with more boxes than elements",
+      [...animationPath, "boxes"],
+      [firstBox, firstBox, firstBox, firstBox],
+    ],
+    [
+      "more keyframes than the bound",
+      ["motion", "keyframes"],
+      Array.from({ length: blueprintLimits.keyframes + 1 }, (_, index) => ({
+        name: `k${String(index)}`,
+        steps: [],
+      })),
+    ],
+    [
+      "keyframes named twice",
+      ["motion", "keyframes"],
+      [motion.keyframes?.[0], motion.keyframes?.[0]],
+    ],
+    [
+      "more steps than the bound",
+      ["motion", "keyframes", 0, "steps"],
+      Array.from(
+        { length: blueprintLimits.keyframeSteps + 1 },
+        () => motion.keyframes?.[0]?.steps[0],
+      ),
+    ],
+    [
+      "a step without offsets",
+      ["motion", "keyframes", 0, "steps", 0, "offsets"],
+      [],
+    ],
+    [
+      "an offset above 100",
+      ["motion", "keyframes", 0, "steps", 0, "offsets"],
+      [101],
+    ],
+    [
+      "a negative offset",
+      ["motion", "keyframes", 0, "steps", 0, "offsets"],
+      [-1],
+    ],
+    [
+      "an offset as text",
+      ["motion", "keyframes", 0, "steps", 0, "offsets"],
+      ["50%"],
+    ],
+    [
+      "more offsets than the bound",
+      ["motion", "keyframes", 0, "steps", 0, "offsets"],
+      Array.from({ length: blueprintLimits.keyframeSteps + 1 }, () => 0),
+    ],
+    [
+      "more declarations than the bound",
+      ["motion", "keyframes", 0, "steps", 0, "declarations"],
+      Array.from({ length: blueprintLimits.keyframeDeclarations + 1 }, () => ({
+        property: "opacity",
+        value: "0",
+      })),
+    ],
+    [
+      "a declaration value beyond its bound",
+      ["motion", "keyframes", 0, "steps", 0, "declarations", 0, "value"],
+      "x".repeat(blueprintLimits.styleValueLength + 1),
+    ],
+    [
+      "a declaration with a priority",
+      ["motion", "keyframes", 0, "steps", 0, "declarations", 0, "important"],
+      false,
+    ],
+    [
+      "running animations without a count",
+      ["motion", "running", "webAnimations"],
+      remove,
+    ],
+    [
+      "fewer Web Animations than grouped",
+      ["motion", "running", "webAnimations"],
+      0,
+    ],
+    [
+      "more running animations than the bound",
+      ["motion", "running", "cssTransitions"],
+      blueprintLimits.runningAnimations,
+    ],
+    [
+      "a Web Animation group without a timing",
+      ["motion", "running", "groups", 0, "timing"],
+      remove,
+    ],
+    [
+      "a Web Animation group with a name",
+      ["motion", "running", "groups", 0, "timing", "name"],
+      "fade",
+    ],
+    [
+      "a Web Animation group with an unknown fill mode",
+      ["motion", "running", "groups", 0, "timing", "fillMode"],
+      "always",
+    ],
+    [
+      "a duration used by no element",
+      ["motion", "durations", 0, "elements"],
+      0,
+    ],
+    [
+      "a zero duration on the scale",
+      ["motion", "durations", 0, "milliseconds"],
+      0,
+    ],
+    [
+      "a duration listed twice",
+      ["motion", "durations"],
+      [motion.durations[0], motion.durations[0]],
+    ],
+    [
+      "more durations than the bound",
+      ["motion", "durations"],
+      Array.from({ length: blueprintLimits.motionScale + 1 }, (_, index) => ({
+        milliseconds: index + 1,
+        elements: 1,
+      })),
+    ],
+    [
+      "an easing listed twice",
+      ["motion", "easings"],
+      [motion.easings[0], motion.easings[0]],
+    ],
+    [
+      "a negative reduced-motion count",
+      ["motion", "reducedMotion", "rules"],
+      -1,
+    ],
+    [
+      "reduced-motion rules unknown while the sheets were read",
+      ["motion", "reducedMotion"],
+      null,
+    ],
+    ["version 6 with a section", ["schemaVersion"], 6],
     ["version 1 with a layout and tokens", ["schemaVersion"], 1],
     ["version 2 with tokens", ["schemaVersion"], 2],
     ["version 3 with accessibility", ["schemaVersion"], 3],
     ["version 4 with components", ["schemaVersion"], 4],
-    ["version 5 without a layout", ["layout"], remove],
-    ["version 5 without tokens", ["tokens"], remove],
-    ["version 5 without accessibility", ["accessibility"], remove],
-    ["version 5 without components", ["components"], remove],
+    ["version 5 with states", ["schemaVersion"], 5],
+    ["version 6 without a layout", ["layout"], remove],
+    ["version 6 without tokens", ["tokens"], remove],
+    ["version 6 without accessibility", ["accessibility"], remove],
+    ["version 6 without components", ["components"], remove],
+    ["version 6 without states", ["states"], remove],
     ["components that are null", ["components"], null],
+    ["more targets than the bound", ["states", "targets"], 501],
+    ["more focusable elements than targets", ["states", "focusable"], 5],
+    ["a negative target count", ["states", "targets"], -1],
+    ["an extra state", ["states", "active"], states.focus],
+    [
+      "a state without revealed elements",
+      ["states", "focus", "revealed"],
+      remove,
+    ],
+    ["fewer changed elements than grouped", ["states", "hover", "changed"], 3],
+    [
+      "more state groups than the bound",
+      ["states", "hover"],
+      {
+        changed: blueprintLimits.stateGroups + 1,
+        groups: Array.from({ length: blueprintLimits.stateGroups + 1 }, () => ({
+          ...buttonGroup,
+          elements: 1,
+          boxes: buttonGroup.boxes.slice(0, 1),
+        })),
+        revealed: { elements: 0, boxes: [] },
+      },
+    ],
+    ["a group of no elements", [...firstGroup, "elements"], 0],
+    ["a group with fewer boxes than it can list", [...firstGroup, "boxes"], []],
+    [
+      "a group with more boxes than elements",
+      [...buttonPath, "boxes"],
+      [buttonGroup.boxes[0], buttonGroup.boxes[0]],
+    ],
+    ["a group without changes", [...buttonPath, "changes"], []],
+    [
+      "a change to the same value",
+      [...buttonPath, "changes", 0, "to"],
+      "#000000",
+    ],
+    [
+      "a change of another property",
+      [...buttonPath, "changes", 0, "property"],
+      "transform",
+    ],
+    [
+      "changes out of order",
+      [...focusPath, "changes"],
+      focusGroup.changes.toReversed(),
+    ],
+    [
+      "a property changed twice",
+      [...buttonPath, "changes"],
+      [buttonGroup.changes[0], buttonGroup.changes[0]],
+    ],
+    ["a component that is not one", [...firstGroup, "component"], "card"],
+    ["a role that is not counted", [...buttonPath, "role"], "presentation"],
+    [
+      "a value beyond its bound",
+      [...buttonPath, "changes", 0, "to"],
+      "x".repeat(blueprintLimits.styleValueLength + 1),
+    ],
+    ["an extra group field", [...buttonPath, "text"], "Buy"],
+    [
+      "revealed elements with fewer boxes than they can list",
+      ["states", "hover", "revealed", "boxes"],
+      [],
+    ],
+    [
+      "revealed elements with more boxes than elements",
+      ["states", "focus", "revealed", "boxes"],
+      [{ x: 0, y: 0, width: 1, height: 1 }],
+    ],
     ["components without a count", ["components", "found"], remove],
     ["fewer found than listed", ["components", "found"], 0],
     [

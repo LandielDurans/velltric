@@ -74,7 +74,8 @@ function whole(value: number): number {
   return Math.max(-limit, Math.min(limit, Math.round(value))) || 0;
 }
 
-function boxOf(box: LaidOutElement["box"]): LayoutBox {
+/** A box as blueprints write it: whole CSS pixels, sizes never negative. */
+export function boxOf(box: LaidOutElement["box"]): LayoutBox {
   return {
     x: whole(box.x),
     y: whole(box.y),

@@ -3,7 +3,7 @@ import Database from "better-sqlite3";
 import { IncompatibleProjectDatabaseError } from "./project-database-errors.js";
 
 /** Schema version written by this code to `PRAGMA user_version`. */
-export const schemaVersion = 7;
+export const schemaVersion = 8;
 
 // Version 1: projects.
 const createProjects = `
@@ -122,6 +122,13 @@ const addJobViewports = `
   ) WHERE json_type(result, '$.captures') = 'array';
 `;
 
+// Version 8: the section a snapshot or a job is restricted to, as a CSS
+// selector, or NULL for the whole page, which every one stored before is.
+const addSections = `
+  ALTER TABLE snapshots ADD COLUMN section TEXT;
+  ALTER TABLE jobs ADD COLUMN section TEXT;
+`;
+
 /** The statements that bring schema version `index` to version `index + 1`. */
 const upgradeSteps: readonly string[] = [
   createProjects,
@@ -131,17 +138,18 @@ const upgradeSteps: readonly string[] = [
   createBlueprints,
   createJobs,
   addJobViewports,
+  addSections,
 ];
 
 /**
  * Brings the database to the current schema version. Runs inside the caller's
  * immediate transaction, so every change below commits or rolls back as one.
  *
- * - Version 7 is used as it is.
- * - Version 1 to 6 is upgraded to version 7 by adding the missing tables and
+ * - Version 8 is used as it is.
+ * - Version 1 to 7 is upgraded to version 8 by adding the missing tables and
  *   columns, but only when the database holds exactly the schema this code
  *   wrote at that version and no application identifier.
- * - An empty database receives the whole schema at version 7.
+ * - An empty database receives the whole schema at version 8.
  * - A higher version is refused as `newer_schema_version`.
  * - Any other version, a version 0 database with other objects, or one with
  *   an application identifier is refused as `not_a_project_database`.

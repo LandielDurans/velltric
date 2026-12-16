@@ -66,6 +66,8 @@ export type JobErrorCode =
   | "browser_unavailable"
   | "job_timeout"
   | "url_too_long"
+  | "invalid_section"
+  | "section_not_found"
   | "job_failed";
 
 export const jobErrorCodes: readonly JobErrorCode[] = [
@@ -77,6 +79,8 @@ export const jobErrorCodes: readonly JobErrorCode[] = [
   "browser_unavailable",
   "job_timeout",
   "url_too_long",
+  "invalid_section",
+  "section_not_found",
   "job_failed",
 ];
 
@@ -161,6 +165,11 @@ export interface Job {
    * size written `WIDTHxHEIGHT`; one to three.
    */
   readonly viewports: readonly string[];
+  /**
+   * The selector of the section every capture is restricted to, as recorded
+   * (see `recordedSection`), or `null` for the whole page.
+   */
+  readonly section: string | null;
   readonly state: JobState;
   /** The step running, or the last one reached; `null` before the first. */
   readonly stage: JobStage | null;

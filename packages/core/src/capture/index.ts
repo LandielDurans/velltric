@@ -47,6 +47,40 @@ export {
   type BlueprintV3,
   type BlueprintV4,
   type BlueprintV5,
+  type BlueprintV6,
+  type BlueprintV7,
+  type BlueprintV8,
+  type AnimationDirection,
+  animationDirections,
+  type AnimationFillMode,
+  animationFillModes,
+  type AnimationGroup,
+  type AnimationPlayState,
+  animationPlayStates,
+  type BlueprintKeyframes,
+  type BlueprintMotion,
+  type CssAnimation,
+  type DurationCount,
+  type KeyframeDeclaration,
+  type KeyframeStep,
+  type MotionGroupFields,
+  type MotionTiming,
+  type MotionValues,
+  type Transition,
+  type TransitionGroup,
+  type WebAnimationGroup,
+  type WebAnimationTiming,
+  type BlueprintSection,
+  type BlueprintState,
+  type BlueprintStates,
+  type ElementState,
+  elementStates,
+  type StateChange,
+  type StateChangeProperty,
+  stateChangeProperties,
+  type StateGroup,
+  type StateProperty,
+  stateProperties,
   type BlueprintComponent,
   type BlueprintComponents,
   className,
@@ -128,6 +162,25 @@ export {
   sidesShorthand,
 } from "./domain/derive-components.js";
 export {
+  deriveMotion,
+  listItems,
+  type MotionElement,
+  type MotionSource,
+  type RunningAnimation,
+  type RunningAnimationType,
+  runningAnimationTypes,
+  type RunningCapture,
+} from "./domain/derive-motion.js";
+export {
+  deriveStates,
+  type StateElement,
+  type StateObservation,
+  type StatesCapture,
+  type StatesSource,
+  type StateTarget,
+  stateTarget,
+} from "./domain/derive-states.js";
+export {
   type BlueprintSource,
   deriveBlueprint,
   type StyledElement,
@@ -167,15 +220,22 @@ export {
   type SanitizedDocument,
   sanitizeUrl,
 } from "./domain/sanitize.js";
+export {
+  isSectionSelector,
+  recordedSection,
+  sectionSelectorLength,
+} from "./domain/section.js";
 export type { ArtifactStore } from "./application/artifact-store.js";
 export type { CaptureIdSource } from "./application/capture-id-source.js";
 export type { SnapshotStore } from "./application/snapshot-store.js";
-export type { RawCapture } from "./application/browser.js";
+export type { RawCapture, RawSection } from "./application/browser.js";
 export {
   BlueprintNotFoundError,
   CaptureNotInScopeError,
   CaptureTimeoutError,
   EvidenceNotFoundError,
+  InvalidSectionError,
+  SectionNotFoundError,
   SnapshotNotFoundError,
   UnsupportedViewportError,
 } from "./application/capture-errors.js";

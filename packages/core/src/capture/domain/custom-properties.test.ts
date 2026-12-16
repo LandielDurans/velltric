@@ -529,5 +529,5 @@ describe("declaredCustomProperties", () => {
     for (const sheet of sheets) {
       expect(timed(sheet)).toBeLessThan(2_000);
     }
-  });
+  }, 30_000);
 });

@@ -299,13 +299,16 @@ export class VelltricClient {
 
   /**
    * Captures the page loaded in a session as a snapshot with evidence, and
-   * names the blueprint derived from it, or `null` when none was.
+   * names the blueprint derived from it, or `null` when none was. With
+   * `section`, a CSS selector, only the first element it matches is
+   * observed.
    */
-  capture(sessionId: string): Promise<CaptureBody> {
+  capture(sessionId: string, section?: string): Promise<CaptureBody> {
     return this.#request(
       "POST",
       `/sessions/${encodeURIComponent(sessionId)}/capture`,
       captureBody,
+      section === undefined ? undefined : { section },
     );
   }
 

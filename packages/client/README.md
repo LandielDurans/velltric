@@ -14,39 +14,39 @@ const client = new VelltricClient({
 const project = await client.createProject("Checkout redesign");
 ```
 
-| Method                                                                 | Request                                                                                      |
-| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `health()`                                                             | `GET /health`                                                                                |
-| `serviceStatus()`                                                      | `GET /service/status`                                                                        |
-| `createProject(name)`                                                  | `POST /projects`                                                                             |
-| `listProjects()`                                                       | `GET /projects`                                                                              |
-| `getProject(id)`                                                       | `GET /projects/:id` (the identifier is URL-encoded)                                          |
-| `addReference(projectId, { url, role })`                               | `POST /projects/:id/references`                                                              |
-| `listReferences(projectId)`                                            | `GET /projects/:id/references`                                                               |
-| `grantScope(projectId, { origin, pathPrefix?, allowPrivateNetwork? })` | `POST /projects/:id/scope/grants`; needs the admin token                                     |
-| `listScopeGrants(projectId)`                                           | `GET /projects/:id/scope/grants`                                                             |
-| `revokeScopeGrant(projectId, grantId)`                                 | `DELETE /projects/:id/scope/grants/:grantId`, which must answer `204`; needs the admin token |
-| `checkScope(projectId, url)`                                           | `POST /projects/:id/scope/check`                                                             |
-| `openSession(projectId)`                                               | `POST /projects/:id/sessions`, without a body                                                |
-| `listSessions(projectId)`                                              | `GET /projects/:id/sessions`                                                                 |
-| `closeSession(sessionId)`                                              | `DELETE /sessions/:id`, which must answer `204`                                              |
-| `navigate(sessionId, url)`                                             | `POST /sessions/:id/navigate`                                                                |
-| `capture(sessionId)`                                                   | `POST /sessions/:id/capture`: the snapshot with `blueprintId`, or `null`                     |
-| `getProjectBlueprint(projectId, snapshotId?, viewport?)`               | `GET /projects/:id/blueprint[?snapshotId=][&viewport=]`; untrusted page data                 |
-| `getBlueprint(blueprintId)`                                            | `GET /blueprints/:id`; untrusted page data                                                   |
-| `getProjectBlueprintMarkdown(projectId, snapshotId?, viewport?)`       | The same, as Markdown (`Accept: text/markdown`); any other content type is refused           |
-| `getBlueprintMarkdown(blueprintId)`                                    | `GET /blueprints/:id` as Markdown                                                            |
-| `scan(request)`                                                        | `POST /scans`: the queued job                                                                |
-| `getJob(jobId)`                                                        | `GET /jobs/:id`                                                                              |
-| `cancelJob(jobId)`                                                     | `POST /jobs/:id/cancel`                                                                      |
-| `listJobs(projectId)`                                                  | `GET /projects/:id/jobs`                                                                     |
-| `jobEvents(projectId, { signal?, onOpen? })`                           | `GET /events`: an async iterator of the project's jobs as they change; see below             |
-| `deleteProject(projectId)`                                             | `DELETE /projects/:id`; needs the admin connection                                           |
-| `deleteSnapshot(snapshotId)`                                           | `DELETE /snapshots/:id`; needs the admin connection                                          |
-| `listSnapshots(projectId)`                                             | `GET /projects/:id/snapshots`                                                                |
-| `getSnapshot(snapshotId)`                                              | `GET /snapshots/:id`                                                                         |
-| `getEvidence(evidenceId)`                                              | `GET /evidence/:id`                                                                          |
-| `getEvidenceContent(evidenceId)`                                       | `GET /evidence/:id/content`, returned as bytes with the media type; untrusted page data      |
+| Method                                                                 | Request                                                                                                 |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `health()`                                                             | `GET /health`                                                                                           |
+| `serviceStatus()`                                                      | `GET /service/status`                                                                                   |
+| `createProject(name)`                                                  | `POST /projects`                                                                                        |
+| `listProjects()`                                                       | `GET /projects`                                                                                         |
+| `getProject(id)`                                                       | `GET /projects/:id` (the identifier is URL-encoded)                                                     |
+| `addReference(projectId, { url, role })`                               | `POST /projects/:id/references`                                                                         |
+| `listReferences(projectId)`                                            | `GET /projects/:id/references`                                                                          |
+| `grantScope(projectId, { origin, pathPrefix?, allowPrivateNetwork? })` | `POST /projects/:id/scope/grants`; needs the admin token                                                |
+| `listScopeGrants(projectId)`                                           | `GET /projects/:id/scope/grants`                                                                        |
+| `revokeScopeGrant(projectId, grantId)`                                 | `DELETE /projects/:id/scope/grants/:grantId`, which must answer `204`; needs the admin token            |
+| `checkScope(projectId, url)`                                           | `POST /projects/:id/scope/check`                                                                        |
+| `openSession(projectId)`                                               | `POST /projects/:id/sessions`, without a body                                                           |
+| `listSessions(projectId)`                                              | `GET /projects/:id/sessions`                                                                            |
+| `closeSession(sessionId)`                                              | `DELETE /sessions/:id`, which must answer `204`                                                         |
+| `navigate(sessionId, url)`                                             | `POST /sessions/:id/navigate`                                                                           |
+| `capture(sessionId, section?)`                                         | `POST /sessions/:id/capture`, with `{ section }` when given: the snapshot with `blueprintId`, or `null` |
+| `getProjectBlueprint(projectId, snapshotId?, viewport?)`               | `GET /projects/:id/blueprint[?snapshotId=][&viewport=]`; untrusted page data                            |
+| `getBlueprint(blueprintId)`                                            | `GET /blueprints/:id`; untrusted page data                                                              |
+| `getProjectBlueprintMarkdown(projectId, snapshotId?, viewport?)`       | The same, as Markdown (`Accept: text/markdown`); any other content type is refused                      |
+| `getBlueprintMarkdown(blueprintId)`                                    | `GET /blueprints/:id` as Markdown                                                                       |
+| `scan(request)`                                                        | `POST /scans`, with an optional `section`: the queued job                                               |
+| `getJob(jobId)`                                                        | `GET /jobs/:id`                                                                                         |
+| `cancelJob(jobId)`                                                     | `POST /jobs/:id/cancel`                                                                                 |
+| `listJobs(projectId)`                                                  | `GET /projects/:id/jobs`                                                                                |
+| `jobEvents(projectId, { signal?, onOpen? })`                           | `GET /events`: an async iterator of the project's jobs as they change; see below                        |
+| `deleteProject(projectId)`                                             | `DELETE /projects/:id`; needs the admin connection                                                      |
+| `deleteSnapshot(snapshotId)`                                           | `DELETE /snapshots/:id`; needs the admin connection                                                     |
+| `listSnapshots(projectId)`                                             | `GET /projects/:id/snapshots`                                                                           |
+| `getSnapshot(snapshotId)`                                              | `GET /snapshots/:id`                                                                                    |
+| `getEvidence(evidenceId)`                                              | `GET /evidence/:id`                                                                                     |
+| `getEvidenceContent(evidenceId)`                                       | `GET /evidence/:id/content`, returned as bytes with the media type; untrusted page data                 |
 
 `jobEvents` reads the daemon's Server-Sent Events: each `job` event is validated against the job contract, comments and other events are skipped, and a garbled stream, or one without an event boundary within 1 MiB, raises `InvalidResponseError`. `onOpen` is called once the stream is open, so no later change is missed. The iteration ends when the daemon ends the stream; leaving the loop or aborting `signal` closes it. Events are notifications: after a stream ends, read the jobs to recover.
 

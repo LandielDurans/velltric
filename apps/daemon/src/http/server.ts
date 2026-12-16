@@ -91,6 +91,7 @@ import {
   jobListBody,
   scanRequest,
   captureBody,
+  captureRequest,
   type EvidenceBody,
   evidenceBody,
   type SnapshotBody,
@@ -573,9 +574,18 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
     projects.post<{ Params: { id: string } }>(
       "/api/v1/sessions/:id/capture",
       async (request, reply) => {
+        const sessionId = SessionId.from(request.params.id);
+        // The body may be left out: the whole page is captured.
+        const parsed = captureRequest.safeParse(request.body ?? {});
+
+        if (!parsed.success) {
+          throw invalidRequest(parsed.error);
+        }
+
         const { snapshot, evidence, blueprint } =
           await dependencies.sessionManager.capture(
-            SessionId.from(request.params.id),
+            sessionId,
+            parsed.data.section,
           );
         return reply.code(201).send(
           captureBody.parse({
@@ -623,13 +633,15 @@ export function buildServer(dependencies: ServerDependencies): FastifyInstance {
         throw invalidRequest(parsed.error);
       }
 
-      const { projectId, sessionId, url, profile, viewports } = parsed.data;
+      const { projectId, sessionId, url, profile, viewports, section } =
+        parsed.data;
       const job = await dependencies.scanJobs.submit({
         projectId: ProjectId.from(projectId),
         sessionId: SessionId.from(sessionId),
         url,
         ...(profile === undefined ? {} : { profile }),
         ...(viewports === undefined ? {} : { viewports }),
+        ...(section === undefined ? {} : { section }),
       });
       return reply.code(202).send(toJobBody(job));
     });
@@ -858,6 +870,7 @@ function toJobBody(job: Job): JobBody {
     kind: job.kind,
     profile: job.profile,
     viewports: [...job.viewports],
+    section: job.section,
     state: job.state,
     stage: job.stage,
     targetUrl: job.targetUrl,
@@ -899,6 +912,7 @@ function toSnapshotBody(
     projectId: snapshot.projectId.value,
     url: snapshot.url,
     viewport: { ...snapshot.viewport },
+    section: snapshot.section,
     capturedAt: snapshot.capturedAt,
     complete: snapshot.complete,
     limitations: [...snapshot.limitations],

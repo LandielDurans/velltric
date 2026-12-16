@@ -5,6 +5,7 @@ import {
   jobBody,
   jobListBody,
   scanRequest,
+  captureRequest,
   addReferenceRequest,
   blueprintBody,
   blueprintQuery,
@@ -351,6 +352,7 @@ describe("snapshot contract", () => {
     projectId: "p",
     url: "https://a.example/app",
     viewport: { width: 1280, height: 800 },
+    section: null,
     capturedAt: "2026-11-29T12:00:00.000Z",
     complete: true,
     limitations: ["frames_not_captured"],
@@ -360,6 +362,16 @@ describe("snapshot contract", () => {
   it("accepts the documented shapes", () => {
     expect(evidenceBody.safeParse(evidence).success).toBe(true);
     expect(snapshotBody.safeParse(snapshot).success).toBe(true);
+    expect(
+      snapshotBody.safeParse({ ...snapshot, section: "#pricing > .card" })
+        .success,
+    ).toBe(true);
+    expect(
+      snapshotBody.safeParse({ ...snapshot, section: "a".repeat(301) }).success,
+    ).toBe(false);
+    expect(
+      snapshotBody.safeParse({ ...snapshot, section: undefined }).success,
+    ).toBe(false);
     expect(snapshotListBody.safeParse({ snapshots: [snapshot] }).success).toBe(
       true,
     );
@@ -735,6 +747,161 @@ describe("blueprint contract", () => {
     ...version5,
     components: { found: 1, items: [{ ...card, ...change }] },
   });
+  const linkGroup = {
+    element: "a",
+    role: "link",
+    component: null,
+    elements: 2,
+    boxes: many(2, (index) => ({ x: index * 40, y: 8, width: 30, height: 17 })),
+    changes: [
+      { property: "color", from: "#0000ee", to: "#000099" },
+      { property: "text-decoration-line", from: "none", to: "underline" },
+    ],
+  };
+  const hover = {
+    changed: 3,
+    groups: [
+      linkGroup,
+      {
+        ...linkGroup,
+        element: "article",
+        role: null,
+        component: "component-1",
+        elements: 1,
+        boxes: [card.boxes[0]],
+        changes: [
+          {
+            property: "box-shadow",
+            from: "none",
+            to: "rgb(0, 0, 0) 0px 4px 8px 0px",
+          },
+        ],
+      },
+    ],
+    revealed: { elements: 1, boxes: [card.boxes[0]] },
+  };
+  const states = {
+    targets: 3,
+    focusable: 2,
+    hover,
+    focus: { changed: 0, groups: [], revealed: { elements: 0, boxes: [] } },
+  };
+  const version6 = {
+    ...version5,
+    schemaVersion: 6,
+    states,
+    limitations: ["components_truncated", "states_truncated"],
+  };
+  const version7 = {
+    ...version6,
+    schemaVersion: 7,
+    target: { ...version6.target, section: null },
+  };
+  const transitionGroup = {
+    element: "button",
+    component: "component-1",
+    elements: 2,
+    boxes: [card.boxes[0], card.boxes[0]],
+    transitions: [
+      {
+        property: "background-color",
+        duration: 200,
+        delay: 0,
+        easing: "ease-out",
+      },
+      { property: "transform", duration: 150, delay: -50, easing: "linear" },
+    ],
+  };
+  const cssAnimation = {
+    name: "spin",
+    duration: 1000,
+    delay: 0,
+    easing: "linear",
+    iterations: null,
+    direction: "normal",
+    fillMode: "none",
+    playState: "running",
+    declared: true,
+  };
+  const animationGroup = {
+    element: "div",
+    component: null,
+    elements: 1,
+    boxes: [card.boxes[0]],
+    animations: [
+      cssAnimation,
+      { ...cssAnimation, name: "fade", iterations: 2.5, declared: false },
+    ],
+  };
+  const webGroup = {
+    element: "p",
+    component: null,
+    elements: 1,
+    boxes: [card.boxes[0]],
+    timing: {
+      duration: 800,
+      delay: 0,
+      easing: "ease-in",
+      iterations: 3,
+      direction: "alternate",
+      fillMode: "auto",
+      playState: "finished",
+    },
+  };
+  const keyframes = {
+    name: "spin",
+    steps: [
+      {
+        offsets: [0],
+        declarations: [{ property: "transform", value: "rotate(0)" }],
+      },
+      { offsets: [50, 100], declarations: [] },
+    ],
+  };
+  const motion = {
+    transitions: { elements: 3, groups: [transitionGroup] },
+    animations: { elements: 1, groups: [animationGroup] },
+    keyframes: [keyframes],
+    running: {
+      cssAnimations: 1,
+      cssTransitions: 0,
+      webAnimations: 2,
+      groups: [webGroup],
+    },
+    durations: [{ milliseconds: 200, elements: 2 }],
+    easings: [{ value: "ease-out", elements: 2 }],
+    reducedMotion: { rules: 1 },
+  };
+  const version8 = {
+    ...version7,
+    schemaVersion: 8,
+    motion,
+    limitations: ["states_truncated", "motion_truncated"],
+  };
+  const moving = (change: Record<string, unknown>) => ({
+    ...version8,
+    motion: { ...motion, ...change },
+  });
+  const sectionOf = (section: Record<string, unknown>) => ({
+    ...version7,
+    target: { ...version7.target, section },
+    coverage: {
+      ...version7.coverage,
+      notCovered: [...version7.coverage.notCovered, "outside_section"],
+    },
+  });
+  const section = {
+    selector: "#pricing > .card",
+    matches: 2,
+    box: { x: 0, y: 900, width: 1280, height: 400 },
+  };
+  const groupOf = (change: Record<string, unknown>) => ({
+    ...version6,
+    states: {
+      ...states,
+      hover: { ...hover, groups: [{ ...linkGroup, ...change }] },
+    },
+  });
 
   it("accepts the documented shapes", () => {
     expect(blueprintBody.safeParse(blueprint).success).toBe(true);
@@ -743,6 +910,103 @@ describe("blueprint contract", () => {
     expect(blueprintBody.parse(version3)).toStrictEqual(version3);
     expect(blueprintBody.parse(version4)).toStrictEqual(version4);
     expect(blueprintBody.parse(version5)).toStrictEqual(version5);
+    expect(blueprintBody.parse(version6)).toStrictEqual(version6);
+    expect(blueprintBody.parse(version7)).toStrictEqual(version7);
+    expect(blueprintBody.parse(version8)).toStrictEqual(version8);
+    expect(
+      blueprintBody.safeParse({
+        ...sectionOf(section),
+        schemaVersion: 8,
+        motion,
+      }).success,
+    ).toBe(true);
+    expect(
+      blueprintBody.safeParse({
+        ...moving({
+          running: null,
+          keyframes: null,
+          reducedMotion: null,
+          animations: {
+            elements: 1,
+            groups: [
+              {
+                ...animationGroup,
+                animations: [{ ...cssAnimation, declared: null }],
+              },
+            ],
+          },
+        }),
+        limitations: ["running_animations_not_captured"],
+      }).success,
+    ).toBe(true);
+    expect(
+      blueprintBody.safeParse(
+        moving({
+          transitions: {
+            elements: 30,
+            groups: many(30, () => ({
+              ...transitionGroup,
+              elements: 1,
+              boxes: [card.boxes[0]],
+              transitions: many(20, () => transitionGroup.transitions[0]),
+            })),
+          },
+          keyframes: many(30, (index) => ({
+            name: `k${String(index)}`,
+            steps: many(10, () => ({
+              offsets: many(10, () => 100),
+              declarations: many(20, () => ({
+                property: "a",
+                value: "x".repeat(200),
+              })),
+            })),
+          })),
+          running: {
+            cssAnimations: 1_000,
+            cssTransitions: 999,
+            webAnimations: 1,
+            groups: [webGroup],
+          },
+          durations: many(10, (index) => ({
+            milliseconds: 1_000_000_000 - index,
+            elements: 1,
+          })),
+        }),
+      ).success,
+    ).toBe(true);
+    expect(blueprintBody.parse(sectionOf(section))).toStrictEqual(
+      sectionOf(section),
+    );
+    expect(
+      blueprintBody.safeParse(
+        sectionOf({ ...section, selector: "a".repeat(300) }),
+      ).success,
+    ).toBe(true);
+    expect(
+      blueprintBody.safeParse({
+        ...version6,
+        states: null,
+        limitations: ["states_not_captured"],
+      }).success,
+    ).toBe(true);
+    expect(
+      blueprintBody.safeParse({
+        ...version6,
+        states: {
+          ...states,
+          targets: 500,
+          hover: {
+            changed: 30,
+            groups: many(30, () => ({
+              ...linkGroup,
+              elements: 1,
+              boxes: [card.boxes[0]],
+            })),
+            revealed: { elements: 9, boxes: card.boxes },
+          },
+        },
+      }).success,
+    ).toBe(true);
     expect(
       blueprintBody.safeParse({
         ...version5,
@@ -865,6 +1129,7 @@ describe("blueprint contract", () => {
       projectId: "p",
       url: "https://a.example/app",
       viewport: { width: 1280, height: 800 },
+      section: ".card",
       capturedAt: "2026-11-29T12:00:00.000Z",
       complete: true,
       limitations: ["blueprint_not_derived"],
@@ -884,7 +1149,266 @@ describe("blueprint contract", () => {
   });
 
   it.each<[string, unknown]>([
-    ["a newer schema version", { ...version5, schemaVersion: 6 }],
+    ["a newer schema version", { ...version8, schemaVersion: 9 }],
+    ["version 7 with motion", { ...version8, schemaVersion: 7 }],
+    ["version 8 without motion", { ...version7, schemaVersion: 8 }],
+    [
+      "version 7 with motion limitations",
+      { ...version7, limitations: ["running_animations_not_captured"] },
+    ],
+    [
+      "version 7 with motion_truncated",
+      { ...version7, limitations: ["motion_truncated"] },
+    ],
+    ["motion with an extra field", moving({ views: [] })],
+    [
+      "fewer transitioned elements than grouped",
+      moving({ transitions: { elements: 1, groups: [transitionGroup] } }),
+    ],
+    [
+      "a transition of no duration",
+      moving({
+        transitions: {
+          elements: 3,
+          groups: [
+            {
+              ...transitionGroup,
+              transitions: [{ ...transitionGroup.transitions[0], duration: 0 }],
+            },
+          ],
+        },
+      }),
+    ],
+    [
+      "a fractional delay",
+      moving({
+        transitions: {
+          elements: 3,
+          groups: [
+            {
+              ...transitionGroup,
+              transitions: [{ ...transitionGroup.transitions[0], delay: 0.5 }],
+            },
+          ],
+        },
+      }),
+    ],
+    [
+      "a transition group without transitions",
+      moving({
+        transitions: {
+          elements: 3,
+          groups: [{ ...transitionGroup, transitions: [] }],
+        },
+      }),
+    ],
+    [
+      "a transition group with fewer boxes than it can list",
+      moving({
+        transitions: {
+          elements: 3,
+          groups: [{ ...transitionGroup, boxes: [] }],
+        },
+      }),
+    ],
+    [
+      "more than 30 transition groups",
+      moving({
+        transitions: {
+          elements: 31,
+          groups: many(31, () => ({
+            ...transitionGroup,
+            elements: 1,
+            boxes: [card.boxes[0]],
+          })),
+        },
+      }),
+    ],
+    [
+      "an unknown direction",
+      moving({
+        animations: {
+          elements: 1,
+          groups: [
+            {
+              ...animationGroup,
+              animations: [{ ...cssAnimation, direction: "up" }],
+            },
+          ],
+        },
+      }),
+    ],
+    [
+      "negative iterations",
+      moving({
+        animations: {
+          elements: 1,
+          groups: [
+            {
+              ...animationGroup,
+              animations: [{ ...cssAnimation, iterations: -1 }],
+            },
+          ],
+        },
+      }),
+    ],
+    [
+      "declared keyframes unknown while the sheets were read",
+      moving({
+        animations: {
+          elements: 1,
+          groups: [
+            {
+              ...animationGroup,
+              animations: [{ ...cssAnimation, declared: null }],
+            },
+          ],
+        },
+      }),
+    ],
+    ["keyframes without reduced-motion rules", moving({ reducedMotion: null })],
+    ["keyframes named twice", moving({ keyframes: [keyframes, keyframes] })],
+    [
+      "an offset above 100",
+      moving({
+        keyframes: [
+          { ...keyframes, steps: [{ offsets: [101], declarations: [] }] },
+        ],
+      }),
+    ],
+    [
+      "a step without offsets",
+      moving({
+        keyframes: [
+          { ...keyframes, steps: [{ offsets: [], declarations: [] }] },
+        ],
+      }),
+    ],
+    [
+      "fewer Web Animations than grouped",
+      moving({ running: { ...motion.running, webAnimations: 0 } }),
+    ],
+    [
+      "more than 2000 running animations",
+      moving({ running: { ...motion.running, cssTransitions: 1_998 } }),
+    ],
+    [
+      "a Web Animation group with a name",
+      moving({
+        running: {
+          ...motion.running,
+          groups: [
+            { ...webGroup, timing: { ...webGroup.timing, name: "fade" } },
+          ],
+        },
+      }),
+    ],
+    [
+      "a duration listed twice",
+      moving({ durations: [motion.durations[0], motion.durations[0]] }),
+    ],
+    [
+      "a zero duration on the scale",
+      moving({ durations: [{ milliseconds: 0, elements: 1 }] }),
+    ],
+    [
+      "an easing listed twice",
+      moving({ easings: [motion.easings[0], motion.easings[0]] }),
+    ],
+    [
+      "a negative reduced-motion count",
+      moving({ reducedMotion: { rules: -1 } }),
+    ],
+    ["version 6 with a section", { ...sectionOf(section), schemaVersion: 6 }],
+    ["version 6 with no section", { ...version7, schemaVersion: 6 }],
+    ["version 7 without its section", { ...version6, schemaVersion: 7 }],
+    [
+      "version 6 with outside_section",
+      {
+        ...version6,
+        coverage: {
+          ...version6.coverage,
+          notCovered: [...version6.coverage.notCovered, "outside_section"],
+        },
+      },
+    ],
+    [
+      "a section without outside_section",
+      {
+        ...sectionOf(section),
+        coverage: version7.coverage,
+      },
+    ],
+    [
+      "outside_section without a section",
+      { ...sectionOf(section), target: version7.target },
+    ],
+    ["a section with no match", sectionOf({ ...section, matches: 0 })],
+    [
+      "a section with an empty selector",
+      sectionOf({ ...section, selector: "" }),
+    ],
+    [
+      "a section with a selector over 300 characters",
+      sectionOf({ ...section, selector: "a".repeat(301) }),
+    ],
+    ["a section without a box", sectionOf({ ...section, box: undefined })],
+    ["a section with an extra field", sectionOf({ ...section, text: "x" })],
+    ["version 5 with states", { ...version6, schemaVersion: 5 }],
+    [
+      "version 5 with states limitations",
+      { ...version5, limitations: ["states_not_captured"] },
+    ],
+    ["version 6 without states", { ...version5, schemaVersion: 6 }],
+    ["an extra state", { ...version6, states: { ...states, active: hover } }],
+    [
+      "more than 500 targets",
+      { ...version6, states: { ...states, targets: 501, focusable: 0 } },
+    ],
+    [
+      "more focusable elements than targets",
+      { ...version6, states: { ...states, focusable: 4 } },
+    ],
+    [
+      "fewer changed elements than grouped",
+      { ...version6, states: { ...states, hover: { ...hover, changed: 2 } } },
+    ],
+    [
+      "more than 30 groups",
+      {
+        ...version6,
+        states: {
+          ...states,
+          hover: { ...hover, changed: 62, groups: many(31, () => linkGroup) },
+        },
+      },
+    ],
+    [
+      "revealed elements with too few boxes",
+      {
+        ...version6,
+        states: {
+          ...states,
+          hover: { ...hover, revealed: { elements: 2, boxes: [] } },
+        },
+      },
+    ],
+    ["an extra group field", groupOf({ text: "Buy" })],
+    ["a group of no elements", groupOf({ elements: 0, boxes: [] })],
+    ["a group with too few boxes", groupOf({ boxes: [card.boxes[0]] })],
+    ["a group without changes", groupOf({ changes: [] })],
+    [
+      "a change to the same value",
+      groupOf({
+        changes: [{ property: "color", from: "#000000", to: "#000000" }],
+      }),
+    ],
+    [
+      "a change of another property",
+      groupOf({ changes: [{ property: "transform", from: "none", to: "x" }] }),
+    ],
+    ["a group component that is not one", groupOf({ component: "card" })],
+    ["an unknown group role", groupOf({ role: "article" })],
     ["version 4 with components", { ...version5, schemaVersion: 4 }],
     [
       "version 4 with truncated components",
@@ -1278,6 +1802,7 @@ describe("job contract", () => {
     kind: "scan",
     profile: "custom",
     viewports: ["mobile", "1440x900"],
+    section: null,
     state: "partial",
     stage: "capturing",
     targetUrl: "https://a.example/app",
@@ -1316,6 +1841,38 @@ describe("job contract", () => {
       }).success,
     ).toBe(true);
     expect(jobListBody.safeParse({ jobs: [job] }).success).toBe(true);
+    expect(
+      jobBody.safeParse({
+        ...job,
+        section: ".card",
+        state: "failed",
+        result: null,
+        error: "section_not_found",
+        limitations: [],
+      }).success,
+    ).toBe(true);
+    expect(
+      jobBody.safeParse({
+        ...job,
+        state: "failed",
+        result: null,
+        error: "invalid_section",
+        limitations: [],
+      }).success,
+    ).toBe(true);
+    expect(
+      scanRequest.safeParse({
+        projectId: "p",
+        sessionId: "s",
+        url: "u",
+        section: "main .card",
+      }).success,
+    ).toBe(true);
+    expect(captureRequest.safeParse({}).success).toBe(true);
+    expect(captureRequest.safeParse({ section: "main" }).success).toBe(true);
+    expect(captureRequest.safeParse({ section: "a".repeat(300) }).success).toBe(
+      true,
+    );
     expect(
       scanRequest.safeParse({ projectId: "p", sessionId: "s", url: "u" })
         .success,
@@ -1428,6 +1985,36 @@ describe("job contract", () => {
       { projectId: "p", sessionId: "s", url: "u", viewports: [390] },
     ],
     ["a scan without a session", scanRequest, { projectId: "p", url: "u" }],
+    [
+      "a scan with an empty section",
+      scanRequest,
+      { projectId: "p", sessionId: "s", url: "u", section: "" },
+    ],
+    ["a job without its section", jobBody, { ...job, section: undefined }],
+    ["a capture of a blank section", captureRequest, { section: "  " }],
+    [
+      "a capture of a section with a line break",
+      captureRequest,
+      { section: "main\n.card" },
+    ],
+    [
+      "a capture of a section with a DEL",
+      captureRequest,
+      { section: "main\u007f" },
+    ],
+    [
+      "a capture of a section over 300 characters",
+      captureRequest,
+      { section: "a".repeat(301) },
+    ],
+    [
+      // 151 code points, 302 UTF-16 units.
+      "a capture of a section over 300 units of astral characters",
+      captureRequest,
+      { section: "\u{1F600}".repeat(151) },
+    ],
+    ["a capture of a section that is not text", captureRequest, { section: 1 }],
+    ["a capture with an unknown field", captureRequest, { depth: 2 }],
     [
       "a scan with an unknown field",
       scanRequest,

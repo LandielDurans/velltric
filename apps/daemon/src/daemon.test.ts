@@ -169,6 +169,7 @@ describe("startDaemon", () => {
         kind: "scan",
         profile: "quick",
         viewports: ["desktop"],
+        section: null,
         state: "running",
         stage: "navigating",
         targetUrl: "https://app.example/",

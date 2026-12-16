@@ -92,6 +92,7 @@ const streamedJob = {
   kind: "scan",
   profile: "quick",
   viewports: ["desktop"],
+  section: null,
   state: "running",
   stage: "navigating",
   targetUrl: "https://a.example/app",
@@ -332,6 +333,7 @@ describe("VelltricClient", () => {
       projectId: "p/1",
       url: "https://a.example/app",
       viewport: { width: 1280, height: 800 },
+      section: null,
       capturedAt: "2026-11-29T12:00:00.000Z",
       complete: true,
       limitations: [],
@@ -350,6 +352,17 @@ describe("VelltricClient", () => {
       method: "POST",
       url: "/api/v1/sessions/x%2F1/capture",
       body: "",
+    });
+
+    const section = await serve(
+      201,
+      JSON.stringify({ ...snapshot, section: ".card", blueprintId: null }),
+    );
+    expect((await section.client.capture("x/1", ".card")).section).toBe(
+      ".card",
+    );
+    expect(JSON.parse(section.requests[0]?.body ?? "")).toStrictEqual({
+      section: ".card",
     });
 
     const listed = await serve(200, JSON.stringify({ snapshots: [snapshot] }));
@@ -569,6 +582,68 @@ describe("VelltricClient", () => {
     const version5 = await serve(200, JSON.stringify(repeated));
     expect(await version5.client.getBlueprint("b")).toStrictEqual(repeated);
 
+    // Schema version 6 adds the states, null when they were not captured.
+    const stateless = {
+      ...repeated,
+      schemaVersion: 6,
+      states: null,
+      limitations: ["accessibility_not_captured", "states_not_captured"],
+    };
+    const version6 = await serve(200, JSON.stringify(stateless));
+    expect(await version6.client.getBlueprint("b")).toStrictEqual(stateless);
+
+    // Schema version 7 adds the section a capture observes, null for the page.
+    const sectioned = {
+      ...stateless,
+      schemaVersion: 7,
+      target: { ...stateless.target, section: null },
+    };
+    const version7 = await serve(200, JSON.stringify(sectioned));
+    expect(await version7.client.getBlueprint("b")).toStrictEqual(sectioned);
+
+    // Schema version 8 adds the motion the rendered elements declare.
+    const moving = {
+      ...sectioned,
+      schemaVersion: 8,
+      motion: {
+        transitions: {
+          elements: 2,
+          groups: [
+            {
+              element: "button",
+              component: null,
+              elements: 2,
+              boxes: [
+                { x: 0, y: 0, width: 80, height: 32 },
+                { x: 96, y: 0, width: 80, height: 32 },
+              ],
+              transitions: [
+                {
+                  property: "color",
+                  duration: 200,
+                  delay: 0,
+                  easing: "ease",
+                },
+              ],
+            },
+          ],
+        },
+        animations: { elements: 0, groups: [] },
+        keyframes: [],
+        running: null,
+        durations: [{ milliseconds: 200, elements: 2 }],
+        easings: [{ value: "ease", elements: 2 }],
+        reducedMotion: { rules: 1 },
+      },
+      limitations: [
+        "accessibility_not_captured",
+        "states_not_captured",
+        "running_animations_not_captured",
+      ],
+    };
+    const version8 = await serve(200, JSON.stringify(moving));
+    expect(await version8.client.getBlueprint("b")).toStrictEqual(moving);
+
     for (const invalid of [
       { ...blueprint, schemaVersion: 2 },
       { ...laidOut, schemaVersion: 1 },
@@ -580,6 +655,21 @@ describe("VelltricClient", () => {
       { ...unread, accessibility: {} },
       { ...repeated, schemaVersion: 4 },
       { ...repeated, schemaVersion: 6 },
+      { ...stateless, schemaVersion: 5 },
+      { ...stateless, schemaVersion: 7 },
+      { ...stateless, states: {} },
+      { ...sectioned, schemaVersion: 8 },
+      { ...sectioned, motion: moving.motion },
+      { ...sectioned, limitations: moving.limitations },
+      { ...moving, schemaVersion: 7 },
+      { ...moving, motion: { ...moving.motion, keyframes: null } },
+      {
+        ...moving,
+        motion: {
+          ...moving.motion,
+          durations: [{ milliseconds: 0, elements: 2 }],
+        },
+      },
       { ...repeated, components: { found: 0 } },
       { ...repeated, components: { found: 0, items: [{}] } },
     ]) {
@@ -762,7 +852,7 @@ describe("VelltricClient", () => {
           deep: ["mobile", "tablet", "desktop"],
         },
         evidenceKinds: ["screenshot", "dom", "css"],
-        blueprintSchemaVersions: [1, 2, 3, 4, 5],
+        blueprintSchemaVersions: [1, 2, 3, 4, 5, 6],
         viewports: ["mobile", "tablet", "desktop"],
         events: false,
       },
@@ -814,6 +904,7 @@ describe("VelltricClient", () => {
       kind: "scan",
       profile: "custom",
       viewports: ["mobile", "1440x900"],
+      section: ".card",
       state: "queued",
       stage: null,
       targetUrl: "https://a.example/app",
@@ -833,6 +924,7 @@ describe("VelltricClient", () => {
         url: "https://a.example/app?x=1",
         profile: "custom",
         viewports: ["1440x900", "mobile"],
+        section: ".card",
       }),
     ).toStrictEqual(job);
     expect(started.requests[0]).toMatchObject({
@@ -845,6 +937,7 @@ describe("VelltricClient", () => {
       url: "https://a.example/app?x=1",
       profile: "custom",
       viewports: ["1440x900", "mobile"],
+      section: ".card",
     });
 
     const got = await serve(200, JSON.stringify(job));

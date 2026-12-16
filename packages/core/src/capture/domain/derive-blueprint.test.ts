@@ -1,13 +1,18 @@
 import { describe, expect, it } from "vitest";
 
 import type { UrlParser, UrlParts } from "../../workspace/index.js";
-import { blueprintLimits, parseBlueprint } from "./blueprint.js";
+import {
+  blueprintLimits,
+  parseBlueprint,
+  stateProperties,
+} from "./blueprint.js";
 import type { AccessibleNode } from "./derive-accessibility.js";
 import {
   type BlueprintSource,
   deriveBlueprint,
   type StyledElement,
 } from "./derive-blueprint.js";
+import type { StatesCapture } from "./derive-states.js";
 import type { DomNode } from "./sanitize.js";
 
 /** Parses scheme://host[:port]/path[?query][#fragment], enough for these tests. */
@@ -85,6 +90,14 @@ function source(
     document,
     styles: [],
     css: [],
+    states: {
+      targets: 0,
+      focusable: 0,
+      truncated: false,
+      hover: { changed: [], revealed: [] },
+      focus: { changed: [], revealed: [] },
+    },
+    running: { animations: [], truncated: false },
     accessibility: [],
     limitations: [],
     snapshotId: ids.snapshot,
@@ -134,6 +147,18 @@ const blockLayout = {
   opacity: "1",
   visibility: "visible",
   colorScheme: "normal",
+  transitionProperty: "all",
+  transitionDuration: "0s",
+  transitionTimingFunction: "ease",
+  transitionDelay: "0s",
+  animationName: "none",
+  animationDuration: "0s",
+  animationTimingFunction: "ease",
+  animationDelay: "0s",
+  animationIterationCount: "1",
+  animationDirection: "normal",
+  animationFillMode: "none",
+  animationPlayState: "running",
   classes: "",
   ownText: false,
 };
@@ -1226,6 +1251,8 @@ describe("deriveBlueprint accessibility", () => {
       "accessibility_truncated",
       "components_truncated",
       "layout_truncated",
+      "motion_truncated",
+      "states_truncated",
       "styles_truncated",
       "tokens_truncated",
     ]);
@@ -1235,6 +1262,8 @@ describe("deriveBlueprint accessibility", () => {
       "accessibility_not_captured",
       "components_truncated",
       "layout_truncated",
+      "motion_truncated",
+      "states_truncated",
       "styles_truncated",
       "tokens_truncated",
     ]);
@@ -1332,6 +1361,208 @@ describe("deriveBlueprint components", () => {
   });
 });
 
+describe("deriveBlueprint states", () => {
+  const cards = [
+    styled("BODY"),
+    styled("MAIN", { parent: 0, display: "grid" }),
+    ...[0, 1, 2].flatMap((index) => {
+      const at = 2 + 2 * index;
+      return [
+        styled("ARTICLE", {
+          parent: 1,
+          box: { x: 400 * index, y: 0, width: 380, height: 200 },
+        }),
+        styled("A", {
+          parent: at,
+          box: { x: 400 * index, y: 8, width: 80, height: 20 },
+        }),
+      ];
+    }),
+  ];
+  const values = (shadow: string, color = "rgb(0, 0, 0)") =>
+    stateProperties.map((property) =>
+      property === "box-shadow" ? shadow : property === "color" ? color : "0px",
+    );
+  const states = (changed: StatesCapture["hover"]["changed"]) => ({
+    targets: 3,
+    focusable: 3,
+    truncated: false,
+    hover: { changed, revealed: [] },
+    focus: { changed: [], revealed: [] },
+  });
+
+  it("links a group to the component whose instance roots it holds, and gives its role", () => {
+    const blueprint = derive(page(), {
+      styles: cards,
+      accessibility: [3, 5, 7].map((styledAt): AccessibleNode => ({
+        role: "link",
+        name: "contents",
+        level: null,
+        element: "A",
+        styled: styledAt,
+      })),
+      states: states([
+        ...[2, 4, 6].map((styledAt) => ({
+          styled: styledAt,
+          before: values("none"),
+          after: values("rgb(0, 0, 0) 0px 2px 4px 0px"),
+        })),
+        ...[3, 5, 7].map((styledAt) => ({
+          styled: styledAt,
+          before: values("none"),
+          after: values("none", "rgb(255, 0, 0)"),
+        })),
+      ]),
+    });
+
+    expect(blueprint.components.items[0]?.id).toBe("component-1");
+    expect(
+      blueprint.states?.hover.groups.map((group) => ({
+        element: group.element,
+        role: group.role,
+        component: group.component,
+        elements: group.elements,
+      })),
+    ).toStrictEqual([
+      { element: "article", role: null, component: "component-1", elements: 3 },
+      { element: "a", role: "link", component: null, elements: 3 },
+    ]);
+    expect(blueprint.limitations).toStrictEqual([]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("records states_not_captured when the states were not captured", () => {
+    const blueprint = derive(page(), { styles: cards, states: undefined });
+
+    expect(blueprint.states).toBeNull();
+    expect(blueprint.limitations).toStrictEqual(["states_not_captured"]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("records states_truncated when targets were left out", () => {
+    const blueprint = derive(page(), {
+      styles: cards,
+      states: { ...states([]), truncated: true },
+    });
+
+    expect(blueprint.states?.targets).toBe(3);
+    expect(blueprint.limitations).toStrictEqual(["states_truncated"]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+});
+
+describe("deriveBlueprint motion", () => {
+  const cards = [
+    styled("BODY"),
+    styled("MAIN", { parent: 0, display: "grid" }),
+    ...[0, 1, 2].flatMap((index) => [
+      styled("ARTICLE", {
+        parent: 1,
+        box: { x: 400 * index, y: 0, width: 380, height: 200 },
+        animationName: "rise",
+        animationDuration: "0.4s",
+        animationTimingFunction: "ease-out",
+        transitionProperty: "box-shadow",
+        transitionDuration: "0.15s",
+      }),
+      styled("P", {
+        parent: 2 + 2 * index,
+        box: { x: 400 * index, y: 8, width: 80, height: 20 },
+      }),
+    ]),
+  ];
+  const css = [
+    {
+      text: "@keyframes rise{from{transform:translateY(8px)}to{transform:none}}",
+    },
+    { text: "@media (prefers-reduced-motion: reduce){*{animation:none}}" },
+  ];
+
+  it("derives the motion of the rendered elements, linked to their components", () => {
+    const blueprint = derive(page(), {
+      styles: cards,
+      css,
+      running: {
+        animations: [2, 4, 6].map((styledAt) => ({
+          type: "CSSAnimation" as const,
+          styled: styledAt,
+          duration: 400,
+          delay: 0,
+          iterations: 1,
+          easing: "linear",
+          direction: "normal",
+          fill: "none",
+          playState: "running",
+        })),
+        truncated: false,
+      },
+    });
+
+    expect(blueprint.components.items[0]?.id).toBe("component-1");
+    expect(blueprint.motion).toMatchObject({
+      transitions: {
+        elements: 3,
+        groups: [{ element: "article", component: "component-1", elements: 3 }],
+      },
+      animations: {
+        elements: 3,
+        groups: [
+          {
+            element: "article",
+            component: "component-1",
+            elements: 3,
+            animations: [{ name: "rise", duration: 400, declared: true }],
+          },
+        ],
+      },
+      keyframes: [{ name: "rise" }],
+      running: { cssAnimations: 3, cssTransitions: 0, webAnimations: 0 },
+      durations: [
+        { milliseconds: 150, elements: 3 },
+        { milliseconds: 400, elements: 3 },
+      ],
+      reducedMotion: { rules: 1 },
+    });
+    expect(blueprint.limitations).toStrictEqual([]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("records running_animations_not_captured when they were not read", () => {
+    const blueprint = derive(page(), {
+      styles: cards,
+      css,
+      running: undefined,
+    });
+
+    expect(blueprint.motion.running).toBeNull();
+    expect(blueprint.limitations).toStrictEqual([
+      "running_animations_not_captured",
+    ]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("records motion_truncated when what was running was cut", () => {
+    const blueprint = derive(page(), {
+      styles: cards,
+      running: { animations: [], truncated: true },
+    });
+
+    expect(blueprint.limitations).toStrictEqual(["motion_truncated"]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("knows no keyframes or reduced-motion rules when the sheets were too large", () => {
+    const blueprint = derive(page(), { styles: cards, css: undefined });
+
+    expect(blueprint.motion.keyframes).toBeNull();
+    expect(blueprint.motion.reducedMotion).toBeNull();
+    expect(
+      blueprint.motion.animations.groups[0]?.animations[0]?.declared,
+    ).toBeNull();
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+});
+
 describe("deriveBlueprint identity, coverage and provenance", () => {
   it("states what it covers, what it does not, and where it comes from", () => {
     const blueprint = derive(page(), {
@@ -1339,7 +1570,7 @@ describe("deriveBlueprint identity, coverage and provenance", () => {
     });
 
     expect(blueprint).toMatchObject({
-      schemaVersion: 5,
+      schemaVersion: 8,
       kind: "reference",
       id: ids.blueprint,
       projectId: ids.project,
@@ -1350,6 +1581,7 @@ describe("deriveBlueprint identity, coverage and provenance", () => {
         viewport: { width: 1280, height: 800 },
         capturedAt: "2026-11-30T10:00:00.000Z",
         state: "default",
+        section: null,
       },
       coverage: {
         pages: 1,
@@ -1375,6 +1607,233 @@ describe("deriveBlueprint identity, coverage and provenance", () => {
       },
     });
     expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+});
+
+describe("deriveBlueprint of a section", () => {
+  const card = element(
+    "SECTION",
+    [["class", "card"]],
+    [
+      element("H2", [], [text("Inside")]),
+      element("A", [["href", "/inside"]], [text("in")]),
+      element("IMG", [["src", "/in.png"]]),
+      element("FORM", [], [element("INPUT", [["type", "email"]])]),
+      element("BUTTON", [], [text("Go")]),
+      element("NAV"),
+    ],
+  );
+  const document: DomNode = {
+    kind: "document",
+    children: [
+      { kind: "doctype" },
+      element(
+        "HTML",
+        [["lang", "pt-BR"]],
+        [
+          element("HEAD", [], [element("TITLE", [], [text("The page")])]),
+          element(
+            "BODY",
+            [],
+            [
+              element("H1", [], [text("Outside")]),
+              element("A", [["href", "/outside"]], [text("out")]),
+              element("IMG", [["src", "/out.png"]]),
+              element("HEADER"),
+              element("BUTTON", [], [text("Out")]),
+              card,
+              element("H3", [], [text("After")]),
+              element("FOOTER"),
+            ],
+          ),
+        ],
+      ),
+    ],
+  };
+  const section = {
+    element: card,
+    selector: "main .card",
+    matches: 2,
+    box: { x: 0.4, y: 900, width: 1279.5, height: 400.2 },
+    ancestors: [],
+  };
+
+  it("counts the structure within the section only, and reads the title and language from the page", () => {
+    const blueprint = derive(document, { section });
+
+    expect(blueprint.target.title).toBe("The page");
+    expect(blueprint.target.language).toBe("pt-BR");
+    expect(blueprint.structure.headings).toStrictEqual([
+      { level: 2, text: "Inside" },
+    ]);
+    expect(blueprint.structure.links).toMatchObject({
+      total: 1,
+      sameOriginPaths: ["/inside"],
+    });
+    expect(blueprint.structure.images).toStrictEqual({
+      total: 1,
+      withoutAlt: 1,
+    });
+    expect(blueprint.structure.forms).toMatchObject({ total: 1, buttons: 1 });
+    expect(blueprint.structure.forms.fields.email).toBe(1);
+    expect(blueprint.structure.landmarks.elements).toMatchObject({
+      section: 1,
+      nav: 1,
+      header: 0,
+      footer: 0,
+    });
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("records the section with its box, and does not cover the rest of the page", () => {
+    const blueprint = derive(document, { section });
+
+    expect(blueprint.target.section).toStrictEqual({
+      selector: "main .card",
+      matches: 2,
+      box: { x: 0, y: 900, width: 1280, height: 400 },
+    });
+    expect(blueprint.coverage.notCovered).toContain("outside_section");
+    expect(derive(document).coverage.notCovered).not.toContain(
+      "outside_section",
+    );
+    expect(derive(document).structure.headings).toHaveLength(3);
+  });
+
+  it.each([0, -1, 1.5, Number.NaN])(
+    "records at least one match when the browser reports %s",
+    (matches) => {
+      const blueprint = derive(document, {
+        section: { ...section, matches },
+      });
+
+      expect(blueprint.target.section?.matches).toBe(1);
+      expect(parseBlueprint(blueprint)).toBe(blueprint);
+    },
+  );
+
+  it("observes nothing of the page when the section is not in its document", () => {
+    const blueprint = derive(document, {
+      section: { ...section, element: element("SECTION") },
+    });
+
+    expect(blueprint.target.title).toBe("The page");
+    expect(blueprint.structure.headings).toStrictEqual([]);
+    expect(blueprint.structure.links.total).toBe(0);
+  });
+
+  describe("contrast", () => {
+    // White text in a section with no background of its own.
+    const styles = [
+      styled("SECTION"),
+      styled("P", { parent: 0, color: "rgb(255, 255, 255)", ownText: true }),
+    ];
+    const contrastOf = (ancestors: readonly StyledElement[] | undefined) =>
+      derive(document, { section: { ...section, ancestors }, styles })
+        .accessibility?.contrast;
+    const html = styled("HTML");
+    const darkBody = styled("BODY", {
+      parent: 0,
+      backgroundColor: "rgb(17, 17, 17)",
+    });
+
+    it("reads the background behind the section from what it is within", () => {
+      expect(contrastOf([html, darkBody])).toMatchObject({
+        checked: 1,
+        unknown: 0,
+        below: { normal: 0, large: 0 },
+      });
+      // A section of the root element has only the canvas behind it.
+      expect(contrastOf([])).toMatchObject({
+        checked: 1,
+        below: { normal: 1 },
+      });
+    });
+
+    it("reads the section's own background before what it is within", () => {
+      expect(
+        derive(document, {
+          section: {
+            ...section,
+            ancestors: [
+              html,
+              styled("BODY", {
+                parent: 0,
+                backgroundColor: "rgb(255, 255, 255)",
+              }),
+            ],
+          },
+          styles: [
+            styled("SECTION", { backgroundColor: "rgb(17, 17, 17)" }),
+            styled("P", {
+              parent: 0,
+              color: "rgb(255, 255, 255)",
+              ownText: true,
+            }),
+          ],
+        }).accessibility?.contrast,
+      ).toMatchObject({ checked: 1, below: { normal: 0 } });
+    });
+
+    it("finds a section's dark text on a dark page", () => {
+      expect(
+        derive(document, {
+          section: { ...section, ancestors: [html, darkBody] },
+          styles: [
+            styled("SECTION"),
+            styled("P", { parent: 0, color: "rgb(40, 40, 40)", ownText: true }),
+          ],
+        }).accessibility?.contrast,
+      ).toMatchObject({ checked: 1, below: { normal: 1 } });
+    });
+
+    it.each([
+      ["not known", undefined],
+      ["faded", [html, styled("BODY", { parent: 0, opacity: "0.5" })]],
+      ["SVG content", [html, darkBody, styled("svg", { parent: 1 })]],
+      ["on a dark canvas", [styled("HTML", { colorScheme: "dark" })]],
+    ])(
+      "leaves the contrast unknown when what the section is within is %s",
+      (_description, ancestors) => {
+        expect(contrastOf(ancestors)).toMatchObject({ checked: 0, unknown: 1 });
+      },
+    );
+  });
+
+  it("finds no components in a section within SVG content", () => {
+    // Three bars, each a group of a rectangle and a label.
+    const styles = [
+      styled("g"),
+      ...[1, 4, 7].flatMap((at) => [
+        styled("g", { parent: 0 }),
+        styled("rect", { parent: at }),
+        styled("text", { parent: at }),
+      ]),
+    ];
+    const foundWithin = (ancestors: readonly StyledElement[]) =>
+      derive(document, { section: { ...section, ancestors }, styles })
+        .components.found;
+
+    expect(foundWithin([styled("HTML"), styled("svg", { parent: 0 })])).toBe(0);
+    expect(foundWithin([styled("HTML")])).toBe(1);
+  });
+
+  it("takes a section's samples from HTML names when its page has a body", () => {
+    const styles = [
+      styled("SECTION"),
+      styled("a", { parent: 0, color: "rgb(255, 0, 0)" }),
+    ];
+    const samplesOf = (ancestors: readonly StyledElement[]) =>
+      derive(document, {
+        section: { ...section, ancestors },
+        styles,
+      }).style.samples.map((sample) => sample.element);
+
+    expect(
+      samplesOf([styled("HTML"), styled("BODY", { parent: 0 })]),
+    ).toStrictEqual([]);
+    // Without a body anywhere, every name is taken as written.
+    expect(samplesOf([])).toStrictEqual(["a"]);
   });
 });
 

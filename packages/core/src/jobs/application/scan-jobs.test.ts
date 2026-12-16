@@ -6,10 +6,12 @@ import {
   CaptureNotInScopeError,
   type CaptureResult,
   CaptureTimeoutError,
+  InvalidSectionError,
   NavigationBlockedError,
   NavigationFailedError,
   type NavigationResult,
   type ScanSteps,
+  SectionNotFoundError,
   SessionId,
   SessionNotFoundError,
   SnapshotId,
@@ -140,6 +142,8 @@ class Sessions implements ScanSessions {
 
   /** The viewports of each scan, as jobs write them. */
   readonly viewports: string[][] = [];
+  /** The section of each scan, as it was asked. */
+  readonly sections: (string | undefined)[] = [];
 
   /**
    * As the session manager does: for each viewport, asks `steps`, then
@@ -151,8 +155,10 @@ class Sessions implements ScanSessions {
     url: string,
     viewports: readonly Viewport[],
     steps: ScanSteps,
+    section?: string,
   ): Promise<readonly ViewportScan[]> {
     this.viewports.push(viewports.map(viewportLabel));
+    this.sections.push(section);
     const scanned: ViewportScan[] = [];
     for (const viewport of viewports) {
       if (!steps.beforeViewport(viewport)) {
@@ -203,6 +209,7 @@ function captured(
       projectId: projectA,
       url: "https://app.example/app/home",
       viewport: { width: 1280, height: 800 },
+      section: null,
       capturedAt: "2026-11-30T12:00:00.000Z",
       complete: !limitations.some((item) => item.endsWith("_too_large")),
       limitations,
@@ -430,6 +437,41 @@ describe("ScanJobs viewports", () => {
     });
   });
 
+  it("ends partial when the section is not found at one viewport, and failed when at none", async () => {
+    const partial = several(["mobile", "desktop"]);
+    const some = await partial.submit();
+    await settle();
+    partial.sessions.navigations[0]?.resolve(loaded);
+    await settle();
+    partial.sessions.captures[0]?.reject(new SectionNotFoundError());
+    await settle();
+    partial.sessions.navigations[1]?.resolve(loaded);
+    await settle();
+    partial.sessions.captures[1]?.resolve(capturedAt(2));
+    await settle();
+    const none = several(["mobile", "desktop"]);
+    const missing = await none.submit();
+    for (const index of [0, 1]) {
+      await settle();
+      none.sessions.navigations[index]?.resolve(loaded);
+      await settle();
+      none.sessions.captures[index]?.reject(new SectionNotFoundError());
+    }
+    await settle();
+
+    expect(partial.jobs.get(some.id)).toMatchObject({
+      state: "partial",
+      error: null,
+      limitations: ["viewport_failed"],
+      result: { captures: [{ viewport: "desktop" }] },
+    });
+    expect(none.jobs.get(missing.id)).toMatchObject({
+      state: "failed",
+      error: "section_not_found",
+      result: null,
+    });
+  });
+
   it("fails with the first viewport's error when none is captured", async () => {
     const { submit, sessions, jobs } = several(["mobile", "desktop"]);
     const job = await submit();
@@ -638,6 +680,8 @@ describe("ScanJobs submission", () => {
     ["navigation", new Error("https://app.example/secret"), "job_failed"],
     ["capture", new CaptureNotInScopeError(), "capture_not_in_scope"],
     ["capture", new CaptureTimeoutError(), "capture_timeout"],
+    ["capture", new InvalidSectionError(), "invalid_section"],
+    ["capture", new SectionNotFoundError(), "section_not_found"],
   ] as const)(
     "fails with a code when the %s fails with %s",
     async (step, error, code) => {
@@ -706,6 +750,52 @@ describe("ScanJobs submission", () => {
       NavigationBlockedError,
     ]);
     expect(errors[4]).toHaveProperty("reason", "no_matching_grant");
+    expect(jobStore.saved).toStrictEqual([]);
+    expect(sessions.calls).toStrictEqual([]);
+  });
+
+  it("records the section asked for with its secrets redacted, and scans with it as asked", async () => {
+    const { jobs, jobStore, sessions } = setup();
+    const section = '.card[data-mail="ana@example.com"]';
+
+    const job = await jobs.submit({
+      projectId: projectA,
+      sessionId: session(1),
+      url: "https://app.example/app/home",
+      section,
+    });
+    await settle();
+    const whole = await jobs.submit({
+      projectId: projectA,
+      sessionId: session(2),
+      url: "https://app.example/app/home",
+    });
+    await settle();
+
+    expect(job.section).toBe('.card[data-mail="[redacted]"]');
+    expect(whole.section).toBeNull();
+    expect(jobStore.saved[0]?.section).toBe('.card[data-mail="[redacted]"]');
+    expect(sessions.sections).toStrictEqual([section, undefined]);
+  });
+
+  it.each([
+    ["empty", ""],
+    ["blank", " "],
+    ["over 300 characters", "a".repeat(301)],
+    ["with a control character", "main\u0000"],
+  ])("refuses a section %s, queuing nothing", async (_description, section) => {
+    const { jobs, jobStore, sessions } = setup();
+
+    expect(
+      await failure(() =>
+        jobs.submit({
+          projectId: projectA,
+          sessionId: session(1),
+          url: "https://app.example/app/home",
+          section,
+        }),
+      ),
+    ).toBeInstanceOf(InvalidSectionError);
     expect(jobStore.saved).toStrictEqual([]);
     expect(sessions.calls).toStrictEqual([]);
   });

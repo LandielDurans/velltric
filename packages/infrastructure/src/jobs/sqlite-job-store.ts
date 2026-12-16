@@ -5,6 +5,7 @@ import {
   CaptureValidationError,
   BlueprintId,
   isFinished,
+  isSectionSelector,
   type Job,
   type JobErrorCode,
   jobErrorCodes,
@@ -33,7 +34,7 @@ import {
 import { StoredJobIntegrityError } from "./stored-job-integrity-error.js";
 
 const columns =
-  "id, project_id, session_id, kind, profile, viewports, state, stage, target_url, created_at, started_at, finished_at, result, error, limitations";
+  "id, project_id, session_id, kind, profile, viewports, section, state, stage, target_url, created_at, started_at, finished_at, result, error, limitations";
 
 /**
  * `JobStore` on the Workspace database. It is created by
@@ -50,6 +51,7 @@ export class SqliteJobStore implements JobStore {
       string,
       string,
       string,
+      string | null,
       string,
       string | null,
       string,
@@ -79,7 +81,7 @@ export class SqliteJobStore implements JobStore {
 
   constructor(database: Database.Database) {
     this.#insert = database.prepare(
-      `INSERT INTO jobs (${columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO jobs (${columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     this.#update = database.prepare(
       "UPDATE jobs SET state = ?, stage = ?, started_at = ?, finished_at = ?, result = ?, error = ?, limitations = ? WHERE id = ?",
@@ -102,6 +104,7 @@ export class SqliteJobStore implements JobStore {
         job.kind,
         job.profile,
         JSON.stringify(job.viewports),
+        job.section,
         job.state,
         job.stage,
         job.targetUrl,
@@ -355,6 +358,7 @@ function jobFromRow(row: unknown): Job {
   const stage = optionalText(row, "stage");
   const kind = text(row, "kind");
   const plan = planFrom(text(row, "profile"), json(text(row, "viewports")));
+  const section = optionalText(row, "section");
   const targetUrl = text(row, "target_url");
   const createdAt = text(row, "created_at");
   const startedAt = optionalText(row, "started_at");
@@ -367,6 +371,7 @@ function jobFromRow(row: unknown): Job {
     !(jobStates as readonly string[]).includes(state) ||
     !(stage === null || (jobStages as readonly string[]).includes(stage)) ||
     kind !== "scan" ||
+    (section !== null && !isSectionSelector(section)) ||
     !isRecordedUrl(targetUrl) ||
     ![createdAt, startedAt, finishedAt].every(
       (time) => time === null || isTimestamp(time),
@@ -415,6 +420,7 @@ function jobFromRow(row: unknown): Job {
       kind: "scan",
       profile: plan.profile,
       viewports: plan.viewports,
+      section,
       state: state as JobState,
       stage: stage as JobStage | null,
       targetUrl,

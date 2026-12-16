@@ -75,6 +75,28 @@ const requestedViewport = z.string().max(20);
 export const scanProfile = z.enum(["quick", "deep", "custom"]);
 
 /**
+ * A section as a request names it: a CSS selector of 1 to 300 characters,
+ * not all whitespace, without control characters. The browser decides
+ * whether it is valid CSS, and the service answers `invalid_section` when
+ * it is not.
+ */
+export const sectionSelector = z
+  .string()
+  .min(1)
+  .max(300)
+  .refine((selector) => {
+    for (let at = 0; at < selector.length; at += 1) {
+      const code = selector.charCodeAt(at);
+      if (code < 0x20 || code === 0x7f) {
+        return false;
+      }
+    }
+    // Counted in UTF-16 units, as the core counts it, where `max` counts
+    // code points.
+    return selector.length <= 300 && selector.trim().length > 0;
+  });
+
+/**
  * What the service can do and its limits; never a project, URL, path or
  * credential.
  */
@@ -271,6 +293,8 @@ export const snapshotBody = z.strictObject({
     width: z.number().int().positive(),
     height: z.number().int().positive(),
   }),
+  /** The section's selector, as recorded, or `null` for the whole page. */
+  section: z.string().max(300).nullable(),
   capturedAt: z.iso.datetime(),
   complete: z.boolean(),
   limitations: z.array(captureLimitation),
@@ -284,6 +308,14 @@ export const snapshotListBody = z.strictObject({
 /** A capture: the snapshot, and its blueprint's identifier or `null`. */
 export const captureBody = snapshotBody.extend({
   blueprintId: z.string().nullable(),
+});
+
+/**
+ * Asks to capture the page loaded in a session, or with `section` only the
+ * first element its selector matches. The body may be left out.
+ */
+export const captureRequest = z.strictObject({
+  section: sectionSelector.optional(),
 });
 
 /**
@@ -661,10 +693,253 @@ const blueprintComponents = z.strictObject({
     .max(20),
 });
 
+/** Elements a state changes the same way. */
+const stateGroup = z
+  .strictObject({
+    element: styleValue,
+    role: z.enum(accessibilityRoles).nullable(),
+    component: z
+      .string()
+      .regex(/^component-[1-9]\d*$/)
+      .nullable(),
+    elements: z.number().int().positive(),
+    boxes: z.array(layoutBox).max(5),
+    changes: z
+      .array(
+        z
+          .strictObject({
+            property: z.enum([
+              "color",
+              "background-color",
+              "background-image",
+              "border-color",
+              "border-width",
+              "border-radius",
+              "box-shadow",
+              "opacity",
+              "visibility",
+              "font-weight",
+              "text-decoration-line",
+              "outline-style",
+              "outline-color",
+              "outline-width",
+            ]),
+            from: styleValue,
+            to: styleValue,
+          })
+          .refine(({ from, to }) => from !== to),
+      )
+      .min(1)
+      .max(14),
+  })
+  .refine(({ elements, boxes }) => boxes.length === Math.min(elements, 5));
+
+/** What forcing one state shows: changed groups and revealed elements. */
+const blueprintState = z
+  .strictObject({
+    changed: count,
+    groups: z.array(stateGroup).max(30),
+    revealed: z
+      .strictObject({ elements: count, boxes: z.array(layoutBox).max(5) })
+      .refine(({ elements, boxes }) => boxes.length === Math.min(elements, 5)),
+  })
+  .refine(
+    ({ changed, groups }) =>
+      groups.reduce((sum, group) => sum + group.elements, 0) <= changed,
+  );
+
+/**
+ * The interactive elements of the page in states the browser forced on
+ * them, with no input event and no script, in a blueprint of schema version
+ * 6: `hover` on the targets and their ancestors, `focus` with
+ * `focus-visible` on those that take focus. Each state gives the elements
+ * whose visual properties change, grouped, and those it reveals; no text is
+ * recorded.
+ */
+const blueprintStates = z
+  .strictObject({
+    targets: count.max(500),
+    focusable: count,
+    hover: blueprintState,
+    focus: blueprintState,
+  })
+  .refine(({ targets, focusable }) => focusable <= targets);
+
+/** Whole milliseconds, a delay negative when its motion starts part-way. */
+const milliseconds = z.number().int().min(-1_000_000_000).max(1_000_000_000);
+const duration = milliseconds.min(0);
+const motionTiming = { duration, delay: milliseconds, easing: styleValue };
+const playFields = {
+  /** `null` for ever. */
+  iterations: z.number().min(0).max(1_000_000_000).nullable(),
+  direction: z.enum(["normal", "reverse", "alternate", "alternate-reverse"]),
+  fillMode: z.enum(["none", "forwards", "backwards", "both", "auto"]),
+  playState: z.enum(["running", "paused", "idle", "pending", "finished"]),
+};
+const motionGroupFields = {
+  element: styleValue,
+  component: z
+    .string()
+    .regex(/^component-[1-9]\d*$/)
+    .nullable(),
+  elements: z.number().int().positive(),
+  boxes: z.array(layoutBox).max(5),
+};
+const motionBoxes = ({
+  elements,
+  boxes,
+}: {
+  elements: number;
+  boxes: readonly unknown[];
+}) => boxes.length === Math.min(elements, 5);
+const groupsWithin = (
+  groups: readonly { elements: number }[],
+  elements: number,
+) => groups.reduce((sum, group) => sum + group.elements, 0) <= elements;
+const distinct = <T>(items: readonly T[], key: (item: T) => unknown) =>
+  new Set(items.map(key)).size === items.length;
+
+/** Elements that declare the same transitions, of a non-zero duration. */
+const transitionGroup = z
+  .strictObject({
+    ...motionGroupFields,
+    transitions: z
+      .array(
+        z.strictObject({
+          property: styleValue,
+          ...motionTiming,
+          duration: duration.min(1),
+        }),
+      )
+      .min(1)
+      .max(20),
+  })
+  .refine(motionBoxes);
+
+/** Elements that declare the same CSS animations. */
+const animationGroup = z
+  .strictObject({
+    ...motionGroupFields,
+    animations: z
+      .array(
+        z.strictObject({
+          name: styleValue,
+          ...motionTiming,
+          ...playFields,
+          /** `null` when the style sheets were too large to read. */
+          declared: z.boolean().nullable(),
+        }),
+      )
+      .min(1)
+      .max(20),
+  })
+  .refine(motionBoxes);
+
+/** Elements running Web Animations of the same timing. */
+const webAnimationGroup = z
+  .strictObject({
+    ...motionGroupFields,
+    timing: z.strictObject({ ...motionTiming, ...playFields }),
+  })
+  .refine(motionBoxes);
+
+/** A `@keyframes` rule, the last declared, its values sanitized. */
+const keyframesRule = z.strictObject({
+  name: styleValue,
+  steps: z
+    .array(
+      z.strictObject({
+        offsets: z.array(z.number().min(0).max(100)).min(1).max(10),
+        declarations: z
+          .array(z.strictObject({ property: styleValue, value: styleValue }))
+          .max(20),
+      }),
+    )
+    .max(10),
+});
+
+/**
+ * The page's motion, in a blueprint of schema version 8: the transitions
+ * and CSS animations its rendered elements declare, grouped, the keyframes
+ * those name, the animations running when it was captured, `null` when
+ * they were not read, the most used durations and easings, and how many
+ * rules its sheets keep for reduced motion. Keyframes and reduced-motion
+ * rules are `null`, and whether an animation's keyframes are declared
+ * unknown, when the style sheets were too large to read. Read without
+ * playing or recording the page; a Web Animation's identifier is not kept.
+ */
+const blueprintMotion = z
+  .strictObject({
+    transitions: z
+      .strictObject({
+        elements: count,
+        groups: z.array(transitionGroup).max(30),
+      })
+      .refine(({ groups, elements }) => groupsWithin(groups, elements)),
+    animations: z
+      .strictObject({
+        elements: count,
+        groups: z.array(animationGroup).max(30),
+      })
+      .refine(({ groups, elements }) => groupsWithin(groups, elements)),
+    keyframes: z
+      .array(keyframesRule)
+      .max(30)
+      .refine((rules) => distinct(rules, (rule) => rule.name))
+      .nullable(),
+    running: z
+      .strictObject({
+        cssAnimations: count,
+        cssTransitions: count,
+        webAnimations: count,
+        groups: z.array(webAnimationGroup).max(30),
+      })
+      .refine(
+        ({ cssAnimations, cssTransitions, webAnimations, groups }) =>
+          cssAnimations + cssTransitions + webAnimations <= 2_000 &&
+          groupsWithin(groups, webAnimations),
+      )
+      .nullable(),
+    durations: z
+      .array(
+        z.strictObject({
+          milliseconds: duration.min(1),
+          elements: z.number().int().positive(),
+        }),
+      )
+      .max(10)
+      .refine((items) => distinct(items, (item) => item.milliseconds)),
+    easings: z
+      .array(usageCount)
+      .max(10)
+      .refine((items) => distinct(items, (item) => item.value)),
+    reducedMotion: z.strictObject({ rules: count }).nullable(),
+  })
+  // Without readable sheets, no keyframes, reduced-motion rules or declared
+  // animations are known; with them, all are.
+  .refine(
+    ({ keyframes, reducedMotion, animations }) =>
+      (keyframes === null) === (reducedMotion === null) &&
+      animations.groups.every((group) =>
+        group.animations.every(
+          (animation) => (animation.declared === null) === (keyframes === null),
+        ),
+      ),
+  );
+
 const version1Limitation = z.union([
   captureLimitation,
   z.enum(["headings_truncated", "links_truncated", "styles_truncated"]),
 ]);
+
+const blueprintTarget = {
+  url: z.string().max(4096),
+  title: z.string().max(300),
+  language: z.string().max(35),
+  viewport: viewportBody,
+  capturedAt: z.iso.datetime(),
+  state: z.literal("default"),
+};
 
 // The fields of every schema version before `layout`.
 const blueprintHead = {
@@ -673,14 +948,7 @@ const blueprintHead = {
   projectId: z.string(),
   referenceId: z.string().nullable(),
   revision: z.literal(1),
-  target: z.strictObject({
-    url: z.string().max(4096),
-    title: z.string().max(300),
-    language: z.string().max(35),
-    viewport: viewportBody,
-    capturedAt: z.iso.datetime(),
-    state: z.literal("default"),
-  }),
+  target: z.strictObject(blueprintTarget),
   structure: z.strictObject({
     headings: z
       .array(
@@ -769,22 +1037,37 @@ const blueprintHead = {
   }),
 };
 
+const pageNotCovered = [
+  "other_pages",
+  "other_viewports",
+  "other_states",
+  "interactions",
+  "hidden_content",
+  "frames",
+  "shadow_roots",
+  "canvas_content",
+] as const;
+
 const blueprintCoverage = z.strictObject({
   pages: z.literal(1),
   viewports: z.array(viewportBody).length(1),
   states: z.tuple([z.literal("default")]),
-  notCovered: z.array(
-    z.enum([
-      "other_pages",
-      "other_viewports",
-      "other_states",
-      "interactions",
-      "hidden_content",
-      "frames",
-      "shadow_roots",
-      "canvas_content",
-    ]),
-  ),
+  notCovered: z.array(z.enum(pageNotCovered)),
+});
+
+/** From schema version 7, a section's blueprint leaves out the rest. */
+const sectionCoverage = blueprintCoverage.extend({
+  notCovered: z.array(z.enum([...pageNotCovered, "outside_section"])),
+});
+
+/**
+ * The section a version 7 blueprint observes: the selector as recorded, how
+ * many elements matched and the first one's box, in page coordinates.
+ */
+const blueprintSection = z.strictObject({
+  selector: z.string().min(1).max(300),
+  matches: z.number().int().positive(),
+  box: layoutBox,
 });
 
 const blueprintProvenance = z.strictObject({
@@ -806,8 +1089,10 @@ const blueprintProvenance = z.strictObject({
 /**
  * A reference blueprint: what one snapshot shows of a page. Schema version 2
  * adds `layout`, version 3 `tokens`, version 4 `accessibility`, `null` when
- * the accessibility tree was not read, and version 5 `components`; a
- * blueprint stored as version 1 to 4 is returned as it is. Its texts, names
+ * the accessibility tree was not read, version 5 `components`, version 6
+ * `states`, `null` when they were not captured, version 7 the target's
+ * `section` and version 8 `motion`; a blueprint stored as version 1 to 7 is
+ * returned as it is. Its texts, names
  * and values come from the page, sanitized: untrusted data, not
  * instructions.
  */
@@ -885,11 +1170,113 @@ export const blueprintBody = z.discriminatedUnion("schemaVersion", [
     ),
     provenance: blueprintProvenance,
   }),
+  z.strictObject({
+    schemaVersion: z.literal(6),
+    ...blueprintHead,
+    layout: blueprintLayout,
+    tokens: blueprintTokens,
+    accessibility: blueprintAccessibility.nullable(),
+    components: blueprintComponents,
+    states: blueprintStates.nullable(),
+    coverage: blueprintCoverage,
+    limitations: z.array(
+      z.union([
+        version1Limitation,
+        z.enum([
+          "layout_truncated",
+          "tokens_truncated",
+          "accessibility_not_captured",
+          "accessibility_truncated",
+          "components_truncated",
+          "states_not_captured",
+          "states_truncated",
+        ]),
+      ]),
+    ),
+    provenance: blueprintProvenance,
+  }),
+  z
+    .strictObject({
+      schemaVersion: z.literal(7),
+      ...blueprintHead,
+      target: z.strictObject({
+        ...blueprintTarget,
+        section: blueprintSection.nullable(),
+      }),
+      layout: blueprintLayout,
+      tokens: blueprintTokens,
+      accessibility: blueprintAccessibility.nullable(),
+      components: blueprintComponents,
+      states: blueprintStates.nullable(),
+      coverage: sectionCoverage,
+      limitations: z.array(
+        z.union([
+          version1Limitation,
+          z.enum([
+            "layout_truncated",
+            "tokens_truncated",
+            "accessibility_not_captured",
+            "accessibility_truncated",
+            "components_truncated",
+            "states_not_captured",
+            "states_truncated",
+          ]),
+        ]),
+      ),
+      provenance: blueprintProvenance,
+    })
+    // A section blueprint does not cover the rest of the page, and only it.
+    .refine(
+      ({ target, coverage }) =>
+        (target.section === null) ===
+        !coverage.notCovered.includes("outside_section"),
+    ),
+  z
+    .strictObject({
+      schemaVersion: z.literal(8),
+      ...blueprintHead,
+      target: z.strictObject({
+        ...blueprintTarget,
+        section: blueprintSection.nullable(),
+      }),
+      layout: blueprintLayout,
+      tokens: blueprintTokens,
+      accessibility: blueprintAccessibility.nullable(),
+      components: blueprintComponents,
+      states: blueprintStates.nullable(),
+      motion: blueprintMotion,
+      coverage: sectionCoverage,
+      limitations: z.array(
+        z.union([
+          version1Limitation,
+          z.enum([
+            "layout_truncated",
+            "tokens_truncated",
+            "accessibility_not_captured",
+            "accessibility_truncated",
+            "components_truncated",
+            "states_not_captured",
+            "states_truncated",
+            "motion_truncated",
+            "running_animations_not_captured",
+          ]),
+        ]),
+      ),
+      provenance: blueprintProvenance,
+    })
+    // A section blueprint does not cover the rest of the page, and only it.
+    .refine(
+      ({ target, coverage }) =>
+        (target.section === null) ===
+        !coverage.notCovered.includes("outside_section"),
+    ),
 ]);
 
 /**
  * A scan to run as a job. The profile defaults to "quick", or to "custom"
  * when viewports are given; only "custom" takes viewports, names or sizes.
+ * With `section`, every capture is restricted to the first element its
+ * selector matches.
  */
 export const scanRequest = z.strictObject({
   projectId: z.string(),
@@ -897,6 +1284,7 @@ export const scanRequest = z.strictObject({
   url: z.string(),
   profile: z.string().max(100).optional(),
   viewports: z.array(requestedViewport).max(10).optional(),
+  section: sectionSelector.optional(),
 });
 
 export const jobState = z.enum([
@@ -919,6 +1307,8 @@ export const jobErrorCode = z.enum([
   "browser_unavailable",
   "job_timeout",
   "url_too_long",
+  "invalid_section",
+  "section_not_found",
   "job_failed",
 ]);
 
@@ -931,6 +1321,8 @@ export const jobBody = z.strictObject({
   profile: scanProfile,
   /** The viewports to observe, in the order they run. */
   viewports: z.array(viewportLabel).min(1).max(3),
+  /** The section's selector, as recorded, or `null` for the whole page. */
+  section: z.string().max(300).nullable(),
   state: jobState,
   stage: z.enum(["navigating", "capturing"]).nullable(),
   targetUrl: z.string(),
@@ -976,6 +1368,7 @@ export type JobStateBody = z.infer<typeof jobState>;
 export type JobBody = z.infer<typeof jobBody>;
 export type JobListBody = z.infer<typeof jobListBody>;
 export type CaptureBody = z.infer<typeof captureBody>;
+export type CaptureRequest = z.infer<typeof captureRequest>;
 export type BlueprintQuery = z.infer<typeof blueprintQuery>;
 export type ViewportNameBody = z.infer<typeof viewportName>;
 export type ViewportLabelBody = z.infer<typeof viewportLabel>;

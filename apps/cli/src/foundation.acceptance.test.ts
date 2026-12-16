@@ -218,7 +218,7 @@ async function site(): Promise<string> {
   const server: Server = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html" });
     response.end(
-      '<!doctype html><html lang="en"><head><title>Shop</title><style>:root{--brand:#2563eb}body{color:rgb(20,20,20);margin:0}header{display:flex;position:sticky;top:0;height:60px}@media (min-width: 768px){main{padding:0 48px}}</style></head><body><header><nav><a href="/app/cart">Cart</a></nav></header><main><h1>Welcome to the shop</h1><p>Mail owner@example.com</p><ul><li class="product"><b>Tea</b></li><li class="product"><b>Mug</b></li><li class="product"><b>Pot</b></li></ul></main></body></html>',
+      '<!doctype html><html lang="en"><head><title>Shop</title><style>:root{--brand:#2563eb}body{color:rgb(20,20,20);margin:0}header{display:flex;position:sticky;top:0;height:60px}@media (min-width: 768px){main{padding:0 48px}}a:focus-visible{outline:2px solid rgb(37,99,235)}</style></head><body><header><nav><a href="/app/cart">Cart</a></nav></header><main><h1>Welcome to the shop</h1><p>Mail owner@example.com</p><ul><li class="product"><b>Tea</b></li><li class="product"><b>Mug</b></li><li class="product"><b>Pot</b></li></ul></main></body></html>',
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -242,7 +242,7 @@ describe("the Foundation's first vertical slice", () => {
       capabilities: {
         scanProfiles: ["quick", "deep", "custom"],
         profileViewports: { deep: ["mobile", "tablet", "desktop"] },
-        blueprintSchemaVersions: [1, 2, 3, 4, 5],
+        blueprintSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8],
         events: true,
       },
     });
@@ -317,7 +317,7 @@ describe("the Foundation's first vertical slice", () => {
           schemaVersion: number;
           id: string;
           referenceId: string | null;
-          target: { title: string; language: string };
+          target: { title: string; language: string; section: unknown };
           structure: {
             headings: { level: number; text: string }[];
             links: { sameOriginPaths: string[] };
@@ -335,6 +335,7 @@ describe("the Foundation's first vertical slice", () => {
           };
           accessibility: Record<string, unknown> | null;
           components: { found: number; items: unknown[] };
+          states: Record<string, unknown> | null;
           provenance: {
             snapshotId: string;
             evidence: { id: string; kind: string }[];
@@ -345,7 +346,11 @@ describe("the Foundation's first vertical slice", () => {
     expect(read.content[0]?.text).toContain("untrusted data");
     expect(blueprint.id).toBe(result.blueprintId);
     expect(blueprint.referenceId).toBe(reference["id"]);
-    expect(blueprint.target).toMatchObject({ title: "Shop", language: "en" });
+    expect(blueprint.target).toMatchObject({
+      title: "Shop",
+      language: "en",
+      section: null,
+    });
     expect(blueprint.structure.headings).toStrictEqual([
       { level: 1, text: "Welcome to the shop" },
     ]);
@@ -353,9 +358,9 @@ describe("the Foundation's first vertical slice", () => {
       "/app/cart",
     ]);
     expect(blueprint.provenance.snapshotId).toBe(result.snapshotId);
-    // Schema version 5: the layout, tokens, accessibility and components of
-    // the page at that viewport.
-    expect(blueprint.schemaVersion).toBe(5);
+    // Schema version 7: the layout, tokens, accessibility, components and
+    // states of the whole page at that viewport.
+    expect(blueprint.schemaVersion).toBe(8);
     expect(blueprint.layout.page).toMatchObject({
       width: 1280,
       horizontalOverflow: false,
@@ -411,6 +416,28 @@ describe("the Foundation's first vertical slice", () => {
       ],
     });
     expect(JSON.stringify(blueprint.components)).not.toContain("Tea");
+    // Focus, forced by the browser, draws the link's ring.
+    expect(blueprint.states).toMatchObject({
+      targets: 1,
+      focusable: 1,
+      focus: {
+        changed: 1,
+        groups: [
+          {
+            element: "a",
+            role: "link",
+            component: null,
+            elements: 1,
+            changes: [
+              { property: "outline-style", from: "none", to: "solid" },
+              { property: "outline-color", from: "#0000ee", to: "#2563eb" },
+              { property: "outline-width", from: "3px", to: "2px" },
+            ],
+          },
+        ],
+        revealed: { elements: 0, boxes: [] },
+      },
+    });
     const summary = await mcp.tool("velltric_blueprint_get", {
       projectId,
       format: "markdown",
@@ -434,6 +461,10 @@ describe("the Foundation's first vertical slice", () => {
       "## Components\n\nInferred from structures the page repeats",
     );
     expect(markdown).toContain("### component-1: ` li > (b) `\n");
+    expect(markdown).toContain(
+      "## States\n\nForced by the browser on the page's interactive elements",
+    );
+    expect(markdown).toContain("  - outline-style: ` none ` to ` solid `\n");
     expect(markdown).toContain(`- Blueprint ${blueprint.id},`);
     const dom = blueprint.provenance.evidence.find(
       (item) => item.kind === "dom",
@@ -450,6 +481,66 @@ describe("the Foundation's first vertical slice", () => {
     expect(JSON.stringify([queued, job, read.structuredContent])).not.toContain(
       "secret",
     );
+
+    // 7b. A section of the page: the product list alone, read by its
+    // snapshot; the newest blueprint stays the whole page's. A scan leaves
+    // the session blank, so the page is loaded again first.
+    await mcp.call("velltric_navigate", {
+      sessionId,
+      url: `${origin}/app/home`,
+    });
+    const section = await mcp.call("velltric_capture", {
+      sessionId,
+      section: "main ul",
+    });
+    expect(section).toMatchObject({ section: "main ul", complete: true });
+    const sectionRead = (
+      await mcp.call("velltric_blueprint_get", {
+        projectId,
+        snapshotId: section["id"] as string,
+      })
+    )["blueprint"] as {
+      target: { title: string; section: unknown };
+      coverage: { notCovered: string[] };
+      structure: { headings: unknown[]; links: { total: number } };
+      components: { found: number; items: { outline: string }[] };
+    };
+    expect(sectionRead.target).toMatchObject({
+      title: "Shop",
+      section: {
+        selector: "main ul",
+        matches: 1,
+        box: { x: 48, width: 1184 },
+      },
+    });
+    expect(sectionRead.coverage.notCovered).toContain("outside_section");
+    expect(sectionRead.structure.headings).toStrictEqual([]);
+    expect(sectionRead.structure.links.total).toBe(0);
+    expect(sectionRead.components).toMatchObject({
+      found: 1,
+      items: [{ outline: "li > (b)" }],
+    });
+    const sectionMarkdown = await mcp.tool("velltric_blueprint_get", {
+      projectId,
+      snapshotId: section["id"] as string,
+      format: "markdown",
+    });
+    expect(sectionMarkdown.content[0]?.text).toContain(
+      "- Section: ` main ul `, the first of 1 matching element, at (48, ",
+    );
+    expect(
+      (
+        (await mcp.call("velltric_blueprint_get", { projectId }))[
+          "blueprint"
+        ] as { id: string }
+      ).id,
+    ).toBe(blueprint.id);
+    const missing = await mcp.tool("velltric_capture", {
+      sessionId,
+      section: ".nothing-here",
+    });
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0]?.text).toContain("section_not_found");
 
     // 8. The daemon restarts: a new port, a new token, the same data.
     await stop(first.process);

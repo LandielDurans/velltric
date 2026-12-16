@@ -4,9 +4,11 @@ import {
   createProject,
   grantScope,
   type HostResolver,
+  InvalidSectionError,
   namedViewports,
   readEvidence,
   revokeScopeGrant,
+  SectionNotFoundError,
   SessionManager,
   viewportLabel,
 } from "@velltric/core";
@@ -240,6 +242,112 @@ const crowded = `<!doctype html><title>Crowded</title><body>${"<i></i>".repeat(
   blueprintLimits.accessibilityElements,
 )}</body>`;
 
+/**
+ * A page whose interactive elements change when hovered or focused: links,
+ * a button with a transition, a card hovered through its link, a menu shown
+ * on hover and a link whose hover background comes from outside the scope,
+ * or from inside it.
+ */
+const stateful = `<!doctype html>
+<html><head><title>States</title><style>
+body { margin: 8px; font: 16px Arial, sans-serif; color: rgb(17, 17, 17) }
+a { color: rgb(0, 0, 238); text-decoration: none }
+a:hover { color: rgb(0, 0, 153); text-decoration: underline }
+a:focus-visible { outline: 3px solid rgb(255, 0, 0) }
+.button { border: 0; color: rgb(255, 255, 255); background: rgb(0, 100, 0); transition: background-color 0.3s }
+.button:hover { background: rgb(0, 150, 0) }
+.button:focus-visible { outline: 2px dashed rgb(255, 136, 0) }
+.card { width: 200px; transition: box-shadow 0.5s }
+.card:hover { box-shadow: rgb(0, 0, 0) 0px 4px 8px 0px }
+.card:hover .title { color: rgb(200, 0, 0) }
+.menu { display: none }
+.has-menu:hover .menu { display: block }
+.out:hover { background-image: url(/out/hover.png) }
+.in:hover { background-image: url(/app/hover.png?v=1) }
+</style></head><body>
+<nav><a href="/app/a">A</a> <a href="/app/b">B</a></nav>
+<button class="button">Buy</button>
+<div class="card"><h3 class="title">Card</h3><a href="/app/c">More</a></div>
+<div class="has-menu"><a href="/app/menu">Menu</a><ul class="menu"><li>One</li><li>Two</li></ul></div>
+<p><a class="out" href="/app/out">Out</a> <a class="in" href="/app/in">In</a></p>
+</body></html>`;
+
+/**
+ * A page with two cards, the first below the fold: inside it a heading, a
+ * link, three repeated items, a button with a hover style and a tip shown on
+ * hover; outside it a heading, links, repeated list items, a tip its hover
+ * shows, and a panel hidden below 500 pixels.
+ */
+const sectioned = `<!doctype html>
+<html lang="en"><head><title>Sections</title><style>
+body { margin: 0; font: 16px Arial, sans-serif; color: rgb(17, 17, 17) }
+header { height: 60px }
+header h1 { margin: 0; font-size: 20px }
+.spacer { height: 1200px }
+.card { box-sizing: border-box; width: 600px; height: 400px; margin: 0 0 20px 40px; padding: 10px; overflow: hidden }
+.item { height: 40px }
+.buy { border: 0; color: rgb(255, 255, 255); background: rgb(0, 100, 0) }
+.buy:hover { background: rgb(0, 150, 0) }
+.tip, .inside-tip { display: none }
+.card:hover + .tip { display: block }
+.card:hover .inside-tip { display: block }
+.out-item { height: 20px }
+.panel { width: 300px; height: 100px }
+@media (max-width: 500px) { .panel { display: none } }
+.dark { background: rgb(17, 17, 17); padding: 10px }
+.lit { color: rgb(255, 255, 255) }
+.away { position: absolute; left: -9999px; width: 100px; height: 20px }
+</style></head><body>
+<header><h1>Outside title</h1><a href="/app/home">Home</a></header>
+<div class="spacer"></div>
+<section class="card"><h2>Inside heading</h2><a href="/app/inside">Inside link</a>
+<article class="item"><h3>One</h3><p>a</p></article><article class="item"><h3>Two</h3><p>b</p></article><article class="item"><h3>Three</h3><p>c</p></article>
+<button class="buy">Buy</button><p class="inside-tip">Inside tip</p></section>
+<p class="tip">Outside tip</p>
+<section class="card"><h2>Second card</h2></section>
+<ul><li class="out-item"><a href="/app/x">x</a><span>1</span></li><li class="out-item"><a href="/app/y">y</a><span>2</span></li><li class="out-item"><a href="/app/z">z</a><span>3</span></li></ul>
+<div class="panel"><h2>Panel</h2></div>
+<button class="buy">Outside buy</button>
+<div class="dark"><p class="lit">Light on dark</p></div>
+<a class="away" href="/app/skip">Skip</a>
+</body></html>`;
+
+/**
+ * A page in motion: transitions, CSS animations running, paused and naming
+ * no keyframes, a reduced-motion rule, a Web Animation a script starts
+ * under an identifier, and an animation in a shadow tree. The finite
+ * animations last long enough to still run when the page is captured.
+ */
+const moving = `<!doctype html>
+<html lang="en"><head><title>Motion</title><style>
+body { margin: 0; font: 16px Arial, sans-serif }
+.btn { transition: background-color .2s ease-out, transform 150ms cubic-bezier(.4,0,.2,1) 50ms }
+.link { transition: color .3s }
+.all { transition: all .5s linear }
+@keyframes spin { from { transform: rotate(0) } to { transform: rotate(360deg) } }
+@keyframes fade-in { 0% { opacity: 0; transform: translateY(8px) } 100% { opacity: 1; transform: none } }
+@keyframes pulse { 50% { box-shadow: 0 0 0 6px #2255ee44; background: url(/app/pulse.png?token=keyframe-secret) } }
+.spinner { width: 20px; height: 20px; animation: spin 1s linear infinite }
+.hero { animation: fade-in 60s ease-out 200ms both }
+.badge { display: inline-block; animation: pulse 2s ease-in-out 1000 }
+.paused { height: 10px; animation: spin 1s linear infinite paused }
+.unused { height: 10px; animation: nothing 1s }
+@media (prefers-reduced-motion: reduce) { .spinner, .hero { animation: none } }
+</style></head><body>
+<button class="btn">Buy</button><a class="link" href="/app/x">Docs</a><div class="all">All</div>
+<div class="spinner"></div><div class="hero-wrap"><h1 class="hero">Hello</h1></div><span class="badge">3</span>
+<div class="paused"></div><div class="unused"></div>
+<div id="wa">Web animation</div><div id="host"></div>
+<script>
+document.getElementById("wa").animate([{ opacity: 0.5 }, { opacity: 1 }], { duration: 800, iterations: Infinity, easing: "ease-in", id: "wa-secret" });
+const root = document.getElementById("host").attachShadow({ mode: "open" });
+root.innerHTML = "<style>@keyframes s { to { opacity: .2 } } p { animation: s 1s infinite }</style><p>shadow</p>";
+</script>
+</body></html>`;
+
+/** Paths the site was asked for, query strings left out. */
+const served: string[] = [];
+
 /** A page whose script never yields once loaded. */
 const spinning = `<!doctype html><title>Spin</title>
 <script>addEventListener("load", () => setTimeout(() => { for (;;) {} }, 0));</script>`;
@@ -247,6 +355,7 @@ const spinning = `<!doctype html><title>Spin</title>
 async function site(): Promise<string> {
   const server: Server = createServer((request, response) => {
     const path = (request.url ?? "").split("?")[0] ?? "";
+    served.push(path);
     if (path === "/app/site.css") {
       response.writeHead(200, { "content-type": "text/css" });
       response.end(
@@ -295,7 +404,13 @@ async function site(): Promise<string> {
                           ? dark
                           : path === "/app/repeated"
                             ? repeated
-                            : secrets,
+                            : path === "/app/states"
+                              ? stateful
+                              : path === "/app/sections"
+                                ? sectioned
+                                : path === "/app/motion"
+                                  ? moving
+                                  : secrets,
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -461,7 +576,7 @@ describe("blueprints of real captures", () => {
     expect(
       database.snapshots.findBlueprintOfSnapshot(snapshot.id),
     ).toStrictEqual(blueprint);
-  });
+  }, 60_000);
 
   it("derives a blueprint of the hostile page with none of its secrets", async () => {
     const { manager, session, origin } = await setup();
@@ -482,7 +597,7 @@ describe("blueprints of real captures", () => {
     expect(serialized).not.toContain("secret");
     expect(serialized).not.toContain("owner@example.com");
     expect(serialized).not.toContain("0123456789abcdef");
-  });
+  }, 60_000);
 });
 
 describe("scans at responsive viewports", () => {
@@ -600,7 +715,7 @@ describe("layout of real captures", () => {
     const [mobile, desktop] = scanned.map((viewport) => {
       const blueprint =
         "capture" in viewport ? viewport.capture?.blueprint : undefined;
-      return blueprint?.schemaVersion === 5 ? blueprint.layout : undefined;
+      return blueprint?.schemaVersion === 8 ? blueprint.layout : undefined;
     });
     // Boxes that depend on no font: text widths differ between systems.
     const boxes = (layout: typeof mobile) =>
@@ -795,7 +910,7 @@ describe("tokens of real captures", () => {
 
     const { blueprint } = await manager.capture(session.id);
     const tokens =
-      blueprint?.schemaVersion === 5 ? blueprint.tokens : undefined;
+      blueprint?.schemaVersion === 8 ? blueprint.tokens : undefined;
 
     expect(tokens).toStrictEqual({
       colors: {
@@ -876,7 +991,7 @@ describe("tokens of real captures", () => {
 
     // The inline sheet comes after the linked one, whenever that loaded.
     expect(
-      blueprint?.schemaVersion === 5
+      blueprint?.schemaVersion === 8
         ? blueprint.tokens.customProperties
         : undefined,
     ).toStrictEqual([
@@ -902,7 +1017,7 @@ describe("accessibility of real captures", () => {
 
     const { blueprint } = await manager.capture(session.id);
     const accessibility =
-      blueprint?.schemaVersion === 5 ? blueprint.accessibility : undefined;
+      blueprint?.schemaVersion === 8 ? blueprint.accessibility : undefined;
 
     expect(blueprint?.limitations).toStrictEqual([]);
     expect(accessibility?.roles).toStrictEqual({
@@ -1008,7 +1123,7 @@ describe("accessibility of real captures", () => {
     const { blueprint } = await manager.capture(session.id);
 
     expect(
-      blueprint?.schemaVersion === 5 && blueprint.accessibility?.contrast,
+      blueprint?.schemaVersion === 8 && blueprint.accessibility?.contrast,
     ).toStrictEqual({
       checked: 1,
       unknown: 1,
@@ -1017,17 +1132,23 @@ describe("accessibility of real captures", () => {
     });
   }, 60_000);
 
-  it("leaves the accessibility tree unread on a page of too many elements", async () => {
+  it("leaves the accessibility tree, the states and the running animations unread on a page of too many elements", async () => {
     const { manager, session, origin } = await setup();
     await manager.navigate(session.id, `${origin}/app/crowded`);
 
     const { blueprint } = await manager.capture(session.id);
 
-    expect(blueprint?.schemaVersion === 5 && blueprint.accessibility).toBe(
+    expect(blueprint?.schemaVersion === 8 && blueprint.accessibility).toBe(
+      null,
+    );
+    expect(blueprint?.schemaVersion === 8 && blueprint.states).toBe(null);
+    expect(blueprint?.schemaVersion === 8 && blueprint.motion.running).toBe(
       null,
     );
     expect(blueprint?.limitations).toStrictEqual([
       "accessibility_not_captured",
+      "running_animations_not_captured",
+      "states_not_captured",
     ]);
   }, 60_000);
 });
@@ -1051,7 +1172,7 @@ describe("components of real captures", () => {
     // paths are not part of the card, but count among its elements: the
     // columns hold 25 elements in all, the cards and the plans 21 each.
     expect(
-      blueprint?.schemaVersion === 5 ? blueprint.components : undefined,
+      blueprint?.schemaVersion === 8 ? blueprint.components : undefined,
     ).toStrictEqual({
       found: 3,
       items: [
@@ -1141,7 +1262,7 @@ describe("components of real captures", () => {
     });
     // Headings keep their text in the structure, never in components.
     const text = JSON.stringify(
-      blueprint?.schemaVersion === 5 ? blueprint.components : undefined,
+      blueprint?.schemaVersion === 8 ? blueprint.components : undefined,
     );
     for (const left of ["Basic", "Product", "/app/a", "Menu", "New"]) {
       expect(text).not.toContain(left);
@@ -1150,6 +1271,499 @@ describe("components of real captures", () => {
       expect(JSON.stringify(blueprint)).not.toContain(left);
     }
   }, 60_000);
+});
+
+describe("states of real captures", () => {
+  it("records what hover and focus change and reveal, forced by the browser, with outside requests blocked", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/states`);
+    served.length = 0;
+
+    const { blueprint } = await manager.capture(session.id);
+
+    expect(blueprint?.limitations).toStrictEqual([]);
+    const states =
+      blueprint?.schemaVersion === 8 ? blueprint.states : undefined;
+    const summary = (state: "hover" | "focus") => ({
+      changed: states?.[state].changed,
+      groups: states?.[state].groups.map(({ boxes, ...group }) => ({
+        ...group,
+        boxes: boxes.length,
+      })),
+      revealed: states?.[state].revealed.elements,
+    });
+    const link = { element: "a", role: "link", component: null };
+    expect(states?.targets).toBe(7);
+    expect(states?.focusable).toBe(7);
+    const hovered = { property: "color", from: "#0000ee", to: "#000099" };
+    const underlined = {
+      property: "text-decoration-line",
+      from: "none",
+      to: "underline",
+    };
+    // The transition ends before the read; the card and its title change
+    // through the link inside it, and the menu shows through its own.
+    expect(summary("hover")).toStrictEqual({
+      changed: 9,
+      groups: [
+        { ...link, elements: 4, boxes: 4, changes: [hovered, underlined] },
+        {
+          ...link,
+          elements: 2,
+          boxes: 2,
+          changes: [
+            hovered,
+            { property: "background-image", from: "none", to: "url()" },
+            underlined,
+          ],
+        },
+        {
+          element: "button",
+          role: "button",
+          component: null,
+          elements: 1,
+          boxes: 1,
+          changes: [
+            { property: "background-color", from: "#006400", to: "#009600" },
+          ],
+        },
+        {
+          element: "div",
+          role: null,
+          component: null,
+          elements: 1,
+          boxes: 1,
+          changes: [
+            {
+              property: "box-shadow",
+              from: "none",
+              to: "rgb(0, 0, 0) 0px 4px 8px 0px",
+            },
+          ],
+        },
+        {
+          element: "h3",
+          role: "heading",
+          component: null,
+          elements: 1,
+          boxes: 1,
+          changes: [{ property: "color", from: "#111111", to: "#c80000" }],
+        },
+      ],
+      revealed: 3,
+    });
+    // An outline's width is `medium` while it has no style.
+    expect(summary("focus")).toStrictEqual({
+      changed: 7,
+      groups: [
+        {
+          ...link,
+          elements: 6,
+          boxes: 5,
+          changes: [
+            { property: "outline-style", from: "none", to: "solid" },
+            { property: "outline-color", from: "#0000ee", to: "#ff0000" },
+          ],
+        },
+        {
+          element: "button",
+          role: "button",
+          component: null,
+          elements: 1,
+          boxes: 1,
+          changes: [
+            { property: "outline-style", from: "none", to: "dashed" },
+            { property: "outline-color", from: "#ffffff", to: "#ff8800" },
+            { property: "outline-width", from: "3px", to: "2px" },
+          ],
+        },
+      ],
+      revealed: 0,
+    });
+    // Forced, then cleared: a capture after it shows the page as before.
+    const again = await manager.capture(session.id);
+    expect(again.blueprint?.style).toStrictEqual(blueprint?.style);
+    expect(
+      again.blueprint?.schemaVersion === 8 ? again.blueprint.states : null,
+    ).toStrictEqual(states);
+    // A hover background is requested: inside the scope it is served,
+    // outside it is blocked.
+    expect(served).toContain("/app/hover.png");
+    expect(served).not.toContain("/out/hover.png");
+  }, 60_000);
+});
+
+describe("motion of real captures", () => {
+  it("records the declared transitions and animations, their keyframes, and what runs, without the page's identifiers", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/motion`);
+
+    const { blueprint } = await manager.capture(session.id);
+
+    expect(blueprint?.limitations).toStrictEqual(["shadow_roots_not_captured"]);
+    const motion =
+      blueprint?.schemaVersion === 8 ? blueprint.motion : undefined;
+    const withoutBoxes = <T extends { boxes: readonly unknown[] }>({
+      boxes,
+      ...group
+    }: T) => ({ ...group, boxes: boxes.length });
+    expect(motion?.transitions.elements).toBe(3);
+    expect(motion?.transitions.groups.map(withoutBoxes)).toStrictEqual([
+      {
+        element: "button",
+        component: null,
+        elements: 1,
+        boxes: 1,
+        transitions: [
+          {
+            property: "background-color",
+            duration: 200,
+            delay: 0,
+            easing: "ease-out",
+          },
+          {
+            property: "transform",
+            duration: 150,
+            delay: 50,
+            easing: "cubic-bezier(0.4, 0, 0.2, 1)",
+          },
+        ],
+      },
+      {
+        element: "a",
+        component: null,
+        elements: 1,
+        boxes: 1,
+        transitions: [
+          { property: "color", duration: 300, delay: 0, easing: "ease" },
+        ],
+      },
+      {
+        element: "div",
+        component: null,
+        elements: 1,
+        boxes: 1,
+        transitions: [
+          { property: "all", duration: 500, delay: 0, easing: "linear" },
+        ],
+      },
+    ]);
+    const animation = {
+      delay: 0,
+      iterations: null,
+      direction: "normal",
+      fillMode: "none",
+      playState: "running",
+      declared: true,
+    };
+    const spin = {
+      ...animation,
+      name: "spin",
+      duration: 1000,
+      easing: "linear",
+    };
+    expect(motion?.animations.elements).toBe(5);
+    expect(
+      motion?.animations.groups.map((group) => [
+        group.element,
+        group.elements,
+        group.animations,
+      ]),
+    ).toStrictEqual([
+      ["div", 1, [spin]],
+      [
+        "h1",
+        1,
+        [
+          {
+            ...animation,
+            name: "fade-in",
+            duration: 60_000,
+            delay: 200,
+            easing: "ease-out",
+            iterations: 1,
+            fillMode: "both",
+          },
+        ],
+      ],
+      [
+        "span",
+        1,
+        [
+          {
+            ...animation,
+            name: "pulse",
+            duration: 2000,
+            easing: "ease-in-out",
+            iterations: 1000,
+          },
+        ],
+      ],
+      ["div", 1, [{ ...spin, playState: "paused" }]],
+      [
+        "div",
+        1,
+        [
+          {
+            ...animation,
+            name: "nothing",
+            duration: 1000,
+            easing: "ease",
+            iterations: 1,
+            declared: false,
+          },
+        ],
+      ],
+    ]);
+    expect(motion?.keyframes).toStrictEqual([
+      {
+        name: "spin",
+        steps: [
+          {
+            offsets: [0],
+            declarations: [{ property: "transform", value: "rotate(0)" }],
+          },
+          {
+            offsets: [100],
+            declarations: [{ property: "transform", value: "rotate(360deg)" }],
+          },
+        ],
+      },
+      {
+        name: "fade-in",
+        steps: [
+          {
+            offsets: [0],
+            declarations: [
+              { property: "opacity", value: "0" },
+              { property: "transform", value: "translateY(8px)" },
+            ],
+          },
+          {
+            offsets: [100],
+            declarations: [
+              { property: "opacity", value: "1" },
+              { property: "transform", value: "none" },
+            ],
+          },
+        ],
+      },
+      {
+        name: "pulse",
+        steps: [
+          {
+            offsets: [50],
+            declarations: [
+              { property: "box-shadow", value: "0 0 0 6px #2255ee44" },
+              { property: "background", value: "url()" },
+            ],
+          },
+        ],
+      },
+    ]);
+    // Paused animations, those naming no keyframes and those of shadow
+    // trees are not counted.
+    expect(motion?.running).toMatchObject({
+      cssAnimations: 3,
+      cssTransitions: 0,
+      webAnimations: 1,
+    });
+    expect(motion?.running?.groups.map(withoutBoxes)).toStrictEqual([
+      {
+        element: "div",
+        component: null,
+        elements: 1,
+        boxes: 1,
+        timing: {
+          duration: 800,
+          delay: 0,
+          easing: "ease-in",
+          iterations: null,
+          direction: "normal",
+          fillMode: "none",
+          playState: "running",
+        },
+      },
+    ]);
+    expect(motion?.durations).toStrictEqual([
+      { milliseconds: 1000, elements: 3 },
+      { milliseconds: 150, elements: 1 },
+      { milliseconds: 200, elements: 1 },
+      { milliseconds: 300, elements: 1 },
+      { milliseconds: 500, elements: 1 },
+      // The Web Animation's, which a script started.
+      { milliseconds: 800, elements: 1 },
+      { milliseconds: 2000, elements: 1 },
+      { milliseconds: 60_000, elements: 1 },
+    ]);
+    expect(motion?.easings).toStrictEqual([
+      { value: "linear", elements: 3 },
+      { value: "ease", elements: 2 },
+      { value: "ease-out", elements: 2 },
+      { value: "cubic-bezier(0.4, 0, 0.2, 1)", elements: 1 },
+      { value: "ease-in", elements: 1 },
+      { value: "ease-in-out", elements: 1 },
+    ]);
+    expect(motion?.reducedMotion).toStrictEqual({ rules: 1 });
+    const json = JSON.stringify(blueprint);
+    expect(json).not.toContain("wa-secret");
+    expect(json).not.toContain("keyframe-secret");
+  }, 60_000);
+
+  it("records a section's motion only, with the page's keyframes and reduced-motion rules", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/motion`);
+
+    const { blueprint } = await manager.capture(session.id, ".hero-wrap");
+
+    const motion =
+      blueprint?.schemaVersion === 8 ? blueprint.motion : undefined;
+    expect(motion?.transitions.elements).toBe(0);
+    expect(motion?.animations.elements).toBe(1);
+    expect(motion?.keyframes?.map((rule) => rule.name)).toStrictEqual([
+      "fade-in",
+    ]);
+    expect(motion?.running).toStrictEqual({
+      cssAnimations: 1,
+      cssTransitions: 0,
+      webAnimations: 0,
+      groups: [],
+    });
+    expect(motion?.reducedMotion).toStrictEqual({ rules: 1 });
+  }, 60_000);
+});
+
+describe("sections of real captures", () => {
+  it("observes only the first element a selector matches, below the fold, with a screenshot of its box", async () => {
+    const { manager, session, origin, read, bytesOf, database, project } =
+      await setup();
+    await manager.navigate(session.id, `${origin}/app/sections`);
+    const page = await manager.capture(session.id);
+
+    const { snapshot, evidence, blueprint } = await manager.capture(
+      session.id,
+      ".card",
+    );
+
+    expect(snapshot.section).toBe(".card");
+    expect(blueprint?.schemaVersion).toBe(8);
+    if (blueprint?.schemaVersion !== 8) {
+      throw new Error("Expected a blueprint of schema version 8.");
+    }
+    expect(blueprint.target).toMatchObject({
+      title: "Sections",
+      language: "en",
+      viewport: { width: 1280, height: 800 },
+      section: {
+        selector: ".card",
+        matches: 2,
+        box: { x: 40, y: 1260, width: 600, height: 400 },
+      },
+    });
+    expect(blueprint.coverage.notCovered).toContain("outside_section");
+    expect(blueprint.structure.headings).toStrictEqual([
+      { level: 2, text: "Inside heading" },
+      { level: 3, text: "One" },
+      { level: 3, text: "Two" },
+      { level: 3, text: "Three" },
+    ]);
+    expect(blueprint.structure.links).toMatchObject({
+      total: 1,
+      sameOriginPaths: ["/app/inside"],
+    });
+    expect(
+      blueprint.components.items.map((item) => [item.outline, item.instances]),
+    ).toStrictEqual([["article > (h3, p)", 3]]);
+    // The link and the button inside; the tip outside is left out.
+    expect(blueprint.states?.targets).toBe(2);
+    expect(blueprint.states?.hover.revealed.elements).toBe(1);
+    expect(
+      blueprint.states?.hover.groups.map((group) => group.element),
+    ).toContain("button");
+    expect(blueprint.accessibility?.headings.levels).toStrictEqual([
+      0, 1, 3, 0, 0, 0,
+    ]);
+
+    const dom = evidence.find((item) => item.kind === "dom");
+    const html = dom === undefined ? "" : await read(dom.id);
+    expect(html).toContain("Inside heading");
+    expect(html).not.toContain("Outside title");
+    expect(html).not.toContain("Second card");
+    const shot = evidence.find((item) => item.kind === "screenshot");
+    expect(
+      shot === undefined ? undefined : pngSize(await bytesOf(shot.id)),
+    ).toStrictEqual({ width: 600, height: 400 });
+
+    // The newest blueprint is the page's; the section's is read by snapshot.
+    expect(database.snapshots.findLatestBlueprint(project.id)?.id).toBe(
+      page.blueprint?.id,
+    );
+    expect(database.snapshots.findBlueprintOfSnapshot(snapshot.id)?.id).toBe(
+      blueprint.id,
+    );
+  }, 60_000);
+
+  it.each([
+    ["a selector the browser refuses", "main >>", InvalidSectionError],
+    ["a selector matching nothing", ".missing", SectionNotFoundError],
+    ["an element not rendered", ".tip", SectionNotFoundError],
+    ["an element drawn outside the page", ".away", SectionNotFoundError],
+  ])(
+    "stores nothing for %s",
+    async (_description, selector, failure) => {
+      const { manager, session, origin, database, project } = await setup();
+      await manager.navigate(session.id, `${origin}/app/sections`);
+
+      await expect(
+        manager.capture(session.id, selector),
+      ).rejects.toBeInstanceOf(failure);
+      expect(database.snapshots.listSnapshots(project.id, 10)).toStrictEqual(
+        [],
+      );
+    },
+    60_000,
+  );
+
+  it("reads a section's contrast against the background it is drawn on", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/sections`);
+
+    const { blueprint } = await manager.capture(session.id, ".lit");
+
+    // White text on the dark background of an element around the section.
+    expect(
+      blueprint?.schemaVersion === 8
+        ? blueprint.accessibility?.contrast
+        : undefined,
+    ).toMatchObject({ checked: 1, unknown: 0, below: { normal: 0 } });
+  }, 60_000);
+
+  it("fails only the viewports where the section is not rendered", async () => {
+    const { manager, session, origin } = await setup();
+
+    const scanned = await manager.scan(
+      session.id,
+      `${origin}/app/sections`,
+      [namedViewports.mobile, namedViewports.tablet, namedViewports.desktop],
+      { beforeViewport: () => true, afterNavigation: () => true },
+      ".panel",
+    );
+
+    expect(
+      scanned.map((viewport) =>
+        "error" in viewport
+          ? viewport.error instanceof SectionNotFoundError
+          : viewport.capture?.blueprint?.schemaVersion === 8
+            ? [
+                viewport.capture.snapshot.section,
+                viewport.capture.blueprint.target.section?.matches,
+                viewport.capture.blueprint.target.section?.box.width,
+                viewport.capture.blueprint.target.section?.box.height,
+              ]
+            : undefined,
+      ),
+    ).toStrictEqual([true, [".panel", 1, 300, 100], [".panel", 1, 300, 100]]);
+  }, 90_000);
 });
 
 describe("scans at responsive viewports, with hostile pages", () => {

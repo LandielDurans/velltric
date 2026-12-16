@@ -59,6 +59,13 @@ export interface AccessibilitySource {
   /** Rendered elements in document order, within `styledElements`. */
   readonly elements: readonly ContrastElement[];
   /**
+   * For a section, the rendered elements it is within, outermost first, each
+   * parent a position in this list or -1, or `undefined` when they are not
+   * known: what the backdrop, opacity and SVG content of `elements` without
+   * a parent among them are read from. Absent for the whole page.
+   */
+  readonly context?: readonly ContrastElement[] | undefined;
+  /**
    * The content of the page's first `color-scheme` meta element, as read;
    * `undefined` when it has none.
    */
@@ -380,14 +387,35 @@ export function deriveAccessibility(source: AccessibilitySource): {
     }
   }
 
-  // Contrast of each element's own text with the background behind it.
-  const root = elements.find((element) => element.parent < 0);
+  // Contrast of each element's own text with the background behind it. A
+  // section's elements are read within those it is within, which are not
+  // counted; when those are not known, neither is any of its contrast.
+  const context = "context" in source ? source.context : [];
+  const around = context ?? [];
+  const within =
+    around.length === 0
+      ? elements
+      : [
+          ...around,
+          ...elements.map((element) => ({
+            ...element,
+            parent:
+              element.parent >= 0
+                ? element.parent + around.length
+                : around.length - 1,
+          })),
+        ];
+  const root = within.find((element) => element.parent < 0);
   const behind = backdrops(
-    elements,
+    within,
     darkCanvas(root?.colorScheme, source.pageScheme) ? undefined : white,
-  );
-  const fadedElements = faded(elements);
-  const svgElements = inSvg(elements);
+  ).slice(around.length);
+  // Unknown ancestors may fade the section: its contrast is unknown.
+  const fadedElements =
+    context === undefined
+      ? elements.map(() => true)
+      : faded(within).slice(around.length);
+  const svgElements = inSvg(within).slice(around.length);
   let checked = 0;
   let unknown = 0;
   const below = { normal: 0, large: 0 };

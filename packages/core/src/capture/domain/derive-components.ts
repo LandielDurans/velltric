@@ -43,6 +43,11 @@ export interface ComponentSource {
   readonly nodes: readonly AccessibleNode[] | undefined;
   /** A computed value or name from the page, sanitized and bounded. */
   readonly clean: (raw: string) => string;
+  /**
+   * Whether the elements without a parent among them are SVG content, as a
+   * section within an `svg` element is.
+   */
+  readonly withinSvg?: boolean;
 }
 
 /** The shape of an element: its name and its children's shapes. */
@@ -179,6 +184,8 @@ class Coverage {
  */
 export function deriveComponents(source: ComponentSource): {
   components: BlueprintComponents;
+  /** The listed components' instance roots, by element index, to their ids. */
+  roots: ReadonlyMap<number, string>;
   /** Whether components beyond `blueprintLimits.components` were left out. */
   truncated: boolean;
 } {
@@ -198,8 +205,9 @@ export function deriveComponents(source: ComponentSource): {
       children[parent]?.push(index);
     }
     inSvg.push(
-      parent >= 0 &&
-        (inSvg[parent] === true || elements[parent]?.name === "svg"),
+      parent >= 0
+        ? inSvg[parent] === true || elements[parent]?.name === "svg"
+        : source.withinSvg === true,
     );
   });
 
@@ -310,10 +318,15 @@ export function deriveComponents(source: ComponentSource): {
     }
   }
 
+  const rootIds = new Map<number, string>();
   const items = ranked
     .slice(0, blueprintLimits.components)
     .map(({ shape }, rank): BlueprintComponent => {
+      const id = `component-${String(rank + 1)}`;
       const instances = shape.instances.toReversed();
+      for (const index of instances) {
+        rootIds.set(index, id);
+      }
       const roots = instances.flatMap((index) => {
         const element = elements[index];
         return element === undefined ? [] : [element];
@@ -387,7 +400,7 @@ export function deriveComponents(source: ComponentSource): {
       };
 
       return {
-        id: `component-${String(rank + 1)}`,
+        id,
         element: elementName(shape.name),
         role: role === null || role === "" ? null : (role as AccessibilityRole),
         outline,
@@ -406,6 +419,7 @@ export function deriveComponents(source: ComponentSource): {
 
   return {
     components: { found: kept.length, items },
+    roots: rootIds,
     truncated: kept.length > blueprintLimits.components,
   };
 }

@@ -245,7 +245,7 @@ describe("velltric command against a real daemon", () => {
     const statusJson = await run("--json", "status");
     expect(JSON.parse(statusJson.stdout)).toMatchObject({
       status: "ok",
-      schemaVersion: 7,
+      schemaVersion: 8,
       capabilities: {
         scanProfiles: ["quick", "deep", "custom"],
         profileViewports: { quick: ["desktop"] },

@@ -67,6 +67,7 @@ function queued(number: number, project = projectA, second = number): Job {
     kind: "scan",
     profile: "deep",
     viewports: ["mobile", "tablet", "desktop"],
+    section: null,
     state: "queued",
     stage: null,
     targetUrl: "https://app.example/app",
@@ -124,6 +125,20 @@ describe("SqliteJobStore", () => {
 
     expect(store.find(job.id)).toStrictEqual(ended);
     expect(store.find(JobId.from(id(99)))).toBeUndefined();
+  });
+
+  it("keeps the section of a job through its changes", () => {
+    const store = setup().jobs;
+    const job = { ...queued(1), section: "#pricing > .card" };
+
+    store.add(job);
+    store.save({ ...partial(1), section: "#pricing > .card" });
+
+    expect(store.find(job.id)?.section).toBe("#pricing > .card");
+    expect(store.find(job.id)).toStrictEqual({
+      ...partial(1),
+      section: "#pricing > .card",
+    });
   });
 
   it("lists a project's jobs newest first, up to the limit, and no other project's", () => {
@@ -331,6 +346,15 @@ describe("SqliteJobStore with raw writes", () => {
     [
       "a plan with a repeated viewport",
       `UPDATE jobs SET profile = 'custom', viewports = '["mobile","mobile","desktop"]'`,
+    ],
+    ["a blank section", "UPDATE jobs SET section = ' '"],
+    [
+      "a section over 300 characters",
+      "UPDATE jobs SET section = printf('%.*c', 301, 'a')",
+    ],
+    [
+      "a section with a control character",
+      "UPDATE jobs SET section = 'main' || char(10)",
     ],
     [
       "a plan with more than three viewports",
