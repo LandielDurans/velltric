@@ -312,6 +312,39 @@ header h1 { margin: 0; font-size: 20px }
 <a class="away" href="/app/skip">Skip</a>
 </body></html>`;
 
+/**
+ * A page in motion: transitions, CSS animations running, paused and naming
+ * no keyframes, a reduced-motion rule, a Web Animation a script starts
+ * under an identifier, and an animation in a shadow tree. The finite
+ * animations last long enough to still run when the page is captured.
+ */
+const moving = `<!doctype html>
+<html lang="en"><head><title>Motion</title><style>
+body { margin: 0; font: 16px Arial, sans-serif }
+.btn { transition: background-color .2s ease-out, transform 150ms cubic-bezier(.4,0,.2,1) 50ms }
+.link { transition: color .3s }
+.all { transition: all .5s linear }
+@keyframes spin { from { transform: rotate(0) } to { transform: rotate(360deg) } }
+@keyframes fade-in { 0% { opacity: 0; transform: translateY(8px) } 100% { opacity: 1; transform: none } }
+@keyframes pulse { 50% { box-shadow: 0 0 0 6px #2255ee44; background: url(/app/pulse.png?token=keyframe-secret) } }
+.spinner { width: 20px; height: 20px; animation: spin 1s linear infinite }
+.hero { animation: fade-in 60s ease-out 200ms both }
+.badge { display: inline-block; animation: pulse 2s ease-in-out 1000 }
+.paused { height: 10px; animation: spin 1s linear infinite paused }
+.unused { height: 10px; animation: nothing 1s }
+@media (prefers-reduced-motion: reduce) { .spinner, .hero { animation: none } }
+</style></head><body>
+<button class="btn">Buy</button><a class="link" href="/app/x">Docs</a><div class="all">All</div>
+<div class="spinner"></div><div class="hero-wrap"><h1 class="hero">Hello</h1></div><span class="badge">3</span>
+<div class="paused"></div><div class="unused"></div>
+<div id="wa">Web animation</div><div id="host"></div>
+<script>
+document.getElementById("wa").animate([{ opacity: 0.5 }, { opacity: 1 }], { duration: 800, iterations: Infinity, easing: "ease-in", id: "wa-secret" });
+const root = document.getElementById("host").attachShadow({ mode: "open" });
+root.innerHTML = "<style>@keyframes s { to { opacity: .2 } } p { animation: s 1s infinite }</style><p>shadow</p>";
+</script>
+</body></html>`;
+
 /** Paths the site was asked for, query strings left out. */
 const served: string[] = [];
 
@@ -375,7 +408,9 @@ async function site(): Promise<string> {
                               ? stateful
                               : path === "/app/sections"
                                 ? sectioned
-                                : secrets,
+                                : path === "/app/motion"
+                                  ? moving
+                                  : secrets,
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -680,7 +715,7 @@ describe("layout of real captures", () => {
     const [mobile, desktop] = scanned.map((viewport) => {
       const blueprint =
         "capture" in viewport ? viewport.capture?.blueprint : undefined;
-      return blueprint?.schemaVersion === 7 ? blueprint.layout : undefined;
+      return blueprint?.schemaVersion === 8 ? blueprint.layout : undefined;
     });
     // Boxes that depend on no font: text widths differ between systems.
     const boxes = (layout: typeof mobile) =>
@@ -875,7 +910,7 @@ describe("tokens of real captures", () => {
 
     const { blueprint } = await manager.capture(session.id);
     const tokens =
-      blueprint?.schemaVersion === 7 ? blueprint.tokens : undefined;
+      blueprint?.schemaVersion === 8 ? blueprint.tokens : undefined;
 
     expect(tokens).toStrictEqual({
       colors: {
@@ -956,7 +991,7 @@ describe("tokens of real captures", () => {
 
     // The inline sheet comes after the linked one, whenever that loaded.
     expect(
-      blueprint?.schemaVersion === 7
+      blueprint?.schemaVersion === 8
         ? blueprint.tokens.customProperties
         : undefined,
     ).toStrictEqual([
@@ -982,7 +1017,7 @@ describe("accessibility of real captures", () => {
 
     const { blueprint } = await manager.capture(session.id);
     const accessibility =
-      blueprint?.schemaVersion === 7 ? blueprint.accessibility : undefined;
+      blueprint?.schemaVersion === 8 ? blueprint.accessibility : undefined;
 
     expect(blueprint?.limitations).toStrictEqual([]);
     expect(accessibility?.roles).toStrictEqual({
@@ -1088,7 +1123,7 @@ describe("accessibility of real captures", () => {
     const { blueprint } = await manager.capture(session.id);
 
     expect(
-      blueprint?.schemaVersion === 7 && blueprint.accessibility?.contrast,
+      blueprint?.schemaVersion === 8 && blueprint.accessibility?.contrast,
     ).toStrictEqual({
       checked: 1,
       unknown: 1,
@@ -1097,18 +1132,22 @@ describe("accessibility of real captures", () => {
     });
   }, 60_000);
 
-  it("leaves the accessibility tree and the states unread on a page of too many elements", async () => {
+  it("leaves the accessibility tree, the states and the running animations unread on a page of too many elements", async () => {
     const { manager, session, origin } = await setup();
     await manager.navigate(session.id, `${origin}/app/crowded`);
 
     const { blueprint } = await manager.capture(session.id);
 
-    expect(blueprint?.schemaVersion === 7 && blueprint.accessibility).toBe(
+    expect(blueprint?.schemaVersion === 8 && blueprint.accessibility).toBe(
       null,
     );
-    expect(blueprint?.schemaVersion === 7 && blueprint.states).toBe(null);
+    expect(blueprint?.schemaVersion === 8 && blueprint.states).toBe(null);
+    expect(blueprint?.schemaVersion === 8 && blueprint.motion.running).toBe(
+      null,
+    );
     expect(blueprint?.limitations).toStrictEqual([
       "accessibility_not_captured",
+      "running_animations_not_captured",
       "states_not_captured",
     ]);
   }, 60_000);
@@ -1133,7 +1172,7 @@ describe("components of real captures", () => {
     // paths are not part of the card, but count among its elements: the
     // columns hold 25 elements in all, the cards and the plans 21 each.
     expect(
-      blueprint?.schemaVersion === 7 ? blueprint.components : undefined,
+      blueprint?.schemaVersion === 8 ? blueprint.components : undefined,
     ).toStrictEqual({
       found: 3,
       items: [
@@ -1223,7 +1262,7 @@ describe("components of real captures", () => {
     });
     // Headings keep their text in the structure, never in components.
     const text = JSON.stringify(
-      blueprint?.schemaVersion === 7 ? blueprint.components : undefined,
+      blueprint?.schemaVersion === 8 ? blueprint.components : undefined,
     );
     for (const left of ["Basic", "Product", "/app/a", "Menu", "New"]) {
       expect(text).not.toContain(left);
@@ -1244,7 +1283,7 @@ describe("states of real captures", () => {
 
     expect(blueprint?.limitations).toStrictEqual([]);
     const states =
-      blueprint?.schemaVersion === 7 ? blueprint.states : undefined;
+      blueprint?.schemaVersion === 8 ? blueprint.states : undefined;
     const summary = (state: "hover" | "focus") => ({
       changed: states?.[state].changed,
       groups: states?.[state].groups.map(({ boxes, ...group }) => ({
@@ -1345,12 +1384,252 @@ describe("states of real captures", () => {
     const again = await manager.capture(session.id);
     expect(again.blueprint?.style).toStrictEqual(blueprint?.style);
     expect(
-      again.blueprint?.schemaVersion === 7 ? again.blueprint.states : null,
+      again.blueprint?.schemaVersion === 8 ? again.blueprint.states : null,
     ).toStrictEqual(states);
     // A hover background is requested: inside the scope it is served,
     // outside it is blocked.
     expect(served).toContain("/app/hover.png");
     expect(served).not.toContain("/out/hover.png");
+  }, 60_000);
+});
+
+describe("motion of real captures", () => {
+  it("records the declared transitions and animations, their keyframes, and what runs, without the page's identifiers", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/motion`);
+
+    const { blueprint } = await manager.capture(session.id);
+
+    expect(blueprint?.limitations).toStrictEqual(["shadow_roots_not_captured"]);
+    const motion =
+      blueprint?.schemaVersion === 8 ? blueprint.motion : undefined;
+    const withoutBoxes = <T extends { boxes: readonly unknown[] }>({
+      boxes,
+      ...group
+    }: T) => ({ ...group, boxes: boxes.length });
+    expect(motion?.transitions.elements).toBe(3);
+    expect(motion?.transitions.groups.map(withoutBoxes)).toStrictEqual([
+      {
+        element: "button",
+        component: null,
+        elements: 1,
+        boxes: 1,
+        transitions: [
+          {
+            property: "background-color",
+            duration: 200,
+            delay: 0,
+            easing: "ease-out",
+          },
+          {
+            property: "transform",
+            duration: 150,
+            delay: 50,
+            easing: "cubic-bezier(0.4, 0, 0.2, 1)",
+          },
+        ],
+      },
+      {
+        element: "a",
+        component: null,
+        elements: 1,
+        boxes: 1,
+        transitions: [
+          { property: "color", duration: 300, delay: 0, easing: "ease" },
+        ],
+      },
+      {
+        element: "div",
+        component: null,
+        elements: 1,
+        boxes: 1,
+        transitions: [
+          { property: "all", duration: 500, delay: 0, easing: "linear" },
+        ],
+      },
+    ]);
+    const animation = {
+      delay: 0,
+      iterations: null,
+      direction: "normal",
+      fillMode: "none",
+      playState: "running",
+      declared: true,
+    };
+    const spin = {
+      ...animation,
+      name: "spin",
+      duration: 1000,
+      easing: "linear",
+    };
+    expect(motion?.animations.elements).toBe(5);
+    expect(
+      motion?.animations.groups.map((group) => [
+        group.element,
+        group.elements,
+        group.animations,
+      ]),
+    ).toStrictEqual([
+      ["div", 1, [spin]],
+      [
+        "h1",
+        1,
+        [
+          {
+            ...animation,
+            name: "fade-in",
+            duration: 60_000,
+            delay: 200,
+            easing: "ease-out",
+            iterations: 1,
+            fillMode: "both",
+          },
+        ],
+      ],
+      [
+        "span",
+        1,
+        [
+          {
+            ...animation,
+            name: "pulse",
+            duration: 2000,
+            easing: "ease-in-out",
+            iterations: 1000,
+          },
+        ],
+      ],
+      ["div", 1, [{ ...spin, playState: "paused" }]],
+      [
+        "div",
+        1,
+        [
+          {
+            ...animation,
+            name: "nothing",
+            duration: 1000,
+            easing: "ease",
+            iterations: 1,
+            declared: false,
+          },
+        ],
+      ],
+    ]);
+    expect(motion?.keyframes).toStrictEqual([
+      {
+        name: "spin",
+        steps: [
+          {
+            offsets: [0],
+            declarations: [{ property: "transform", value: "rotate(0)" }],
+          },
+          {
+            offsets: [100],
+            declarations: [{ property: "transform", value: "rotate(360deg)" }],
+          },
+        ],
+      },
+      {
+        name: "fade-in",
+        steps: [
+          {
+            offsets: [0],
+            declarations: [
+              { property: "opacity", value: "0" },
+              { property: "transform", value: "translateY(8px)" },
+            ],
+          },
+          {
+            offsets: [100],
+            declarations: [
+              { property: "opacity", value: "1" },
+              { property: "transform", value: "none" },
+            ],
+          },
+        ],
+      },
+      {
+        name: "pulse",
+        steps: [
+          {
+            offsets: [50],
+            declarations: [
+              { property: "box-shadow", value: "0 0 0 6px #2255ee44" },
+              { property: "background", value: "url()" },
+            ],
+          },
+        ],
+      },
+    ]);
+    // Paused animations, those naming no keyframes and those of shadow
+    // trees are not counted.
+    expect(motion?.running).toMatchObject({
+      cssAnimations: 3,
+      cssTransitions: 0,
+      webAnimations: 1,
+    });
+    expect(motion?.running?.groups.map(withoutBoxes)).toStrictEqual([
+      {
+        element: "div",
+        component: null,
+        elements: 1,
+        boxes: 1,
+        timing: {
+          duration: 800,
+          delay: 0,
+          easing: "ease-in",
+          iterations: null,
+          direction: "normal",
+          fillMode: "none",
+          playState: "running",
+        },
+      },
+    ]);
+    expect(motion?.durations).toStrictEqual([
+      { milliseconds: 1000, elements: 3 },
+      { milliseconds: 150, elements: 1 },
+      { milliseconds: 200, elements: 1 },
+      { milliseconds: 300, elements: 1 },
+      { milliseconds: 500, elements: 1 },
+      // The Web Animation's, which a script started.
+      { milliseconds: 800, elements: 1 },
+      { milliseconds: 2000, elements: 1 },
+      { milliseconds: 60_000, elements: 1 },
+    ]);
+    expect(motion?.easings).toStrictEqual([
+      { value: "linear", elements: 3 },
+      { value: "ease", elements: 2 },
+      { value: "ease-out", elements: 2 },
+      { value: "cubic-bezier(0.4, 0, 0.2, 1)", elements: 1 },
+      { value: "ease-in", elements: 1 },
+      { value: "ease-in-out", elements: 1 },
+    ]);
+    expect(motion?.reducedMotion).toStrictEqual({ rules: 1 });
+    const json = JSON.stringify(blueprint);
+    expect(json).not.toContain("wa-secret");
+    expect(json).not.toContain("keyframe-secret");
+  }, 60_000);
+
+  it("records a section's motion only, with the page's keyframes and reduced-motion rules", async () => {
+    const { manager, session, origin } = await setup();
+    await manager.navigate(session.id, `${origin}/app/motion`);
+
+    const { blueprint } = await manager.capture(session.id, ".hero-wrap");
+
+    const motion =
+      blueprint?.schemaVersion === 8 ? blueprint.motion : undefined;
+    expect(motion?.transitions.elements).toBe(0);
+    expect(motion?.animations.elements).toBe(1);
+    expect(motion?.keyframes?.map((rule) => rule.name)).toStrictEqual([
+      "fade-in",
+    ]);
+    expect(motion?.running).toStrictEqual({
+      cssAnimations: 1,
+      cssTransitions: 0,
+      webAnimations: 0,
+      groups: [],
+    });
+    expect(motion?.reducedMotion).toStrictEqual({ rules: 1 });
   }, 60_000);
 });
 
@@ -1367,9 +1646,9 @@ describe("sections of real captures", () => {
     );
 
     expect(snapshot.section).toBe(".card");
-    expect(blueprint?.schemaVersion).toBe(7);
-    if (blueprint?.schemaVersion !== 7) {
-      throw new Error("Expected a blueprint of schema version 7.");
+    expect(blueprint?.schemaVersion).toBe(8);
+    if (blueprint?.schemaVersion !== 8) {
+      throw new Error("Expected a blueprint of schema version 8.");
     }
     expect(blueprint.target).toMatchObject({
       title: "Sections",
@@ -1453,7 +1732,7 @@ describe("sections of real captures", () => {
 
     // White text on the dark background of an element around the section.
     expect(
-      blueprint?.schemaVersion === 7
+      blueprint?.schemaVersion === 8
         ? blueprint.accessibility?.contrast
         : undefined,
     ).toMatchObject({ checked: 1, unknown: 0, below: { normal: 0 } });
@@ -1474,7 +1753,7 @@ describe("sections of real captures", () => {
       scanned.map((viewport) =>
         "error" in viewport
           ? viewport.error instanceof SectionNotFoundError
-          : viewport.capture?.blueprint?.schemaVersion === 7
+          : viewport.capture?.blueprint?.schemaVersion === 8
             ? [
                 viewport.capture.snapshot.section,
                 viewport.capture.blueprint.target.section?.matches,

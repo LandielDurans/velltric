@@ -6,6 +6,7 @@ import {
   type BlueprintV4,
   type BlueprintV5,
   type BlueprintV6,
+  type BlueprintV7,
   type Browser,
   BrowserUnavailableError,
   CaptureTimeoutError,
@@ -202,6 +203,18 @@ function rawCapture(url: string): RawCapture {
         opacity: "1",
         visibility: "visible",
         colorScheme: "normal",
+        transitionProperty: "all",
+        transitionDuration: "0s",
+        transitionTimingFunction: "ease",
+        transitionDelay: "0s",
+        animationName: "none",
+        animationDuration: "0s",
+        animationTimingFunction: "ease",
+        animationDelay: "0s",
+        animationIterationCount: "1",
+        animationDirection: "normal",
+        animationFillMode: "none",
+        animationPlayState: "running",
         classes: "",
         ownText: true,
       },
@@ -213,6 +226,7 @@ function rawCapture(url: string): RawCapture {
       hover: { changed: [], revealed: [] },
       focus: { changed: [], revealed: [] },
     },
+    running: { animations: [], truncated: false },
     accessibility: [
       { role: "button", name: null, level: null, element: "P", styled: 0 },
     ],
@@ -487,7 +501,7 @@ describe("service status", () => {
           deep: ["mobile", "tablet", "desktop"],
         },
         evidenceKinds: ["screenshot", "dom", "css"],
-        blueprintSchemaVersions: [1, 2, 3, 4, 5, 6, 7],
+        blueprintSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8],
         viewports: ["mobile", "tablet", "desktop"],
         events: true,
       },
@@ -1821,7 +1835,7 @@ describe("captures and evidence", () => {
     expect(section.statusCode).toBe(201);
     expect(section.json()).toMatchObject({ section: "p" });
     expect(blueprint.json()).toMatchObject({
-      schemaVersion: 7,
+      schemaVersion: 8,
       target: {
         section: {
           selector: "p",
@@ -1929,7 +1943,7 @@ describe("captures and evidence", () => {
 
     expect(latest.statusCode).toBe(200);
     expect(latest.json()).toMatchObject({
-      schemaVersion: 7,
+      schemaVersion: 8,
       kind: "reference",
       id: captured.blueprintId,
       projectId,
@@ -2012,6 +2026,21 @@ describe("captures and evidence", () => {
       },
       // One paragraph repeats nothing.
       components: { found: 0, items: [] },
+      // Nothing moves on the page, and its animations were read.
+      motion: {
+        transitions: { elements: 0, groups: [] },
+        animations: { elements: 0, groups: [] },
+        keyframes: [],
+        running: {
+          cssAnimations: 0,
+          cssTransitions: 0,
+          webAnimations: 0,
+          groups: [],
+        },
+        durations: [],
+        easings: [],
+        reducedMotion: { rules: 0 },
+      },
       provenance: { snapshotId: captured.id },
     });
     expect(bySnapshot.json()).toStrictEqual(latest.json());
@@ -2705,7 +2734,7 @@ describe("captures and evidence", () => {
     }
   });
 
-  it.each([1, 2, 3, 4, 5, 6] as const)(
+  it.each([1, 2, 3, 4, 5, 6, 7] as const)(
     "returns a blueprint stored as schema version %i as it was stored",
     async (version) => {
       const database = SqliteWorkspaceDatabase.open(":memory:");
@@ -2715,17 +2744,17 @@ describe("captures and evidence", () => {
         blueprintId: string;
       }>();
 
-      // Store the blueprint again as that schema version had it: without a
-      // section, in version 5 without states, in version 4 without components, in version 3 without
-      // accessibility, in version 2 without tokens, and in version 1 without
-      // layout.
+      // Store the blueprint again as that schema version had it: without
+      // motion, in version 6 without a section, in version 5 without states,
+      // in version 4 without components, in version 3 without accessibility,
+      // in version 2 without tokens, and in version 1 without layout.
       const store = database.snapshots;
       const snapshotId = SnapshotId.from(captured.id);
       const snapshot = store.findSnapshot(snapshotId);
       const evidence = store.listEvidence(snapshotId);
       const derived = store.findBlueprintOfSnapshot(snapshotId);
-      if (snapshot === undefined || derived?.schemaVersion !== 7) {
-        throw new Error("The capture has no blueprint of schema version 7.");
+      if (snapshot === undefined || derived?.schemaVersion !== 8) {
+        throw new Error("The capture has no blueprint of schema version 8.");
       }
       const {
         schemaVersion,
@@ -2735,6 +2764,7 @@ describe("captures and evidence", () => {
         accessibility,
         components,
         states,
+        motion,
         ...fields
       } = derived;
       expect([
@@ -2745,7 +2775,8 @@ describe("captures and evidence", () => {
         components.found,
         states?.targets,
         section,
-      ]).toStrictEqual([7, 1, 1, 1, 0, 0, null]);
+        motion.transitions.elements,
+      ]).toStrictEqual([8, 1, 1, 1, 0, 0, null, 0]);
       const page = { ...fields, target };
       const stored:
         | BlueprintV1
@@ -2753,7 +2784,8 @@ describe("captures and evidence", () => {
         | BlueprintV3
         | BlueprintV4
         | BlueprintV5
-        | BlueprintV6 =
+        | BlueprintV6
+        | BlueprintV7 =
         version === 1
           ? { ...page, schemaVersion: 1 }
           : version === 2
@@ -2771,15 +2803,26 @@ describe("captures and evidence", () => {
                       accessibility,
                       components,
                     }
-                  : {
-                      ...page,
-                      schemaVersion: 6,
-                      layout,
-                      tokens,
-                      accessibility,
-                      components,
-                      states,
-                    };
+                  : version === 6
+                    ? {
+                        ...page,
+                        schemaVersion: 6,
+                        layout,
+                        tokens,
+                        accessibility,
+                        components,
+                        states,
+                      }
+                    : {
+                        ...page,
+                        schemaVersion: 7,
+                        target: { ...target, section },
+                        layout,
+                        tokens,
+                        accessibility,
+                        components,
+                        states,
+                      };
       store.deleteSnapshot(snapshotId);
       store.addSnapshot(snapshot, evidence, stored);
 
@@ -2816,9 +2859,12 @@ describe("captures and evidence", () => {
           : `## Components\n\nNot recorded: a blueprint of schema version ${String(version)} has no components.\n`,
       );
       expect(markdown.body).toContain(
-        version === 6
+        version >= 6
           ? "## States\n\nForced by the browser"
           : `## States\n\nNot recorded: a blueprint of schema version ${String(version)} has no states.\n`,
+      );
+      expect(markdown.body).toContain(
+        `## Motion\n\nNot recorded: a blueprint of schema version ${String(version)} has no motion.\n`,
       );
       expect(markdown.body).not.toContain("- Section:");
     },

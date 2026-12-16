@@ -17,6 +17,11 @@ import {
 } from "@velltric/core";
 import type { CDPSession } from "playwright-core";
 
+import {
+  readRunningAnimations,
+  runningMargin,
+  runningTimeout,
+} from "./cdp-animations.js";
 import { observeStates, statesMargin, statesTimeout } from "./cdp-states.js";
 
 /** Longest a capture may take, in milliseconds. */
@@ -488,6 +493,18 @@ export function styledElementsOf(
       opacity: value("opacity"),
       visibility: value("visibility"),
       colorScheme: value("color-scheme"),
+      transitionProperty: value("transition-property"),
+      transitionDuration: value("transition-duration"),
+      transitionTimingFunction: value("transition-timing-function"),
+      transitionDelay: value("transition-delay"),
+      animationName: value("animation-name"),
+      animationDuration: value("animation-duration"),
+      animationTimingFunction: value("animation-timing-function"),
+      animationDelay: value("animation-delay"),
+      animationIterationCount: value("animation-iteration-count"),
+      animationDirection: value("animation-direction"),
+      animationFillMode: value("animation-fill-mode"),
+      animationPlayState: value("animation-play-state"),
       ownText: textParents.has(index),
       classes: classesOf(index),
     };
@@ -654,8 +671,9 @@ export function documentSheets(
  * code in it: the main document's DOM snapshot with the computed styles,
  * boxes and parents of its rendered elements and the size of the page, the
  * main frame's style sheets, a full-page PNG clipped to `screenshotLimit`,
- * the nodes of its accessibility tree, without their names, and what its
- * interactive elements show with `hover` and `focus` forced. Fails with
+ * the nodes of its accessibility tree, without their names, the animations
+ * running on its elements, and what its interactive elements show with
+ * `hover` and `focus` forced. Fails with
  * `CaptureTimeoutError` after `captureTimeout`.
  *
  * With `section`, a CSS selector, the capture is restricted to the first
@@ -865,6 +883,20 @@ async function collect(
           )
           .catch(() => undefined);
 
+  // The running animations come before the states, which run them faster
+  // and start transitions, within the time the capture has left, and on a
+  // page small enough for the accessibility tree. They are left out when
+  // reading them fails.
+  const runningWait = Math.min(
+    runningTimeout,
+    deadline - Date.now() - runningMargin,
+  );
+  const running =
+    elementCountOf(snapshot) > blueprintLimits.accessibilityElements ||
+    runningWait <= 0
+      ? undefined
+      : await readRunningAnimations(session, snapshot, positions, runningWait);
+
   // The states come after every other read, which they would change, within
   // the time the capture has left, and on a page small enough for the
   // accessibility tree. They are left out when forcing them fails.
@@ -895,6 +927,7 @@ async function collect(
     styles,
     accessibility,
     states,
+    running,
     ...(found === undefined ||
     sectionElement === undefined ||
     resolved === undefined

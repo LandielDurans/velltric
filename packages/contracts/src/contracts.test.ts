@@ -797,6 +797,91 @@ describe("blueprint contract", () => {
     schemaVersion: 7,
     target: { ...version6.target, section: null },
   };
+  const transitionGroup = {
+    element: "button",
+    component: "component-1",
+    elements: 2,
+    boxes: [card.boxes[0], card.boxes[0]],
+    transitions: [
+      {
+        property: "background-color",
+        duration: 200,
+        delay: 0,
+        easing: "ease-out",
+      },
+      { property: "transform", duration: 150, delay: -50, easing: "linear" },
+    ],
+  };
+  const cssAnimation = {
+    name: "spin",
+    duration: 1000,
+    delay: 0,
+    easing: "linear",
+    iterations: null,
+    direction: "normal",
+    fillMode: "none",
+    playState: "running",
+    declared: true,
+  };
+  const animationGroup = {
+    element: "div",
+    component: null,
+    elements: 1,
+    boxes: [card.boxes[0]],
+    animations: [
+      cssAnimation,
+      { ...cssAnimation, name: "fade", iterations: 2.5, declared: false },
+    ],
+  };
+  const webGroup = {
+    element: "p",
+    component: null,
+    elements: 1,
+    boxes: [card.boxes[0]],
+    timing: {
+      duration: 800,
+      delay: 0,
+      easing: "ease-in",
+      iterations: 3,
+      direction: "alternate",
+      fillMode: "auto",
+      playState: "finished",
+    },
+  };
+  const keyframes = {
+    name: "spin",
+    steps: [
+      {
+        offsets: [0],
+        declarations: [{ property: "transform", value: "rotate(0)" }],
+      },
+      { offsets: [50, 100], declarations: [] },
+    ],
+  };
+  const motion = {
+    transitions: { elements: 3, groups: [transitionGroup] },
+    animations: { elements: 1, groups: [animationGroup] },
+    keyframes: [keyframes],
+    running: {
+      cssAnimations: 1,
+      cssTransitions: 0,
+      webAnimations: 2,
+      groups: [webGroup],
+    },
+    durations: [{ milliseconds: 200, elements: 2 }],
+    easings: [{ value: "ease-out", elements: 2 }],
+    reducedMotion: { rules: 1 },
+  };
+  const version8 = {
+    ...version7,
+    schemaVersion: 8,
+    motion,
+    limitations: ["states_truncated", "motion_truncated"],
+  };
+  const moving = (change: Record<string, unknown>) => ({
+    ...version8,
+    motion: { ...motion, ...change },
+  });
   const sectionOf = (section: Record<string, unknown>) => ({
     ...version7,
     target: { ...version7.target, section },
@@ -827,6 +912,68 @@ describe("blueprint contract", () => {
     expect(blueprintBody.parse(version5)).toStrictEqual(version5);
     expect(blueprintBody.parse(version6)).toStrictEqual(version6);
     expect(blueprintBody.parse(version7)).toStrictEqual(version7);
+    expect(blueprintBody.parse(version8)).toStrictEqual(version8);
+    expect(
+      blueprintBody.safeParse({
+        ...sectionOf(section),
+        schemaVersion: 8,
+        motion,
+      }).success,
+    ).toBe(true);
+    expect(
+      blueprintBody.safeParse({
+        ...moving({
+          running: null,
+          keyframes: null,
+          reducedMotion: null,
+          animations: {
+            elements: 1,
+            groups: [
+              {
+                ...animationGroup,
+                animations: [{ ...cssAnimation, declared: null }],
+              },
+            ],
+          },
+        }),
+        limitations: ["running_animations_not_captured"],
+      }).success,
+    ).toBe(true);
+    expect(
+      blueprintBody.safeParse(
+        moving({
+          transitions: {
+            elements: 30,
+            groups: many(30, () => ({
+              ...transitionGroup,
+              elements: 1,
+              boxes: [card.boxes[0]],
+              transitions: many(20, () => transitionGroup.transitions[0]),
+            })),
+          },
+          keyframes: many(30, (index) => ({
+            name: `k${String(index)}`,
+            steps: many(10, () => ({
+              offsets: many(10, () => 100),
+              declarations: many(20, () => ({
+                property: "a",
+                value: "x".repeat(200),
+              })),
+            })),
+          })),
+          running: {
+            cssAnimations: 1_000,
+            cssTransitions: 999,
+            webAnimations: 1,
+            groups: [webGroup],
+          },
+          durations: many(10, (index) => ({
+            milliseconds: 1_000_000_000 - index,
+            elements: 1,
+          })),
+        }),
+      ).success,
+    ).toBe(true);
     expect(blueprintBody.parse(sectionOf(section))).toStrictEqual(
       sectionOf(section),
     );
@@ -1002,7 +1149,176 @@ describe("blueprint contract", () => {
   });
 
   it.each<[string, unknown]>([
-    ["a newer schema version", { ...version7, schemaVersion: 8 }],
+    ["a newer schema version", { ...version8, schemaVersion: 9 }],
+    ["version 7 with motion", { ...version8, schemaVersion: 7 }],
+    ["version 8 without motion", { ...version7, schemaVersion: 8 }],
+    [
+      "version 7 with motion limitations",
+      { ...version7, limitations: ["running_animations_not_captured"] },
+    ],
+    [
+      "version 7 with motion_truncated",
+      { ...version7, limitations: ["motion_truncated"] },
+    ],
+    ["motion with an extra field", moving({ views: [] })],
+    [
+      "fewer transitioned elements than grouped",
+      moving({ transitions: { elements: 1, groups: [transitionGroup] } }),
+    ],
+    [
+      "a transition of no duration",
+      moving({
+        transitions: {
+          elements: 3,
+          groups: [
+            {
+              ...transitionGroup,
+              transitions: [{ ...transitionGroup.transitions[0], duration: 0 }],
+            },
+          ],
+        },
+      }),
+    ],
+    [
+      "a fractional delay",
+      moving({
+        transitions: {
+          elements: 3,
+          groups: [
+            {
+              ...transitionGroup,
+              transitions: [{ ...transitionGroup.transitions[0], delay: 0.5 }],
+            },
+          ],
+        },
+      }),
+    ],
+    [
+      "a transition group without transitions",
+      moving({
+        transitions: {
+          elements: 3,
+          groups: [{ ...transitionGroup, transitions: [] }],
+        },
+      }),
+    ],
+    [
+      "a transition group with fewer boxes than it can list",
+      moving({
+        transitions: {
+          elements: 3,
+          groups: [{ ...transitionGroup, boxes: [] }],
+        },
+      }),
+    ],
+    [
+      "more than 30 transition groups",
+      moving({
+        transitions: {
+          elements: 31,
+          groups: many(31, () => ({
+            ...transitionGroup,
+            elements: 1,
+            boxes: [card.boxes[0]],
+          })),
+        },
+      }),
+    ],
+    [
+      "an unknown direction",
+      moving({
+        animations: {
+          elements: 1,
+          groups: [
+            {
+              ...animationGroup,
+              animations: [{ ...cssAnimation, direction: "up" }],
+            },
+          ],
+        },
+      }),
+    ],
+    [
+      "negative iterations",
+      moving({
+        animations: {
+          elements: 1,
+          groups: [
+            {
+              ...animationGroup,
+              animations: [{ ...cssAnimation, iterations: -1 }],
+            },
+          ],
+        },
+      }),
+    ],
+    [
+      "declared keyframes unknown while the sheets were read",
+      moving({
+        animations: {
+          elements: 1,
+          groups: [
+            {
+              ...animationGroup,
+              animations: [{ ...cssAnimation, declared: null }],
+            },
+          ],
+        },
+      }),
+    ],
+    ["keyframes without reduced-motion rules", moving({ reducedMotion: null })],
+    ["keyframes named twice", moving({ keyframes: [keyframes, keyframes] })],
+    [
+      "an offset above 100",
+      moving({
+        keyframes: [
+          { ...keyframes, steps: [{ offsets: [101], declarations: [] }] },
+        ],
+      }),
+    ],
+    [
+      "a step without offsets",
+      moving({
+        keyframes: [
+          { ...keyframes, steps: [{ offsets: [], declarations: [] }] },
+        ],
+      }),
+    ],
+    [
+      "fewer Web Animations than grouped",
+      moving({ running: { ...motion.running, webAnimations: 0 } }),
+    ],
+    [
+      "more than 2000 running animations",
+      moving({ running: { ...motion.running, cssTransitions: 1_998 } }),
+    ],
+    [
+      "a Web Animation group with a name",
+      moving({
+        running: {
+          ...motion.running,
+          groups: [
+            { ...webGroup, timing: { ...webGroup.timing, name: "fade" } },
+          ],
+        },
+      }),
+    ],
+    [
+      "a duration listed twice",
+      moving({ durations: [motion.durations[0], motion.durations[0]] }),
+    ],
+    [
+      "a zero duration on the scale",
+      moving({ durations: [{ milliseconds: 0, elements: 1 }] }),
+    ],
+    [
+      "an easing listed twice",
+      moving({ easings: [motion.easings[0], motion.easings[0]] }),
+    ],
+    [
+      "a negative reduced-motion count",
+      moving({ reducedMotion: { rules: -1 } }),
+    ],
     ["version 6 with a section", { ...sectionOf(section), schemaVersion: 6 }],
     ["version 6 with no section", { ...version7, schemaVersion: 6 }],
     ["version 7 without its section", { ...version6, schemaVersion: 7 }],

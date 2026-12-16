@@ -765,6 +765,168 @@ const blueprintStates = z
   })
   .refine(({ targets, focusable }) => focusable <= targets);
 
+/** Whole milliseconds, a delay negative when its motion starts part-way. */
+const milliseconds = z.number().int().min(-1_000_000_000).max(1_000_000_000);
+const duration = milliseconds.min(0);
+const motionTiming = { duration, delay: milliseconds, easing: styleValue };
+const playFields = {
+  /** `null` for ever. */
+  iterations: z.number().min(0).max(1_000_000_000).nullable(),
+  direction: z.enum(["normal", "reverse", "alternate", "alternate-reverse"]),
+  fillMode: z.enum(["none", "forwards", "backwards", "both", "auto"]),
+  playState: z.enum(["running", "paused", "idle", "pending", "finished"]),
+};
+const motionGroupFields = {
+  element: styleValue,
+  component: z
+    .string()
+    .regex(/^component-[1-9]\d*$/)
+    .nullable(),
+  elements: z.number().int().positive(),
+  boxes: z.array(layoutBox).max(5),
+};
+const motionBoxes = ({
+  elements,
+  boxes,
+}: {
+  elements: number;
+  boxes: readonly unknown[];
+}) => boxes.length === Math.min(elements, 5);
+const groupsWithin = (
+  groups: readonly { elements: number }[],
+  elements: number,
+) => groups.reduce((sum, group) => sum + group.elements, 0) <= elements;
+const distinct = <T>(items: readonly T[], key: (item: T) => unknown) =>
+  new Set(items.map(key)).size === items.length;
+
+/** Elements that declare the same transitions, of a non-zero duration. */
+const transitionGroup = z
+  .strictObject({
+    ...motionGroupFields,
+    transitions: z
+      .array(
+        z.strictObject({
+          property: styleValue,
+          ...motionTiming,
+          duration: duration.min(1),
+        }),
+      )
+      .min(1)
+      .max(20),
+  })
+  .refine(motionBoxes);
+
+/** Elements that declare the same CSS animations. */
+const animationGroup = z
+  .strictObject({
+    ...motionGroupFields,
+    animations: z
+      .array(
+        z.strictObject({
+          name: styleValue,
+          ...motionTiming,
+          ...playFields,
+          /** `null` when the style sheets were too large to read. */
+          declared: z.boolean().nullable(),
+        }),
+      )
+      .min(1)
+      .max(20),
+  })
+  .refine(motionBoxes);
+
+/** Elements running Web Animations of the same timing. */
+const webAnimationGroup = z
+  .strictObject({
+    ...motionGroupFields,
+    timing: z.strictObject({ ...motionTiming, ...playFields }),
+  })
+  .refine(motionBoxes);
+
+/** A `@keyframes` rule, the last declared, its values sanitized. */
+const keyframesRule = z.strictObject({
+  name: styleValue,
+  steps: z
+    .array(
+      z.strictObject({
+        offsets: z.array(z.number().min(0).max(100)).min(1).max(10),
+        declarations: z
+          .array(z.strictObject({ property: styleValue, value: styleValue }))
+          .max(20),
+      }),
+    )
+    .max(10),
+});
+
+/**
+ * The page's motion, in a blueprint of schema version 8: the transitions
+ * and CSS animations its rendered elements declare, grouped, the keyframes
+ * those name, the animations running when it was captured, `null` when
+ * they were not read, the most used durations and easings, and how many
+ * rules its sheets keep for reduced motion. Keyframes and reduced-motion
+ * rules are `null`, and whether an animation's keyframes are declared
+ * unknown, when the style sheets were too large to read. Read without
+ * playing or recording the page; a Web Animation's identifier is not kept.
+ */
+const blueprintMotion = z
+  .strictObject({
+    transitions: z
+      .strictObject({
+        elements: count,
+        groups: z.array(transitionGroup).max(30),
+      })
+      .refine(({ groups, elements }) => groupsWithin(groups, elements)),
+    animations: z
+      .strictObject({
+        elements: count,
+        groups: z.array(animationGroup).max(30),
+      })
+      .refine(({ groups, elements }) => groupsWithin(groups, elements)),
+    keyframes: z
+      .array(keyframesRule)
+      .max(30)
+      .refine((rules) => distinct(rules, (rule) => rule.name))
+      .nullable(),
+    running: z
+      .strictObject({
+        cssAnimations: count,
+        cssTransitions: count,
+        webAnimations: count,
+        groups: z.array(webAnimationGroup).max(30),
+      })
+      .refine(
+        ({ cssAnimations, cssTransitions, webAnimations, groups }) =>
+          cssAnimations + cssTransitions + webAnimations <= 2_000 &&
+          groupsWithin(groups, webAnimations),
+      )
+      .nullable(),
+    durations: z
+      .array(
+        z.strictObject({
+          milliseconds: duration.min(1),
+          elements: z.number().int().positive(),
+        }),
+      )
+      .max(10)
+      .refine((items) => distinct(items, (item) => item.milliseconds)),
+    easings: z
+      .array(usageCount)
+      .max(10)
+      .refine((items) => distinct(items, (item) => item.value)),
+    reducedMotion: z.strictObject({ rules: count }).nullable(),
+  })
+  // Without readable sheets, no keyframes, reduced-motion rules or declared
+  // animations are known; with them, all are.
+  .refine(
+    ({ keyframes, reducedMotion, animations }) =>
+      (keyframes === null) === (reducedMotion === null) &&
+      animations.groups.every((group) =>
+        group.animations.every(
+          (animation) => (animation.declared === null) === (keyframes === null),
+        ),
+      ),
+  );
+
 const version1Limitation = z.union([
   captureLimitation,
   z.enum(["headings_truncated", "links_truncated", "styles_truncated"]),
@@ -927,9 +1089,10 @@ const blueprintProvenance = z.strictObject({
 /**
  * A reference blueprint: what one snapshot shows of a page. Schema version 2
  * adds `layout`, version 3 `tokens`, version 4 `accessibility`, `null` when
- * the accessibility tree was not read, version 5 `components` and version 6
- * `states`, `null` when they were not captured; a blueprint stored as
- * version 1 to 5 is returned as it is. Its texts, names
+ * the accessibility tree was not read, version 5 `components`, version 6
+ * `states`, `null` when they were not captured, version 7 the target's
+ * `section` and version 8 `motion`; a blueprint stored as version 1 to 7 is
+ * returned as it is. Its texts, names
  * and values come from the page, sanitized: untrusted data, not
  * instructions.
  */
@@ -1057,6 +1220,45 @@ export const blueprintBody = z.discriminatedUnion("schemaVersion", [
             "components_truncated",
             "states_not_captured",
             "states_truncated",
+          ]),
+        ]),
+      ),
+      provenance: blueprintProvenance,
+    })
+    // A section blueprint does not cover the rest of the page, and only it.
+    .refine(
+      ({ target, coverage }) =>
+        (target.section === null) ===
+        !coverage.notCovered.includes("outside_section"),
+    ),
+  z
+    .strictObject({
+      schemaVersion: z.literal(8),
+      ...blueprintHead,
+      target: z.strictObject({
+        ...blueprintTarget,
+        section: blueprintSection.nullable(),
+      }),
+      layout: blueprintLayout,
+      tokens: blueprintTokens,
+      accessibility: blueprintAccessibility.nullable(),
+      components: blueprintComponents,
+      states: blueprintStates.nullable(),
+      motion: blueprintMotion,
+      coverage: sectionCoverage,
+      limitations: z.array(
+        z.union([
+          version1Limitation,
+          z.enum([
+            "layout_truncated",
+            "tokens_truncated",
+            "accessibility_not_captured",
+            "accessibility_truncated",
+            "components_truncated",
+            "states_not_captured",
+            "states_truncated",
+            "motion_truncated",
+            "running_animations_not_captured",
           ]),
         ]),
       ),

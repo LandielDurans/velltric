@@ -242,7 +242,7 @@ describe("the Foundation's first vertical slice", () => {
       capabilities: {
         scanProfiles: ["quick", "deep", "custom"],
         profileViewports: { deep: ["mobile", "tablet", "desktop"] },
-        blueprintSchemaVersions: [1, 2, 3, 4, 5, 6, 7],
+        blueprintSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8],
         events: true,
       },
     });
@@ -360,7 +360,7 @@ describe("the Foundation's first vertical slice", () => {
     expect(blueprint.provenance.snapshotId).toBe(result.snapshotId);
     // Schema version 7: the layout, tokens, accessibility, components and
     // states of the whole page at that viewport.
-    expect(blueprint.schemaVersion).toBe(7);
+    expect(blueprint.schemaVersion).toBe(8);
     expect(blueprint.layout.page).toMatchObject({
       width: 1280,
       horizontalOverflow: false,
