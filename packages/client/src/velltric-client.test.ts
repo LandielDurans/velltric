@@ -592,6 +592,58 @@ describe("VelltricClient", () => {
     const version6 = await serve(200, JSON.stringify(stateless));
     expect(await version6.client.getBlueprint("b")).toStrictEqual(stateless);
 
+    // Schema version 7 adds the section a capture observes, null for the page.
+    const sectioned = {
+      ...stateless,
+      schemaVersion: 7,
+      target: { ...stateless.target, section: null },
+    };
+    const version7 = await serve(200, JSON.stringify(sectioned));
+    expect(await version7.client.getBlueprint("b")).toStrictEqual(sectioned);
+
+    // Schema version 8 adds the motion the rendered elements declare.
+    const moving = {
+      ...sectioned,
+      schemaVersion: 8,
+      motion: {
+        transitions: {
+          elements: 2,
+          groups: [
+            {
+              element: "button",
+              component: null,
+              elements: 2,
+              boxes: [
+                { x: 0, y: 0, width: 80, height: 32 },
+                { x: 96, y: 0, width: 80, height: 32 },
+              ],
+              transitions: [
+                {
+                  property: "color",
+                  duration: 200,
+                  delay: 0,
+                  easing: "ease",
+                },
+              ],
+            },
+          ],
+        },
+        animations: { elements: 0, groups: [] },
+        keyframes: [],
+        running: null,
+        durations: [{ milliseconds: 200, elements: 2 }],
+        easings: [{ value: "ease", elements: 2 }],
+        reducedMotion: { rules: 1 },
+      },
+      limitations: [
+        "accessibility_not_captured",
+        "states_not_captured",
+        "running_animations_not_captured",
+      ],
+    };
+    const version8 = await serve(200, JSON.stringify(moving));
+    expect(await version8.client.getBlueprint("b")).toStrictEqual(moving);
+
     for (const invalid of [
       { ...blueprint, schemaVersion: 2 },
       { ...laidOut, schemaVersion: 1 },
@@ -606,6 +658,18 @@ describe("VelltricClient", () => {
       { ...stateless, schemaVersion: 5 },
       { ...stateless, schemaVersion: 7 },
       { ...stateless, states: {} },
+      { ...sectioned, schemaVersion: 8 },
+      { ...sectioned, motion: moving.motion },
+      { ...sectioned, limitations: moving.limitations },
+      { ...moving, schemaVersion: 7 },
+      { ...moving, motion: { ...moving.motion, keyframes: null } },
+      {
+        ...moving,
+        motion: {
+          ...moving.motion,
+          durations: [{ milliseconds: 0, elements: 2 }],
+        },
+      },
       { ...repeated, components: { found: 0 } },
       { ...repeated, components: { found: 0, items: [{}] } },
     ]) {

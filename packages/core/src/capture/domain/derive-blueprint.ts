@@ -4,7 +4,7 @@ import {
   type BlueprintLimitation,
   blueprintLimits,
   blueprintSchemaVersion,
-  type BlueprintV7,
+  type BlueprintV8,
   type FormFieldKind,
   formFieldKinds,
   type LandmarkElement,
@@ -14,6 +14,7 @@ import {
   notCovered,
   type StyleSampleElement,
   styleSampleElements,
+  type MotionValues,
   type StyleValues,
   type TokenValues,
   type UsageCount,
@@ -24,6 +25,7 @@ import {
 } from "./derive-accessibility.js";
 import { deriveComponents } from "./derive-components.js";
 import { boxOf, deriveLayout, type LaidOutElement } from "./derive-layout.js";
+import { deriveMotion, type RunningCapture } from "./derive-motion.js";
 import { deriveStates, type StatesCapture } from "./derive-states.js";
 import { deriveTokens } from "./derive-tokens.js";
 import {
@@ -39,7 +41,12 @@ import type { CaptureLimitation, EvidenceKind, Viewport } from "./snapshot.js";
  * browser reports them, and whether it holds text of its own.
  */
 export interface StyledElement
-  extends StyleValues, LaidOutElement, TokenValues, AccessibilityValues {
+  extends
+    StyleValues,
+    LaidOutElement,
+    TokenValues,
+    AccessibilityValues,
+    MotionValues {
   /** Whether it holds a text node with more than whitespace. */
   readonly ownText: boolean;
   /** Its `class` attribute, as read; empty when it has none. */
@@ -79,6 +86,11 @@ export interface BlueprintSource {
    * the elements; `undefined` when the states were not captured.
    */
   readonly states: StatesCapture | undefined;
+  /**
+   * The animations the browser was running on the elements, joined to
+   * them; `undefined` when they were not read.
+   */
+  readonly running: RunningCapture | undefined;
   /**
    * The section the capture was restricted to, absent for the whole page:
    * its element, one of `document`'s by identity, the selector as recorded,
@@ -377,8 +389,8 @@ const blockElements: ReadonlySet<string> = new Set([
  * Derives a reference blueprint from one snapshot: the structure of its main
  * document, the computed styles of its rendered elements, their layout,
  * their design tokens, what its accessibility tree exposes, the
- * structures it repeats and what its interactive elements show when hovered
- * or focused.
+ * structures it repeats, what its interactive elements show when hovered
+ * or focused, and its motion.
  * Pure: every value taken from the page is sanitized as evidence is (URLs
  * lose credentials, query string and fragment; texts have their secrets
  * redacted) and bounded by `blueprintLimits`. The tree is walked without
@@ -389,7 +401,7 @@ const blockElements: ReadonlySet<string> = new Set([
 export function deriveBlueprint(
   source: BlueprintSource,
   urlParser: UrlParser,
-): BlueprintV7 {
+): BlueprintV8 {
   const limitations = new Set<BlueprintLimitation>(source.limitations);
   // The origin is read before secrets are redacted: a host that looks like a
   // token must still match itself.
@@ -770,6 +782,19 @@ export function deriveBlueprint(
   } else if (states.truncated || styles !== source.styles) {
     limitations.add("states_truncated");
   }
+  const motion = deriveMotion({
+    elements: styles,
+    running: source.running,
+    css: source.css,
+    components: components.roots,
+    clean: value,
+  });
+  if (motion.motion.running === null) {
+    limitations.add("running_animations_not_captured");
+  }
+  if (motion.truncated || styles !== source.styles) {
+    limitations.add("motion_truncated");
+  }
 
   return {
     schemaVersion: blueprintSchemaVersion,
@@ -825,6 +850,7 @@ export function deriveBlueprint(
     accessibility: accessibility.accessibility,
     components: components.components,
     states: states.states,
+    motion: motion.motion,
     coverage: {
       pages: 1,
       viewports: [

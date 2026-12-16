@@ -285,13 +285,26 @@ describe("styledElementsOf", () => {
     "class",
     "card main",
     "id",
+    "opacity, transform",
+    "0.2s, 0.15s",
+    "ease-out, linear",
+    "0s, 0.05s",
+    "spin",
+    "1s",
+    "linear",
+    "-0.5s",
+    "infinite",
+    "alternate",
+    "both",
+    "paused",
   ];
-  // The style summary's values, the layout's, then the tokens', in the order
-  // of `computedStyleProperties`: a value of its own for each, so that
-  // reading the wrong column shows.
+  // The style summary's values, the layout's, the tokens', accessibility's,
+  // then motion's, in the order of `computedStyleProperties`: a value of its
+  // own for each, so that reading the wrong column shows.
   const values = [
     3, 4, 20, 5, 6, 7, 32, 11, 12, 13, 14, 21, 16, 17, 22, 18, 23, 24, 25, 26,
     27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46,
+    50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
   ];
 
   function snapshot(
@@ -383,6 +396,18 @@ describe("styledElementsOf", () => {
       opacity: "0.75",
       visibility: "hidden",
       colorScheme: "only dark",
+      transitionProperty: "opacity, transform",
+      transitionDuration: "0.2s, 0.15s",
+      transitionTimingFunction: "ease-out, linear",
+      transitionDelay: "0s, 0.05s",
+      animationName: "spin",
+      animationDuration: "1s",
+      animationTimingFunction: "linear",
+      animationDelay: "-0.5s",
+      animationIterationCount: "infinite",
+      animationDirection: "alternate",
+      animationFillMode: "both",
+      animationPlayState: "paused",
       ownText: false,
       classes: "card main",
     });
@@ -778,6 +803,27 @@ describe("collectPage accessibility", () => {
     expect(calls.indexOf("Animation.enable")).toBeGreaterThan(tree);
   });
 
+  it("reads the running animations after the tree and before the states", async () => {
+    const { session: cdp, calls } = session(page, () =>
+      Promise.resolve({ nodes: [button] }),
+    );
+
+    const capture = await collectPage(cdp, "https://app.example/");
+
+    expect(capture.running).toStrictEqual({ animations: [], truncated: false });
+    const enabled = calls.indexOf("Animation.enable");
+    const disabled = calls.indexOf("Animation.disable");
+    expect(enabled).toBeGreaterThan(
+      calls.indexOf("Accessibility.getFullAXTree"),
+    );
+    expect(disabled).toBeGreaterThan(enabled);
+    // The states enable the domain again, to run the page faster.
+    expect(calls.indexOf("Animation.setPlaybackRate")).toBeGreaterThan(
+      disabled,
+    );
+    expect(calls.lastIndexOf("Animation.enable")).toBeGreaterThan(disabled);
+  });
+
   it("leaves the tree out when reading it fails", async () => {
     const { session: cdp } = session(page, () =>
       Promise.reject(new Error("Accessibility is unavailable.")),
@@ -873,6 +919,8 @@ describe("collectPage accessibility", () => {
 
     expect(capture.accessibility).toBeUndefined();
     expect(calls).not.toContain("Accessibility.getFullAXTree");
+    expect(capture.running).toBeUndefined();
+    expect(calls).not.toContain("Animation.enable");
   });
 
   it("counts elements alone, those of shadow trees included", () => {
@@ -953,13 +1001,15 @@ describe("collectPage accessibility", () => {
     const capture = await collectPage(over.session, "https://app.example/");
     expect(capture.accessibility).toBeUndefined();
     expect(over.calls).not.toContain("Accessibility.getFullAXTree");
+    expect(capture.running).toBeUndefined();
+    expect(over.calls).not.toContain("Animation.enable");
 
     const within = session(crowded(count), () =>
       Promise.resolve({ nodes: [] }),
     );
-    expect(
-      (await collectPage(within.session, "https://app.example/")).accessibility,
-    ).toStrictEqual([]);
+    const read = await collectPage(within.session, "https://app.example/");
+    expect(read.accessibility).toStrictEqual([]);
+    expect(read.running).toStrictEqual({ animations: [], truncated: false });
   });
 });
 

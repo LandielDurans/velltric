@@ -183,6 +183,18 @@ const blockLayout = {
   opacity: "1",
   visibility: "visible",
   colorScheme: "normal",
+  transitionProperty: "all",
+  transitionDuration: "0s",
+  transitionTimingFunction: "ease",
+  transitionDelay: "0s",
+  animationName: "none",
+  animationDuration: "0s",
+  animationTimingFunction: "ease",
+  animationDelay: "0s",
+  animationIterationCount: "1",
+  animationDirection: "normal",
+  animationFillMode: "none",
+  animationPlayState: "running",
   classes: "",
   ownText: false,
 };
@@ -242,6 +254,7 @@ class FakeBrowser implements Browser {
       hover: { changed: [], revealed: [] },
       focus: { changed: [], revealed: [] },
     },
+    running: { animations: [], truncated: false },
     accessibility: [],
     screenshot: Uint8Array.from([137, 80, 78, 71]),
     limitations: [],
@@ -1248,7 +1261,7 @@ describe("SessionManager section capture", () => {
     expect(dom).not.toContain("Outside");
     expect(dom).not.toContain("The page");
     expect(blueprint).toMatchObject({
-      schemaVersion: 7,
+      schemaVersion: 8,
       target: {
         title: "The page",
         language: "pt-BR",
@@ -1271,7 +1284,7 @@ describe("SessionManager section capture", () => {
     expect(browser.calls.at(-1)).toBe("capture 0");
     expect(snapshot.section).toBeNull();
     expect(
-      blueprint?.schemaVersion === 7 ? blueprint.target.section : undefined,
+      blueprint?.schemaVersion === 8 ? blueprint.target.section : undefined,
     ).toBeNull();
     expect(blueprint?.structure.headings).toHaveLength(2);
   });
@@ -1336,7 +1349,7 @@ describe("SessionManager section capture", () => {
           : { section: { ...section, ancestors } }),
       });
       const { blueprint } = await manager.capture(session.id, ".card");
-      return blueprint?.schemaVersion === 7
+      return blueprint?.schemaVersion === 8
         ? blueprint.accessibility?.contrast
         : undefined;
     };
@@ -1511,7 +1524,7 @@ describe("SessionManager capture blueprints", () => {
     const { blueprint } = await manager.capture(session.id);
 
     const layout =
-      blueprint?.schemaVersion === 7 ? blueprint.layout : undefined;
+      blueprint?.schemaVersion === 8 ? blueprint.layout : undefined;
     expect(layout?.page).toStrictEqual({
       width: 1501,
       height: 3000,
@@ -1539,12 +1552,13 @@ describe("SessionManager capture blueprints", () => {
         },
         focus: { changed: [], revealed: [] },
       },
+      running: { animations: [], truncated: false },
     });
 
     const { blueprint } = await manager.capture(session.id);
 
     expect(
-      blueprint?.schemaVersion === 7 ? blueprint.states : undefined,
+      blueprint?.schemaVersion === 8 ? blueprint.states : undefined,
     ).toMatchObject({
       targets: 2,
       focusable: 1,
@@ -1555,7 +1569,7 @@ describe("SessionManager capture blueprints", () => {
     const second = await manager.capture(session.id);
 
     expect(
-      second.blueprint?.schemaVersion === 7 ? second.blueprint.states : 0,
+      second.blueprint?.schemaVersion === 8 ? second.blueprint.states : 0,
     ).toBeNull();
     expect(second.blueprint?.limitations).toContain("states_not_captured");
   });
@@ -1585,7 +1599,7 @@ describe("SessionManager capture blueprints", () => {
     const { blueprint, evidence } = await manager.capture(session.id);
 
     expect(
-      blueprint?.schemaVersion === 7
+      blueprint?.schemaVersion === 8
         ? blueprint.tokens.customProperties
         : undefined,
     ).toStrictEqual([{ name: "--brand", value: "#333333" }]);
@@ -1624,14 +1638,14 @@ describe("SessionManager capture blueprints", () => {
 
     expect(stored.snapshot.limitations).toStrictEqual(["css_too_large"]);
     expect(
-      stored.blueprint?.schemaVersion === 7
+      stored.blueprint?.schemaVersion === 8
         ? stored.blueprint.layout.breakpoints
         : undefined,
     ).toStrictEqual([{ feature: "min-width", width: "768px", conditions: 1 }]);
     expect(stored.blueprint?.limitations).toStrictEqual(["css_too_large"]);
     expect(unread.snapshot.limitations).toStrictEqual(["css_too_large"]);
     expect(
-      unread.blueprint?.schemaVersion === 7
+      unread.blueprint?.schemaVersion === 8
         ? unread.blueprint.layout.breakpoints
         : undefined,
     ).toStrictEqual([]);
@@ -1718,6 +1732,7 @@ describe("SessionManager capture blueprints", () => {
         hover: { changed: [], revealed: [] },
         focus: { changed: [], revealed: [] },
       },
+      running: { animations: [], truncated: false },
       accessibility: [],
       screenshot: Uint8Array.from([137, 80, 78, 71]),
       limitations: [],

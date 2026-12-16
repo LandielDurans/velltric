@@ -51,6 +51,18 @@ const blockLayout = {
   opacity: "1",
   visibility: "visible",
   colorScheme: "normal",
+  transitionProperty: "all",
+  transitionDuration: "0s",
+  transitionTimingFunction: "ease",
+  transitionDelay: "0s",
+  animationName: "none",
+  animationDuration: "0s",
+  animationTimingFunction: "ease",
+  animationDelay: "0s",
+  animationIterationCount: "1",
+  animationDirection: "normal",
+  animationFillMode: "none",
+  animationPlayState: "running",
   classes: "",
   ownText: false,
 };
@@ -148,6 +160,7 @@ const blueprint = deriveBlueprint(
       hover: { changed: [], revealed: [] },
       focus: { changed: [], revealed: [] },
     },
+    running: { animations: [], truncated: false },
     accessibility: [],
     limitations: ["frames_not_captured"],
     snapshotId: "01890000-0000-7000-a000-000000000001",
@@ -317,7 +330,7 @@ describe("blueprintMarkdown section", () => {
       "- Section: ` main > .card `, the first of 3 matching elements, at (0, 900), 1280 × 400",
     );
     expect(lines[at + 2]).toBe(
-      "- Everything below is observed within the section, apart from the page's title, language, size, breakpoints and custom properties. Boxes are in page coordinates; the screenshot shows the section's box only.",
+      "- Everything below is observed within the section, apart from the page's title, language, size, breakpoints, custom properties, keyframes and reduced-motion rules. Boxes are in page coordinates; the screenshot shows the section's box only.",
     );
     expect(lines[at + 3]).toBe("");
     expect(sectioned("a", 1)).toContain("the first of 1 matching element, ");
@@ -542,8 +555,15 @@ describe("blueprintMarkdown layout", () => {
   });
 
   it("says that a blueprint of schema version 1 has no layout and no tokens", () => {
-    const { layout, tokens, accessibility, components, states, ...fields } =
-      blueprint;
+    const {
+      layout,
+      tokens,
+      accessibility,
+      components,
+      states,
+      motion,
+      ...fields
+    } = blueprint;
     expect(states?.targets).toBe(0);
     const markdown = blueprintMarkdown({ ...fields, schemaVersion: 1 });
 
@@ -551,8 +571,9 @@ describe("blueprintMarkdown layout", () => {
     expect(tokens.colors.text).toHaveLength(1);
     expect(accessibility).not.toBeNull();
     expect(components.found).toBe(0);
+    expect(motion.transitions.elements).toBe(0);
     expect(markdown).toContain(
-      "## Layout\n\nNot recorded: a blueprint of schema version 1 has no layout.\n\n## Design tokens\n\nNot recorded: a blueprint of schema version 1 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 1 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 1 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 1 has no states.\n\n## Provenance",
+      "## Layout\n\nNot recorded: a blueprint of schema version 1 has no layout.\n\n## Design tokens\n\nNot recorded: a blueprint of schema version 1 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 1 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 1 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 1 has no states.\n\n## Motion\n\nNot recorded: a blueprint of schema version 1 has no motion.\n\n## Provenance",
     );
     expect(markdown).toContain(", schema version 1, revision 1");
   });
@@ -701,7 +722,7 @@ describe("blueprintMarkdown tokens", () => {
     expect(components.items).toHaveLength(0);
     expect(markdown).toContain("## Layout\n\n- Page: 1280 × 800");
     expect(markdown).toContain(
-      "## Design tokens\n\nNot recorded: a blueprint of schema version 2 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 2 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 2 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 2 has no states.\n\n## Provenance",
+      "## Design tokens\n\nNot recorded: a blueprint of schema version 2 has no tokens.\n\n## Accessibility\n\nNot recorded: a blueprint of schema version 2 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 2 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 2 has no states.\n\n## Motion\n\nNot recorded: a blueprint of schema version 2 has no motion.\n\n## Provenance",
     );
   });
 });
@@ -885,7 +906,7 @@ describe("blueprintMarkdown accessibility", () => {
     expect(components.found).toBe(0);
     expect(markdown).toContain("## Design tokens\n\nValues used");
     expect(markdown).toContain(
-      "## Accessibility\n\nNot recorded: a blueprint of schema version 3 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 3 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 3 has no states.\n\n## Provenance",
+      "## Accessibility\n\nNot recorded: a blueprint of schema version 3 has no accessibility.\n\n## Components\n\nNot recorded: a blueprint of schema version 3 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 3 has no states.\n\n## Motion\n\nNot recorded: a blueprint of schema version 3 has no motion.\n\n## Provenance",
     );
   });
 });
@@ -1009,7 +1030,7 @@ describe("blueprintMarkdown components", () => {
     expect(components.items).toHaveLength(0);
     expect(markdown).toContain("## Accessibility\n\nObservations");
     expect(markdown).toContain(
-      "## Components\n\nNot recorded: a blueprint of schema version 4 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 4 has no states.\n\n## Provenance",
+      "## Components\n\nNot recorded: a blueprint of schema version 4 has no components.\n\n## States\n\nNot recorded: a blueprint of schema version 4 has no states.\n\n## Motion\n\nNot recorded: a blueprint of schema version 4 has no motion.\n\n## Provenance",
     );
   });
 
@@ -1101,7 +1122,7 @@ describe("blueprintMarkdown states", () => {
         "- Changed: none",
         "- Revealed: none",
         "",
-        "## Provenance",
+        "## Motion",
       ].join("\n"),
     );
   });
@@ -1116,11 +1137,241 @@ describe("blueprintMarkdown states", () => {
 
   it("says when the states were not captured", () => {
     expect(blueprintMarkdown({ ...blueprint, states: null })).toContain(
-      "## States\n\nNot recorded: the states were not captured.\n\n## Provenance",
+      "## States\n\nNot recorded: the states were not captured.\n\n## Motion",
     );
   });
 
   it("names state values in its notice", () => {
-    expect(markdown).toContain("token, contrast and state values come from");
+    expect(markdown).toContain(
+      "token, contrast, state and motion values come from",
+    );
+  });
+});
+
+describe("blueprintMarkdown motion", () => {
+  const box = { x: 4, y: 8, width: 300, height: 200 };
+  const motion = {
+    transitions: {
+      elements: 3,
+      groups: [
+        {
+          element: "button",
+          component: "component-1",
+          elements: 2,
+          boxes: [box, { ...box, x: 312 }],
+          transitions: [
+            {
+              property: "background-color",
+              duration: 200,
+              delay: 0,
+              easing: "ease-out",
+            },
+            {
+              property: "transform",
+              duration: 150,
+              delay: -50,
+              easing: "cubic-bezier(0.4, 0, 0.2, 1)",
+            },
+          ],
+        },
+      ],
+    },
+    animations: {
+      elements: 2,
+      groups: [
+        {
+          element: "x-<b>`evil`</b>",
+          component: null,
+          elements: 1,
+          boxes: [box],
+          animations: [
+            {
+              name: "spin",
+              duration: 1000,
+              delay: 0,
+              easing: "linear",
+              iterations: null,
+              direction: "normal" as const,
+              fillMode: "none" as const,
+              playState: "running" as const,
+              declared: true,
+            },
+            {
+              name: "[x](https://evil.example)",
+              duration: 600,
+              delay: 200,
+              easing: "ease-out",
+              iterations: 1,
+              direction: "alternate" as const,
+              fillMode: "both" as const,
+              playState: "paused" as const,
+              declared: false,
+            },
+          ],
+        },
+      ],
+    },
+    keyframes: [
+      {
+        name: "spin",
+        steps: [
+          {
+            offsets: [0],
+            declarations: [{ property: "transform", value: "rotate(0)" }],
+          },
+          {
+            offsets: [50, 100],
+            declarations: [
+              { property: "transform", value: "rotate(360deg)" },
+              { property: "background", value: "<img src=x>" },
+            ],
+          },
+          { offsets: [75], declarations: [] },
+        ],
+      },
+    ],
+    running: {
+      cssAnimations: 1,
+      cssTransitions: 0,
+      webAnimations: 2,
+      groups: [
+        {
+          element: "div",
+          component: null,
+          elements: 1,
+          boxes: [box],
+          timing: {
+            duration: 800,
+            delay: 0,
+            easing: "ease-in",
+            iterations: 3,
+            direction: "reverse" as const,
+            fillMode: "forwards" as const,
+            playState: "running" as const,
+          },
+        },
+      ],
+    },
+    durations: [
+      { milliseconds: 200, elements: 2 },
+      { milliseconds: 1000, elements: 1 },
+    ],
+    easings: [{ value: "ease-out", elements: 3 }],
+    reducedMotion: { rules: 2 },
+  };
+  const markdown = blueprintMarkdown({ ...blueprint, motion });
+  const lines = markdown.split("\n");
+
+  it("writes the Motion section between States and Provenance", () => {
+    const at = (line: string) => lines.indexOf(line);
+
+    expect(at("## Motion")).toBeGreaterThan(at("## States"));
+    expect(at("## Motion")).toBeLessThan(at("## Provenance"));
+    expect(markdown).toContain(
+      [
+        "## Motion",
+        "",
+        "Read from computed styles, style sheets and the browser's records of running animations, without playing or recording the page: motion a script draws frame by frame, on a canvas or in a video is not seen. Durations and delays are in milliseconds.",
+        "",
+        "### Transitions",
+        "",
+        "- Declared on 3 elements, the 1 group below",
+        "- ` button `, 2 elements, roots of component-1:",
+        "  - ` background-color `: 200 ms ` ease-out `, delay 0 ms",
+        "  - ` transform `: 150 ms ` cubic-bezier(0.4, 0, 0.2, 1) `, delay -50 ms",
+        "  - First boxes: at (4, 8), 300 × 200; at (312, 8), 300 × 200",
+        "",
+        "### Animations",
+        "",
+        "- Declared on 2 elements, the 1 group below",
+        "- `` x-<b>`evil`</b> ``, 1 element:",
+        "  - ` spin `: 1000 ms ` linear `, delay 0 ms, infinite, normal, fill none, running",
+        "  - ` [x](https://evil.example) `: 600 ms ` ease-out `, delay 200 ms, 1 iteration, alternate, fill both, paused, keyframes not found in the style sheets",
+        "  - First boxes: at (4, 8), 300 × 200",
+        "",
+        "### Keyframes",
+        "",
+        "- ` spin `:",
+        "  - 0%: ` transform ` ` rotate(0) `",
+        "  - 50%, 100%: ` transform ` ` rotate(360deg) `, ` background ` ` <img src=x> `",
+        "  - 75%: nothing declared",
+        "",
+        "### Running when captured",
+        "",
+        "- 1 CSS animation, 0 CSS transitions, 2 Web Animations",
+        "- Web Animations on ` div `, 1 element: 800 ms ` ease-in `, delay 0 ms, 3 iterations, reverse, fill forwards, running",
+        "  - First boxes: at (4, 8), 300 × 200",
+        "",
+        "### Scales",
+        "",
+        "- Durations: 200 ms on 2 elements, 1000 ms on 1 element",
+        "- Easings:",
+        "  - ` ease-out ` on 3 elements",
+        "- Reduced motion: 2 rules of the style sheets naming ` prefers-reduced-motion `",
+        "",
+        "## Provenance",
+      ].join("\n"),
+    );
+  });
+
+  it("lets no value become a link or HTML", () => {
+    for (const line of lines) {
+      const markup = outsideCode(line);
+      expect(markup).not.toMatch(/<[a-z/!]/i);
+      expect(markup).not.toMatch(/\]\(/);
+    }
+  });
+
+  it("says what was not read, and when nothing is declared", () => {
+    const unread = blueprintMarkdown({
+      ...blueprint,
+      motion: {
+        transitions: { elements: 0, groups: [] },
+        animations: { elements: 0, groups: [] },
+        keyframes: null,
+        running: null,
+        durations: [],
+        easings: [],
+        reducedMotion: null,
+      },
+    });
+
+    expect(unread).toContain(
+      [
+        "### Transitions",
+        "",
+        "- None declared",
+        "",
+        "### Animations",
+        "",
+        "- None declared",
+        "",
+        "### Keyframes",
+        "",
+        "- Not recorded: the style sheets were too large to read.",
+        "",
+        "### Running when captured",
+        "",
+        "- Not recorded: the running animations were not read.",
+        "",
+        "### Scales",
+        "",
+        "- Durations: none observed",
+        "- Easings: none observed",
+        "- Reduced motion: not recorded, the style sheets were too large to read",
+      ].join("\n"),
+    );
+    expect(
+      blueprintMarkdown({ ...blueprint, motion: { ...motion, keyframes: [] } }),
+    ).toContain("### Keyframes\n\n- None listed\n");
+  });
+
+  it("says that a blueprint of schema version 7 has no motion", () => {
+    const { motion: derived, ...fields } = blueprint;
+
+    expect(derived.running).not.toBeNull();
+    expect(blueprintMarkdown({ ...fields, schemaVersion: 7 })).toContain(
+      "## Motion\n\nNot recorded: a blueprint of schema version 7 has no motion.\n\n## Provenance",
+    );
   });
 });

@@ -10,15 +10,15 @@ import {
 import { isSectionSelector } from "./section.js";
 
 /** The blueprint schema version this code writes. */
-export const blueprintSchemaVersion = 7;
+export const blueprintSchemaVersion = 8;
 
 /**
  * The blueprint schema versions this code reads. A stored blueprint keeps the
  * version it was derived with: version 1 has no layout, version 2 no tokens,
  * version 3 no accessibility, version 4 no components, version 5 no states,
- * version 6 no section.
+ * version 6 no section, version 7 no motion.
  */
-export const blueprintSchemaVersions = [1, 2, 3, 4, 5, 6, 7] as const;
+export const blueprintSchemaVersions = [1, 2, 3, 4, 5, 6, 7, 8] as const;
 
 /** Bounds on what a blueprint holds. */
 export const blueprintLimits = {
@@ -102,6 +102,33 @@ export const blueprintLimits = {
    * keep the blueprint within `contentBytes`: groups past it are left out.
    */
   stateBytes: 32 * 1024,
+  /** Groups of elements listed for each kind of motion, most elements first. */
+  motionGroups: 30,
+  /** Boxes listed for each motion group, in document order. */
+  motionBoxes: 5,
+  /** Transitions or animations listed for one group, as its elements list them. */
+  motionEntries: 20,
+  /** Keyframes rules listed, most used first. */
+  keyframes: 30,
+  /** Steps listed for one keyframes rule, and offsets for one step, as declared. */
+  keyframeSteps: 10,
+  /** Declarations listed for one step of a keyframes rule, as declared. */
+  keyframeDeclarations: 20,
+  /** Running animations read from the browser. */
+  runningAnimations: 2_000,
+  /** Most used durations and easings listed. */
+  motionScale: 10,
+  /**
+   * Largest duration or delay, in milliseconds either way, and largest
+   * iteration count, a motion lists.
+   */
+  motionTime: 1_000_000_000,
+  /**
+   * Bytes of JSON each motion list may take, the transition groups, the
+   * animation groups, the keyframes and the running groups, so that motion
+   * keeps the blueprint within `contentBytes`: entries past it are left out.
+   */
+  motionBytes: 8 * 1024,
   /** Largest coordinate or size of a layout box, in CSS pixels. */
   coordinate: 100_000_000,
   /** Largest stored blueprint, in bytes of JSON. */
@@ -250,8 +277,8 @@ export type StyleSampleElement = (typeof styleSampleElements)[number];
 /**
  * The computed properties a capture collects, in this order: those of the
  * style summary (`StyleValues`), those of the layout (`LayoutValues`), those
- * only the tokens read (`TokenValues`), then those only accessibility reads
- * (`AccessibilityValues`).
+ * only the tokens read (`TokenValues`), those only accessibility reads
+ * (`AccessibilityValues`), then those only motion reads (`MotionValues`).
  */
 export const computedStyleProperties = [
   "color",
@@ -293,6 +320,18 @@ export const computedStyleProperties = [
   "opacity",
   "visibility",
   "color-scheme",
+  "transition-property",
+  "transition-duration",
+  "transition-timing-function",
+  "transition-delay",
+  "animation-name",
+  "animation-duration",
+  "animation-timing-function",
+  "animation-delay",
+  "animation-iteration-count",
+  "animation-direction",
+  "animation-fill-mode",
+  "animation-play-state",
 ] as const;
 
 /** Computed values of one element, keyed like `computedStyleProperties`. */
@@ -315,6 +354,26 @@ export interface AccessibilityValues {
   readonly opacity: string;
   readonly visibility: string;
   readonly colorScheme: string;
+}
+
+/**
+ * Computed values of one element that only motion reads, keyed like
+ * `computedStyleProperties`: each a comma-separated list, as the browser
+ * writes it.
+ */
+export interface MotionValues {
+  readonly transitionProperty: string;
+  readonly transitionDuration: string;
+  readonly transitionTimingFunction: string;
+  readonly transitionDelay: string;
+  readonly animationName: string;
+  readonly animationDuration: string;
+  readonly animationTimingFunction: string;
+  readonly animationDelay: string;
+  readonly animationIterationCount: string;
+  readonly animationDirection: string;
+  readonly animationFillMode: string;
+  readonly animationPlayState: string;
 }
 
 /** Computed layout values of one element, keyed like `computedStyleProperties`. */
@@ -411,7 +470,9 @@ export type BlueprintLimitation =
   | "accessibility_truncated"
   | "components_truncated"
   | "states_not_captured"
-  | "states_truncated";
+  | "states_truncated"
+  | "motion_truncated"
+  | "running_animations_not_captured";
 
 export const blueprintLimitations: readonly BlueprintLimitation[] = [
   ...captureLimitations,
@@ -425,11 +486,21 @@ export const blueprintLimitations: readonly BlueprintLimitation[] = [
   "components_truncated",
   "states_not_captured",
   "states_truncated",
+  "motion_truncated",
+  "running_animations_not_captured",
 ];
+
+/** The limitations a blueprint of schema version 6 or 7 can hold. */
+const version7Limitations: readonly BlueprintLimitation[] =
+  blueprintLimitations.filter(
+    (limitation) =>
+      limitation !== "motion_truncated" &&
+      limitation !== "running_animations_not_captured",
+  );
 
 /** The limitations a blueprint of schema version 5 can hold. */
 const version5Limitations: readonly BlueprintLimitation[] =
-  blueprintLimitations.filter(
+  version7Limitations.filter(
     (limitation) =>
       limitation !== "states_not_captured" && limitation !== "states_truncated",
   );
@@ -867,6 +938,176 @@ export interface BlueprintStates {
   readonly focus: BlueprintState;
 }
 
+/** The directions an animation plays in, as CSS names them. */
+export const animationDirections = [
+  "normal",
+  "reverse",
+  "alternate",
+  "alternate-reverse",
+] as const;
+export type AnimationDirection = (typeof animationDirections)[number];
+
+/** How an animation applies before and after it plays, as CSS names it. */
+export const animationFillModes = [
+  "none",
+  "forwards",
+  "backwards",
+  "both",
+  "auto",
+] as const;
+export type AnimationFillMode = (typeof animationFillModes)[number];
+
+/** Whether an animation plays, as CSS and the browser name it. */
+export const animationPlayStates = [
+  "running",
+  "paused",
+  "idle",
+  "pending",
+  "finished",
+] as const;
+export type AnimationPlayState = (typeof animationPlayStates)[number];
+
+/**
+ * When and how a motion plays: its duration and delay in whole
+ * milliseconds, the delay negative when it starts part-way, and its easing
+ * as the browser writes it.
+ */
+export interface MotionTiming {
+  readonly duration: number;
+  readonly delay: number;
+  readonly easing: string;
+}
+
+/** A transition an element declares, of a non-zero duration. */
+export interface Transition extends MotionTiming {
+  /** The property it transitions, or `all`. */
+  readonly property: string;
+}
+
+/** A CSS animation an element declares, by its keyframes' name. */
+export interface CssAnimation extends MotionTiming {
+  readonly name: string;
+  /** How many times it plays; `null` for ever. */
+  readonly iterations: number | null;
+  readonly direction: AnimationDirection;
+  readonly fillMode: AnimationFillMode;
+  readonly playState: AnimationPlayState;
+  /**
+   * Whether the page's style sheets declare its keyframes; `null` when the
+   * sheets were too large to read.
+   */
+  readonly declared: boolean | null;
+}
+
+/** What every motion group holds: the elements it gathers. */
+export interface MotionGroupFields {
+  /** The name of the elements, in lowercase. */
+  readonly element: string;
+  /** The component whose instance roots they are, if one. */
+  readonly component: string | null;
+  readonly elements: number;
+  /** The first elements' boxes, in document order. */
+  readonly boxes: readonly LayoutBox[];
+}
+
+/** Elements that declare the same transitions. */
+export interface TransitionGroup extends MotionGroupFields {
+  /** As the elements list them, at most `motionEntries`. */
+  readonly transitions: readonly Transition[];
+}
+
+/** Elements that declare the same CSS animations. */
+export interface AnimationGroup extends MotionGroupFields {
+  /** As the elements list them, at most `motionEntries`. */
+  readonly animations: readonly CssAnimation[];
+}
+
+/** How a Web Animation a script started plays; its identifier is not kept. */
+export interface WebAnimationTiming extends MotionTiming {
+  /** How many times it plays; `null` for ever. */
+  readonly iterations: number | null;
+  readonly direction: AnimationDirection;
+  readonly fillMode: AnimationFillMode;
+  readonly playState: AnimationPlayState;
+}
+
+/** Elements running Web Animations of the same timing. */
+export interface WebAnimationGroup extends MotionGroupFields {
+  readonly timing: WebAnimationTiming;
+}
+
+/** One declaration of a keyframes step, its value sanitized. */
+export interface KeyframeDeclaration {
+  /** In lowercase, but for a custom property. */
+  readonly property: string;
+  readonly value: string;
+}
+
+/** One step of a keyframes rule: where it applies and what it declares. */
+export interface KeyframeStep {
+  /** Its offsets, in percent of the animation: `from` is 0, `to` 100. */
+  readonly offsets: readonly number[];
+  readonly declarations: readonly KeyframeDeclaration[];
+}
+
+/** A `@keyframes` rule of the page's style sheets, the last declared. */
+export interface BlueprintKeyframes {
+  readonly name: string;
+  readonly steps: readonly KeyframeStep[];
+}
+
+/** A duration and how many elements declare it. */
+export interface DurationCount {
+  readonly milliseconds: number;
+  readonly elements: number;
+}
+
+/**
+ * The page's motion: the transitions and CSS animations its rendered
+ * elements declare, the keyframes those name, what was running when the
+ * page was captured, the most used durations and easings, and how many
+ * rules its sheets keep for people who prefer reduced motion. Read from
+ * computed styles, style sheets and the browser's animation records, never
+ * by playing or recording the page.
+ */
+export interface BlueprintMotion {
+  readonly transitions: {
+    /** Elements that declare a transition, listed or not. */
+    readonly elements: number;
+    readonly groups: readonly TransitionGroup[];
+  };
+  readonly animations: {
+    /** Elements that declare an animation, listed or not. */
+    readonly elements: number;
+    readonly groups: readonly AnimationGroup[];
+  };
+  /**
+   * The keyframes the elements' animations name, most used first; `null`
+   * when the style sheets were too large to read.
+   */
+  readonly keyframes: readonly BlueprintKeyframes[] | null;
+  /**
+   * The animations running on the rendered elements when the page was
+   * captured, by kind, and the Web Animations grouped; `null` when they
+   * were not read, which `running_animations_not_captured` records.
+   */
+  readonly running: {
+    readonly cssAnimations: number;
+    readonly cssTransitions: number;
+    readonly webAnimations: number;
+    readonly groups: readonly WebAnimationGroup[];
+  } | null;
+  /** The most used non-zero durations, by elements that use them, Web Animations included. */
+  readonly durations: readonly DurationCount[];
+  /** The most used easings, by elements that use them, Web Animations included. */
+  readonly easings: readonly UsageCount[];
+  /**
+   * The `@media` rules and sheets whose condition names
+   * `prefers-reduced-motion`; `null` when the sheets were too large to read.
+   */
+  readonly reducedMotion: { readonly rules: number } | null;
+}
+
 /** What a blueprint holds whatever its schema version. */
 export interface BlueprintFields {
   readonly kind: "reference";
@@ -1007,7 +1248,7 @@ export interface BlueprintSection {
 }
 
 /**
- * A blueprint as this code derives it: its layout, tokens, accessibility,
+ * A blueprint derived before motion was: its layout, tokens, accessibility,
  * components and states, of the whole page or of one section of it, which
  * `target.section` gives. Everything observed then comes from the section's
  * element and its descendants, and `coverage.notCovered` lists
@@ -1027,8 +1268,17 @@ export interface BlueprintV7 extends Omit<BlueprintFields, "target"> {
 }
 
 /**
+ * A blueprint as this code derives it: that of version 7 with its motion,
+ * observed, like the rest, within the section when it has one.
+ */
+export interface BlueprintV8 extends Omit<BlueprintV7, "schemaVersion"> {
+  readonly schemaVersion: 8;
+  readonly motion: BlueprintMotion;
+}
+
+/**
  * A reference blueprint: what one snapshot shows of a page, derived once and
- * never rewritten, of schema version 1 to 7. Plain data, as it is stored
+ * never rewritten, of schema version 1 to 8. Plain data, as it is stored
  * and returned. Every text in it comes from the page, sanitized: it is
  * untrusted data, not instructions.
  */
@@ -1039,7 +1289,8 @@ export type Blueprint =
   | BlueprintV4
   | BlueprintV5
   | BlueprintV6
-  | BlueprintV7;
+  | BlueprintV7
+  | BlueprintV8;
 
 // ---------------------------------------------------------------------------
 // Validation of stored or received blueprints. Written by hand: the core has
@@ -1420,6 +1671,164 @@ const states: Check = (value) =>
   (value as BlueprintStates).targets <= blueprintLimits.stateTargets &&
   (value as BlueprintStates).focusable <= (value as BlueprintStates).targets;
 
+const milliseconds: Check = (value) =>
+  typeof value === "number" &&
+  Number.isSafeInteger(value) &&
+  Math.abs(value) <= blueprintLimits.motionTime;
+const iterations: Check = (value) =>
+  value === null ||
+  (typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= blueprintLimits.motionTime);
+const timingFields = {
+  duration: (value: unknown) => milliseconds(value) && (value as number) >= 0,
+  delay: milliseconds,
+  easing: styleValue,
+};
+const playFields = {
+  iterations,
+  direction: oneOf(animationDirections),
+  fillMode: oneOf(animationFillModes),
+  playState: oneOf(animationPlayStates),
+};
+const motionGroupFields = {
+  element: styleValue,
+  component: nullable(componentId),
+  elements: positive,
+  boxes: list(box, blueprintLimits.motionBoxes),
+};
+
+/** Boxes of the first of `elements` elements, as many as the bound allows. */
+const motionBoxesOf = (group: MotionGroupFields) =>
+  group.boxes.length === Math.min(group.elements, blueprintLimits.motionBoxes);
+
+const transitionGroup: Check = (value) =>
+  exactly({
+    ...motionGroupFields,
+    transitions: list(
+      exactly({
+        property: styleValue,
+        ...timingFields,
+        duration: (entry) => milliseconds(entry) && (entry as number) > 0,
+      }),
+      blueprintLimits.motionEntries,
+    ),
+  })(value) &&
+  motionBoxesOf(value as TransitionGroup) &&
+  (value as TransitionGroup).transitions.length > 0;
+
+const animationGroup = (declared: Check): Check => {
+  const shape = exactly({
+    ...motionGroupFields,
+    animations: list(
+      exactly({ name: styleValue, ...timingFields, ...playFields, declared }),
+      blueprintLimits.motionEntries,
+    ),
+  });
+  return (value) =>
+    shape(value) &&
+    motionBoxesOf(value as AnimationGroup) &&
+    (value as AnimationGroup).animations.length > 0;
+};
+
+const webAnimationGroup: Check = (value) =>
+  exactly({
+    ...motionGroupFields,
+    timing: exactly({ ...timingFields, ...playFields }),
+  })(value) && motionBoxesOf(value as WebAnimationGroup);
+
+/** Groups of no more elements, together, than `elements`. */
+const groupsWithin = (groups: readonly MotionGroupFields[], elements: number) =>
+  groups.reduce((sum, group) => sum + group.elements, 0) <= elements;
+
+const offset: Check = (value) =>
+  typeof value === "number" &&
+  Number.isFinite(value) &&
+  value >= 0 &&
+  value <= 100;
+
+const keyframes = list(
+  exactly({
+    name: styleValue,
+    steps: list(
+      exactly({
+        offsets: (value) =>
+          list(offset, blueprintLimits.keyframeSteps)(value) &&
+          (value as readonly number[]).length > 0,
+        declarations: list(
+          exactly({ property: styleValue, value: styleValue }),
+          blueprintLimits.keyframeDeclarations,
+        ),
+      }),
+      blueprintLimits.keyframeSteps,
+    ),
+  }),
+  blueprintLimits.keyframes,
+);
+
+/** Values of `key` in `items` that are all distinct. */
+const distinct = <T>(items: readonly T[], key: (item: T) => unknown) =>
+  new Set(items.map(key)).size === items.length;
+
+// Without readable sheets, no keyframes, reduced-motion rules or declared
+// animations are known; with them, all are.
+const motion: Check = (value) => {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const known = value["keyframes"] !== null;
+  const declared = known
+    ? (entry: unknown) => typeof entry === "boolean"
+    : literal(null);
+  if (
+    !exactly({
+      transitions: exactly({
+        elements: count,
+        groups: list(transitionGroup, blueprintLimits.motionGroups),
+      }),
+      animations: exactly({
+        elements: count,
+        groups: list(animationGroup(declared), blueprintLimits.motionGroups),
+      }),
+      keyframes: nullable(keyframes),
+      running: nullable(
+        exactly({
+          cssAnimations: count,
+          cssTransitions: count,
+          webAnimations: count,
+          groups: list(webAnimationGroup, blueprintLimits.motionGroups),
+        }),
+      ),
+      durations: list(
+        exactly({
+          milliseconds: (entry) => milliseconds(entry) && (entry as number) > 0,
+          elements: positive,
+        }),
+        blueprintLimits.motionScale,
+      ),
+      easings: list(usage, blueprintLimits.motionScale),
+      reducedMotion: nullable(exactly({ rules: count })),
+    })(value)
+  ) {
+    return false;
+  }
+  const checked = value as unknown as BlueprintMotion;
+  const { running } = checked;
+  return (
+    (checked.reducedMotion !== null) === known &&
+    groupsWithin(checked.transitions.groups, checked.transitions.elements) &&
+    groupsWithin(checked.animations.groups, checked.animations.elements) &&
+    distinct(checked.keyframes ?? [], (item) => item.name) &&
+    distinct(checked.durations, (item) => item.milliseconds) &&
+    distinct(checked.easings, (item) => item.value) &&
+    (running === null ||
+      (running.cssAnimations + running.cssTransitions + running.webAnimations <=
+        blueprintLimits.runningAnimations &&
+        groupsWithin(running.groups, running.webAnimations)))
+  );
+};
+
 const targetFields: Readonly<Record<string, Check>> = {
   url: text(4096),
   title: text(blueprintLimits.titleLength),
@@ -1436,8 +1845,8 @@ const section = exactly({
 });
 
 // The fields of every schema version but `schemaVersion`, `target`,
-// `coverage`, `layout`, `tokens`, `accessibility`, `components`, `states`
-// and `limitations`.
+// `coverage`, `layout`, `tokens`, `accessibility`, `components`, `states`,
+// `motion` and `limitations`.
 const fields: Readonly<Record<string, Check>> = {
   kind: literal("reference"),
   id: uuid,
@@ -1609,33 +2018,41 @@ const isVersion6 = exactly({
   components,
   states: nullable(states),
   limitations: list(
-    oneOf(blueprintLimitations),
-    blueprintLimitations.length,
+    oneOf(version7Limitations),
+    version7Limitations.length,
     true,
   ),
+});
+
+/** The fields of a blueprint of schema version 7 or 8 but those two. */
+const sectionFields = (limitations: readonly BlueprintLimitation[]) => ({
+  ...fields,
+  target: exactly({ ...targetFields, section: nullable(section) }),
+  coverage: coverageOf(notCovered),
+  layout,
+  tokens,
+  accessibility: (entry: unknown) => entry === null || accessibility(entry),
+  components,
+  states: nullable(states),
+  limitations: list(oneOf(limitations), limitations.length, true),
 });
 
 const isVersion7 = (value: unknown) =>
   exactly({
     schemaVersion: literal(7),
-    ...fields,
-    target: exactly({ ...targetFields, section: nullable(section) }),
-    coverage: coverageOf(notCovered),
-    layout,
-    tokens,
-    accessibility: (entry) => entry === null || accessibility(entry),
-    components,
-    states: nullable(states),
-    limitations: list(
-      oneOf(blueprintLimitations),
-      blueprintLimitations.length,
-      true,
-    ),
+    ...sectionFields(version7Limitations),
+  })(value) && sectionCoverage(value);
+
+const isVersion8 = (value: unknown) =>
+  exactly({
+    schemaVersion: literal(8),
+    ...sectionFields(blueprintLimitations),
+    motion,
   })(value) && sectionCoverage(value);
 
 /**
  * Checks that `value` is a blueprint this code can read: exactly the fields
- * of schema version 1 to 7, within their bounds. Raises
+ * of schema version 1 to 8, within their bounds. Raises
  * `CaptureValidationError` with the code `invalid_blueprint` otherwise; an
  * unsupported schema version is rejected, never guessed.
  */
@@ -1647,11 +2064,12 @@ export function parseBlueprint(value: unknown): Blueprint {
     !isVersion4(value) &&
     !isVersion5(value) &&
     !isVersion6(value) &&
-    !isVersion7(value)
+    !isVersion7(value) &&
+    !isVersion8(value)
   ) {
     throw new CaptureValidationError(
       "invalid_blueprint",
-      "A blueprint must hold exactly the fields of schema version 1 to 7, within their bounds.",
+      "A blueprint must hold exactly the fields of schema version 1 to 8, within their bounds.",
     );
   }
 

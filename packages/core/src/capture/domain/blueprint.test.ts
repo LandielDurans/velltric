@@ -47,6 +47,18 @@ const blockLayout = {
   opacity: "1",
   visibility: "visible",
   colorScheme: "normal",
+  transitionProperty: "all",
+  transitionDuration: "0s",
+  transitionTimingFunction: "ease",
+  transitionDelay: "0s",
+  animationName: "none",
+  animationDuration: "0s",
+  animationTimingFunction: "ease",
+  animationDelay: "0s",
+  animationIterationCount: "1",
+  animationDirection: "normal",
+  animationFillMode: "none",
+  animationPlayState: "running",
   classes: "",
   ownText: false,
 };
@@ -170,6 +182,10 @@ const valid: Blueprint = deriveBlueprint(
         box: { x: 8, y: 68, width: 16, height: 16 },
         parent: 2,
         display: "inline-block",
+        transitionProperty: "background-color, transform",
+        transitionDuration: "0.2s, 0.15s",
+        transitionTimingFunction: "ease-out, cubic-bezier(0.4, 0, 0.2, 1)",
+        transitionDelay: "0s, 0.05s",
       },
       // Three cards in the grid: a component.
       ...[0, 1, 2].flatMap((index) => {
@@ -186,6 +202,11 @@ const valid: Blueprint = deriveBlueprint(
             lineHeight: "normal",
             ...blockLayout,
             box: { x, y: 260, width: 300, height: 200 + index },
+            animationName: "fade-in",
+            animationDuration: "0.6s",
+            animationTimingFunction: "ease-out",
+            animationDelay: "0.2s",
+            animationFillMode: "both",
             parent: 2,
             classes: ["card a", "card", "b card"][index] ?? "",
           },
@@ -241,6 +262,33 @@ const valid: Blueprint = deriveBlueprint(
         revealed: [],
       },
     },
+    running: {
+      animations: [
+        ...[4, 6, 8].map((styled) => ({
+          type: "CSSAnimation" as const,
+          styled,
+          duration: 600,
+          delay: 200,
+          iterations: 1,
+          easing: "linear",
+          direction: "normal",
+          fill: "both",
+          playState: "running",
+        })),
+        {
+          type: "WebAnimation",
+          styled: 1,
+          duration: 800,
+          delay: 0,
+          iterations: null,
+          easing: "ease-in",
+          direction: "normal",
+          fill: "none",
+          playState: "running",
+        },
+      ],
+      truncated: false,
+    },
     accessibility: [
       { role: "banner", name: null, level: null, element: "HEADER", styled: 1 },
       {
@@ -270,6 +318,9 @@ const valid: Blueprint = deriveBlueprint(
     css: [
       { text: "@media (min-width: 768px) { section { gap: 8px } }" },
       { text: ":root { --brand: #123456 }" },
+      {
+        text: "@keyframes fade-in { from { opacity: 0 } to { opacity: 1 } } @media (prefers-reduced-motion: reduce) { * { animation: none } }",
+      },
     ],
     limitations: ["frames_not_captured"],
     snapshotId: "01890000-0000-7000-a000-000000000001",
@@ -326,6 +377,10 @@ if (valid.states === null) {
 }
 const { states } = valid;
 const firstGroup = ["states", "hover", "groups", 0] as const;
+const { motion } = valid;
+const transitionPath = ["motion", "transitions", "groups", 0] as const;
+const animationPath = ["motion", "animations", "groups", 0] as const;
+const firstBox = motion.transitions.groups[0]?.boxes[0];
 const buttonPath = ["states", "hover", "groups", 1] as const;
 const focusPath = ["states", "focus", "groups", 0] as const;
 const [, buttonGroup] = states.hover.groups;
@@ -344,14 +399,16 @@ describe("parseBlueprint", () => {
 
   /** `valid` as an older schema version wrote it. */
   const older = (
-    schemaVersion: 1 | 2 | 3 | 4 | 5 | 6,
+    schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7,
   ): Record<string, unknown> => {
-    const copy = changed(["target", "section"], remove) as Record<
-      string,
-      unknown
-    >;
+    const copy = changed(["motion"], remove) as Record<string, unknown> & {
+      target: Record<string, unknown>;
+    };
     copy["schemaVersion"] = schemaVersion;
     copy["limitations"] = [];
+    if (schemaVersion <= 6) {
+      delete copy.target["section"];
+    }
     if (schemaVersion <= 5) {
       delete copy["states"];
     }
@@ -406,6 +463,85 @@ describe("parseBlueprint", () => {
     const version6 = older(6);
 
     expect(parseBlueprint(version6)).toBe(version6);
+  });
+
+  it("accepts a blueprint of schema version 7, which has no motion, as it is", () => {
+    const version7 = older(7);
+
+    expect(parseBlueprint(version7)).toBe(version7);
+  });
+
+  it.each(["motion_truncated", "running_animations_not_captured"])(
+    "takes %s only from schema version 8",
+    (limitation) => {
+      for (const version of [6, 7] as const) {
+        const previous = older(version);
+        previous["limitations"] = [limitation];
+
+        expect(rejection(previous).code).toBe("invalid_blueprint");
+      }
+      expect(
+        parseBlueprint(changed(["limitations"], [limitation])),
+      ).toBeDefined();
+    },
+  );
+
+  it("holds motion of every kind, to check it entry by entry", () => {
+    expect(valid.schemaVersion).toBe(8);
+    expect(motion.transitions.groups).toHaveLength(1);
+    expect(motion.animations.groups).toHaveLength(1);
+    expect(motion.keyframes).toHaveLength(1);
+    expect(motion.running?.groups).toHaveLength(1);
+    expect(motion.durations).toHaveLength(4);
+    expect(motion.easings).toHaveLength(3);
+    expect(motion.reducedMotion).toStrictEqual({ rules: 1 });
+  });
+
+  it("accepts motion whose sheets were not read, with nothing declared known", () => {
+    const unread = changed(["motion", "keyframes"], null) as {
+      motion: {
+        animations: { groups: { animations: { declared: unknown }[] }[] };
+        reducedMotion: unknown;
+      };
+    };
+    unread.motion.reducedMotion = null;
+    for (const group of unread.motion.animations.groups) {
+      for (const animation of group.animations) {
+        animation.declared = null;
+      }
+    }
+
+    expect(parseBlueprint(unread)).toBe(unread);
+    unread.motion.reducedMotion = { rules: 0 };
+    expect(rejection(unread).code).toBe("invalid_blueprint");
+  });
+
+  it("accepts motion whose running animations were not read", () => {
+    const unread = changed(["motion", "running"], null) as Record<
+      string,
+      unknown
+    >;
+    unread["limitations"] = ["running_animations_not_captured"];
+
+    expect(parseBlueprint(unread)).toBe(unread);
+  });
+
+  it("accepts animations that play for ever, and fractional iterations", () => {
+    for (const iterations of [null, 0, 2.5, blueprintLimits.motionTime]) {
+      expect(
+        parseBlueprint(
+          changed(
+            [...animationPath, "animations", 0, "iterations"],
+            iterations,
+          ),
+        ),
+      ).toBeDefined();
+    }
+    expect(
+      parseBlueprint(
+        changed([...transitionPath, "transitions", 1, "delay"], -50),
+      ),
+    ).toBeDefined();
   });
 
   /** `valid` as a blueprint of a section. */
@@ -555,7 +691,7 @@ describe("parseBlueprint", () => {
   });
 
   it("holds a layout with every kind of entry, to check them one by one", () => {
-    expect(valid.schemaVersion).toBe(7);
+    expect(valid.schemaVersion).toBe(8);
     const { layout } = valid;
     expect(layout.regions.map((region) => region.element)).toStrictEqual([
       "header",
@@ -847,7 +983,280 @@ describe("parseBlueprint", () => {
   });
 
   it.each([
-    ["a newer schema version", ["schemaVersion"], 8],
+    ["a newer schema version", ["schemaVersion"], 9],
+    ["version 7 with motion", ["schemaVersion"], 7],
+    ["version 8 without motion", ["motion"], remove],
+    ["motion that is null", ["motion"], null],
+    ["an extra motion field", ["motion", "views"], []],
+    [
+      "transitions without a count",
+      ["motion", "transitions", "elements"],
+      remove,
+    ],
+    [
+      "fewer transitioned elements than grouped",
+      ["motion", "transitions", "elements"],
+      0,
+    ],
+    [
+      "fewer animated elements than grouped",
+      ["motion", "animations", "elements"],
+      2,
+    ],
+    [
+      "more transition groups than the bound",
+      ["motion", "transitions"],
+      {
+        elements: blueprintLimits.motionGroups + 1,
+        groups: Array.from(
+          { length: blueprintLimits.motionGroups + 1 },
+          () => motion.transitions.groups[0],
+        ),
+      },
+    ],
+    ["a transition group of no elements", [...transitionPath, "elements"], 0],
+    [
+      "a transition group with fewer boxes than it can list",
+      [...transitionPath, "boxes"],
+      [],
+    ],
+    [
+      "a transition group with more boxes than elements",
+      [...transitionPath, "boxes"],
+      [firstBox, firstBox],
+    ],
+    [
+      "a transition group without transitions",
+      [...transitionPath, "transitions"],
+      [],
+    ],
+    [
+      "more transitions than the bound",
+      [...transitionPath, "transitions"],
+      Array.from(
+        { length: blueprintLimits.motionEntries + 1 },
+        () => motion.transitions.groups[0]?.transitions[0],
+      ),
+    ],
+    [
+      "a transition of no duration",
+      [...transitionPath, "transitions", 0, "duration"],
+      0,
+    ],
+    [
+      "a fractional duration",
+      [...transitionPath, "transitions", 0, "duration"],
+      0.5,
+    ],
+    [
+      "a delay beyond the bound",
+      [...transitionPath, "transitions", 0, "delay"],
+      -blueprintLimits.motionTime - 1,
+    ],
+    [
+      "a duration as text",
+      [...transitionPath, "transitions", 0, "duration"],
+      "200ms",
+    ],
+    [
+      "an easing beyond its bound",
+      [...transitionPath, "transitions", 0, "easing"],
+      "x".repeat(blueprintLimits.styleValueLength + 1),
+    ],
+    [
+      "a transition without a property",
+      [...transitionPath, "transitions", 0, "property"],
+      remove,
+    ],
+    ["a transition group with a role", [...transitionPath, "role"], null],
+    ["a component that is not one", [...transitionPath, "component"], "card"],
+    [
+      "an animation group without animations",
+      [...animationPath, "animations"],
+      [],
+    ],
+    [
+      "a negative animation duration",
+      [...animationPath, "animations", 0, "duration"],
+      -1,
+    ],
+    [
+      "negative iterations",
+      [...animationPath, "animations", 0, "iterations"],
+      -1,
+    ],
+    [
+      "iterations beyond the bound",
+      [...animationPath, "animations", 0, "iterations"],
+      blueprintLimits.motionTime + 1,
+    ],
+    [
+      "infinite iterations as text",
+      [...animationPath, "animations", 0, "iterations"],
+      "infinite",
+    ],
+    [
+      "an unknown direction",
+      [...animationPath, "animations", 0, "direction"],
+      "sideways",
+    ],
+    [
+      "an unknown fill mode",
+      [...animationPath, "animations", 0, "fillMode"],
+      "always",
+    ],
+    [
+      "an unknown play state",
+      [...animationPath, "animations", 0, "playState"],
+      "stopped",
+    ],
+    [
+      "declared keyframes unknown while the sheets were read",
+      [...animationPath, "animations", 0, "declared"],
+      null,
+    ],
+    [
+      "declared keyframes as text",
+      [...animationPath, "animations", 0, "declared"],
+      "yes",
+    ],
+    [
+      "an animation group with more boxes than elements",
+      [...animationPath, "boxes"],
+      [firstBox, firstBox, firstBox, firstBox],
+    ],
+    [
+      "more keyframes than the bound",
+      ["motion", "keyframes"],
+      Array.from({ length: blueprintLimits.keyframes + 1 }, (_, index) => ({
+        name: `k${String(index)}`,
+        steps: [],
+      })),
+    ],
+    [
+      "keyframes named twice",
+      ["motion", "keyframes"],
+      [motion.keyframes?.[0], motion.keyframes?.[0]],
+    ],
+    [
+      "more steps than the bound",
+      ["motion", "keyframes", 0, "steps"],
+      Array.from(
+        { length: blueprintLimits.keyframeSteps + 1 },
+        () => motion.keyframes?.[0]?.steps[0],
+      ),
+    ],
+    [
+      "a step without offsets",
+      ["motion", "keyframes", 0, "steps", 0, "offsets"],
+      [],
+    ],
+    [
+      "an offset above 100",
+      ["motion", "keyframes", 0, "steps", 0, "offsets"],
+      [101],
+    ],
+    [
+      "a negative offset",
+      ["motion", "keyframes", 0, "steps", 0, "offsets"],
+      [-1],
+    ],
+    [
+      "an offset as text",
+      ["motion", "keyframes", 0, "steps", 0, "offsets"],
+      ["50%"],
+    ],
+    [
+      "more offsets than the bound",
+      ["motion", "keyframes", 0, "steps", 0, "offsets"],
+      Array.from({ length: blueprintLimits.keyframeSteps + 1 }, () => 0),
+    ],
+    [
+      "more declarations than the bound",
+      ["motion", "keyframes", 0, "steps", 0, "declarations"],
+      Array.from({ length: blueprintLimits.keyframeDeclarations + 1 }, () => ({
+        property: "opacity",
+        value: "0",
+      })),
+    ],
+    [
+      "a declaration value beyond its bound",
+      ["motion", "keyframes", 0, "steps", 0, "declarations", 0, "value"],
+      "x".repeat(blueprintLimits.styleValueLength + 1),
+    ],
+    [
+      "a declaration with a priority",
+      ["motion", "keyframes", 0, "steps", 0, "declarations", 0, "important"],
+      false,
+    ],
+    [
+      "running animations without a count",
+      ["motion", "running", "webAnimations"],
+      remove,
+    ],
+    [
+      "fewer Web Animations than grouped",
+      ["motion", "running", "webAnimations"],
+      0,
+    ],
+    [
+      "more running animations than the bound",
+      ["motion", "running", "cssTransitions"],
+      blueprintLimits.runningAnimations,
+    ],
+    [
+      "a Web Animation group without a timing",
+      ["motion", "running", "groups", 0, "timing"],
+      remove,
+    ],
+    [
+      "a Web Animation group with a name",
+      ["motion", "running", "groups", 0, "timing", "name"],
+      "fade",
+    ],
+    [
+      "a Web Animation group with an unknown fill mode",
+      ["motion", "running", "groups", 0, "timing", "fillMode"],
+      "always",
+    ],
+    [
+      "a duration used by no element",
+      ["motion", "durations", 0, "elements"],
+      0,
+    ],
+    [
+      "a zero duration on the scale",
+      ["motion", "durations", 0, "milliseconds"],
+      0,
+    ],
+    [
+      "a duration listed twice",
+      ["motion", "durations"],
+      [motion.durations[0], motion.durations[0]],
+    ],
+    [
+      "more durations than the bound",
+      ["motion", "durations"],
+      Array.from({ length: blueprintLimits.motionScale + 1 }, (_, index) => ({
+        milliseconds: index + 1,
+        elements: 1,
+      })),
+    ],
+    [
+      "an easing listed twice",
+      ["motion", "easings"],
+      [motion.easings[0], motion.easings[0]],
+    ],
+    [
+      "a negative reduced-motion count",
+      ["motion", "reducedMotion", "rules"],
+      -1,
+    ],
+    [
+      "reduced-motion rules unknown while the sheets were read",
+      ["motion", "reducedMotion"],
+      null,
+    ],
     ["version 6 with a section", ["schemaVersion"], 6],
     ["version 1 with a layout and tokens", ["schemaVersion"], 1],
     ["version 2 with tokens", ["schemaVersion"], 2],

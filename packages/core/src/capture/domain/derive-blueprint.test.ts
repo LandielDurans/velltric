@@ -97,6 +97,7 @@ function source(
       hover: { changed: [], revealed: [] },
       focus: { changed: [], revealed: [] },
     },
+    running: { animations: [], truncated: false },
     accessibility: [],
     limitations: [],
     snapshotId: ids.snapshot,
@@ -146,6 +147,18 @@ const blockLayout = {
   opacity: "1",
   visibility: "visible",
   colorScheme: "normal",
+  transitionProperty: "all",
+  transitionDuration: "0s",
+  transitionTimingFunction: "ease",
+  transitionDelay: "0s",
+  animationName: "none",
+  animationDuration: "0s",
+  animationTimingFunction: "ease",
+  animationDelay: "0s",
+  animationIterationCount: "1",
+  animationDirection: "normal",
+  animationFillMode: "none",
+  animationPlayState: "running",
   classes: "",
   ownText: false,
 };
@@ -1238,6 +1251,7 @@ describe("deriveBlueprint accessibility", () => {
       "accessibility_truncated",
       "components_truncated",
       "layout_truncated",
+      "motion_truncated",
       "states_truncated",
       "styles_truncated",
       "tokens_truncated",
@@ -1248,6 +1262,7 @@ describe("deriveBlueprint accessibility", () => {
       "accessibility_not_captured",
       "components_truncated",
       "layout_truncated",
+      "motion_truncated",
       "states_truncated",
       "styles_truncated",
       "tokens_truncated",
@@ -1436,6 +1451,118 @@ describe("deriveBlueprint states", () => {
   });
 });
 
+describe("deriveBlueprint motion", () => {
+  const cards = [
+    styled("BODY"),
+    styled("MAIN", { parent: 0, display: "grid" }),
+    ...[0, 1, 2].flatMap((index) => [
+      styled("ARTICLE", {
+        parent: 1,
+        box: { x: 400 * index, y: 0, width: 380, height: 200 },
+        animationName: "rise",
+        animationDuration: "0.4s",
+        animationTimingFunction: "ease-out",
+        transitionProperty: "box-shadow",
+        transitionDuration: "0.15s",
+      }),
+      styled("P", {
+        parent: 2 + 2 * index,
+        box: { x: 400 * index, y: 8, width: 80, height: 20 },
+      }),
+    ]),
+  ];
+  const css = [
+    {
+      text: "@keyframes rise{from{transform:translateY(8px)}to{transform:none}}",
+    },
+    { text: "@media (prefers-reduced-motion: reduce){*{animation:none}}" },
+  ];
+
+  it("derives the motion of the rendered elements, linked to their components", () => {
+    const blueprint = derive(page(), {
+      styles: cards,
+      css,
+      running: {
+        animations: [2, 4, 6].map((styledAt) => ({
+          type: "CSSAnimation" as const,
+          styled: styledAt,
+          duration: 400,
+          delay: 0,
+          iterations: 1,
+          easing: "linear",
+          direction: "normal",
+          fill: "none",
+          playState: "running",
+        })),
+        truncated: false,
+      },
+    });
+
+    expect(blueprint.components.items[0]?.id).toBe("component-1");
+    expect(blueprint.motion).toMatchObject({
+      transitions: {
+        elements: 3,
+        groups: [{ element: "article", component: "component-1", elements: 3 }],
+      },
+      animations: {
+        elements: 3,
+        groups: [
+          {
+            element: "article",
+            component: "component-1",
+            elements: 3,
+            animations: [{ name: "rise", duration: 400, declared: true }],
+          },
+        ],
+      },
+      keyframes: [{ name: "rise" }],
+      running: { cssAnimations: 3, cssTransitions: 0, webAnimations: 0 },
+      durations: [
+        { milliseconds: 150, elements: 3 },
+        { milliseconds: 400, elements: 3 },
+      ],
+      reducedMotion: { rules: 1 },
+    });
+    expect(blueprint.limitations).toStrictEqual([]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("records running_animations_not_captured when they were not read", () => {
+    const blueprint = derive(page(), {
+      styles: cards,
+      css,
+      running: undefined,
+    });
+
+    expect(blueprint.motion.running).toBeNull();
+    expect(blueprint.limitations).toStrictEqual([
+      "running_animations_not_captured",
+    ]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("records motion_truncated when what was running was cut", () => {
+    const blueprint = derive(page(), {
+      styles: cards,
+      running: { animations: [], truncated: true },
+    });
+
+    expect(blueprint.limitations).toStrictEqual(["motion_truncated"]);
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+
+  it("knows no keyframes or reduced-motion rules when the sheets were too large", () => {
+    const blueprint = derive(page(), { styles: cards, css: undefined });
+
+    expect(blueprint.motion.keyframes).toBeNull();
+    expect(blueprint.motion.reducedMotion).toBeNull();
+    expect(
+      blueprint.motion.animations.groups[0]?.animations[0]?.declared,
+    ).toBeNull();
+    expect(parseBlueprint(blueprint)).toBe(blueprint);
+  });
+});
+
 describe("deriveBlueprint identity, coverage and provenance", () => {
   it("states what it covers, what it does not, and where it comes from", () => {
     const blueprint = derive(page(), {
@@ -1443,7 +1570,7 @@ describe("deriveBlueprint identity, coverage and provenance", () => {
     });
 
     expect(blueprint).toMatchObject({
-      schemaVersion: 7,
+      schemaVersion: 8,
       kind: "reference",
       id: ids.blueprint,
       projectId: ids.project,

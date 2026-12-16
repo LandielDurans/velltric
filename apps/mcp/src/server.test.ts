@@ -370,7 +370,13 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
         "the custom properties the style sheets declare on the root, as observed and never named; a blueprint stored before schema version 3 has none.",
       );
       expect(byName.get("velltric_blueprint_get")?.description).toContain(
-        "class names, custom property names, component outlines, and style, layout, token, contrast and state values come from the page",
+        "class names, custom property names, component outlines, keyframe names, and style, layout, token, contrast, state and motion values come from the page",
+      );
+      expect(byName.get("velltric_blueprint_get")?.description).toContain(
+        "with the Web Animations grouped by timing and their identifiers not kept, null when they were not read",
+      );
+      expect(byName.get("velltric_blueprint_get")?.description).toContain(
+        "motion a script draws frame by frame, on a canvas or in a video is not seen, and a blueprint stored before schema version 8 has none.",
       );
       expect(byName.get("velltric_blueprint_get")?.description).toContain(
         "The states are hover and focus, forced by the browser on the page's interactive elements with no input event and no script",
@@ -766,12 +772,13 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
           derivedAt: "2026-11-30T12:00:01.000Z",
         },
       };
-      // The newest is of schema version 6, with its layout, tokens,
-      // accessibility, components and states; the snapshot's was stored as
-      // version 1, before them.
+      // The newest is of schema version 8, with its layout, tokens,
+      // accessibility, components, states, section and motion; the
+      // snapshot's was stored as version 1, before them.
       const blueprint = {
         ...version1,
-        schemaVersion: 6,
+        schemaVersion: 8,
+        target: { ...version1.target, section: null },
         layout: {
           page: { width: 1280, height: 800, horizontalOverflow: false },
           regions: [
@@ -873,12 +880,60 @@ describe.each<Era>(["2025 (initialize)", "2026-07-28 (server/discover)"])(
             revealed: { elements: 0, boxes: [] },
           },
         },
+        motion: {
+          transitions: { elements: 0, groups: [] },
+          animations: {
+            elements: 1,
+            groups: [
+              {
+                element: "h1",
+                component: null,
+                elements: 1,
+                boxes: [{ x: 8, y: 21, width: 1264, height: 37 }],
+                animations: [
+                  {
+                    name: "fade",
+                    duration: 300,
+                    delay: 0,
+                    easing: "ease-out",
+                    iterations: 1,
+                    direction: "normal",
+                    fillMode: "both",
+                    playState: "running",
+                    declared: true,
+                  },
+                ],
+              },
+            ],
+          },
+          keyframes: [
+            {
+              name: "fade",
+              steps: [
+                {
+                  offsets: [0],
+                  declarations: [{ property: "opacity", value: "0" }],
+                },
+              ],
+            },
+          ],
+          running: {
+            cssAnimations: 1,
+            cssTransitions: 0,
+            webAnimations: 0,
+            groups: [],
+          },
+          durations: [{ milliseconds: 300, elements: 1 }],
+          easings: [{ value: "ease-out", elements: 1 }],
+          reducedMotion: { rules: 1 },
+        },
         limitations: [
           "accessibility_not_captured",
           "layout_truncated",
           "tokens_truncated",
           "components_truncated",
           "states_truncated",
+          "motion_truncated",
         ],
       };
       const markdown =
